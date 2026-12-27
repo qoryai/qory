@@ -25,7 +25,7 @@ func newFromNpm(t *testing.T) *fromNpm {
 
 func (f *fromNpm) install(client *http.Client, arch string) (runtimeinstall.Installed, error) {
 	return runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch: runtimeinstall.NpmFetch(client, f.npm.URL(), arch), Runtime: "claude", Folder: f.folder,
+		Fetch: runtimeinstall.NpmFetch(client, f.npm.URL(), "linux/"+arch), Runtime: "claude", Folder: f.folder,
 	})
 }
 
@@ -145,7 +145,7 @@ func TestTheNpmFetchRefuses(t *testing.T) {
 				base = c.base
 			}
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-				Fetch: runtimeinstall.NpmFetch(http.DefaultClient, base, "amd64"), Runtime: "claude", Folder: f.folder,
+				Fetch: runtimeinstall.NpmFetch(http.DefaultClient, base, "linux/amd64"), Runtime: "claude", Folder: f.folder,
 			})
 			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
 				t.Fatalf("err = %v\nwant it to start with %s", err, c.want)
@@ -176,7 +176,7 @@ func TestAWalledRunWithNoRegistryAndNoNpmInItsPolicyStartsWithTheFix(t *testing.
 			}
 			folder := t.TempDir()
 			_, err = runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-				Fetch: runtimeinstall.NpmFetch(client, runtimeinstall.NpmRegistry, "amd64"), Runtime: "claude", Folder: folder,
+				Fetch: runtimeinstall.NpmFetch(client, runtimeinstall.NpmRegistry, "linux/amd64"), Runtime: "claude", Folder: folder,
 			})
 			want := "Set up the instance's registry for this machine, or allow registry.npmjs.org in the run's policy.\n" +
 				"The run's proxy returned " + strconv.Itoa(status) + " to the CONNECT to registry.npmjs.org:443."

@@ -137,7 +137,7 @@ func TestADirectClientFollowsNoRedirect(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(runtimeinstall.DirectClient(), strings.TrimPrefix(srv.URL, "http://"), "amd64", srv.URL),
+		Fetch:   runtimeinstall.RegistryFetch(runtimeinstall.DirectClient(), strings.TrimPrefix(srv.URL, "http://"), "linux/amd64", srv.URL),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	if err == nil || !strings.Contains(err.Error(), "returned 302") {
@@ -167,11 +167,11 @@ func TestNpmFollowsARedirectOnlyToItsSchemeAndHost(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	host = strings.TrimPrefix(srv.URL, "http://")
-	_, err := runtimeinstall.NpmFetch(http.DefaultClient, srv.URL, "amd64")(context.Background(), "claude", "")
+	_, err := runtimeinstall.NpmFetch(http.DefaultClient, srv.URL, "linux/amd64")(context.Background(), "claude", "")
 	if err == nil || !strings.Contains(err.Error(), "@anthropic-ai/claude-code-linux-x64 2.1.320 returned 404") {
 		t.Fatalf("a redirect within the host: err = %v, want the 404 of the platform's document, after the dist-tags", err)
 	}
-	_, err = runtimeinstall.NpmFetch(http.DefaultClient, srv.URL+"/https", "amd64")(context.Background(), "claude", "")
+	_, err = runtimeinstall.NpmFetch(http.DefaultClient, srv.URL+"/https", "linux/amd64")(context.Background(), "claude", "")
 	if err == nil || !strings.Contains(err.Error(), "a redirect leads to another host or scheme") {
 		t.Fatalf("a redirect to https: err = %v, want the redirect refused", err)
 	}
@@ -257,16 +257,20 @@ func TestAResponseThatStopsSendingEndsTheInstall(t *testing.T) {
 		fetch func(url string) runtimeinstall.Fetch
 		want  string
 	}{
-		{"dist-tags", npm("tags"), func(u string) runtimeinstall.Fetch { return runtimeinstall.NpmFetch(http.DefaultClient, u, "amd64") },
+		{"dist-tags", npm("tags"), func(u string) runtimeinstall.Fetch {
+			return runtimeinstall.NpmFetch(http.DefaultClient, u, "linux/amd64")
+		},
 			"Run again\nThe read of the dist-tags of @anthropic-ai/claude-code from "},
-		{"tarball", npm(""), func(u string) runtimeinstall.Fetch { return runtimeinstall.NpmFetch(http.DefaultClient, u, "amd64") },
+		{"tarball", npm(""), func(u string) runtimeinstall.Fetch {
+			return runtimeinstall.NpmFetch(http.DefaultClient, u, "linux/amd64")
+		},
 			"Run again\nThe download of claude 2.1.320 stopped:\n  the response sent no byte for 200ms"},
 		{"manifest", func(w http.ResponseWriter, _ *http.Request, stall func()) bool {
 			_, _ = io.WriteString(w, `{"sche`)
 			stall()
 			return true
 		}, func(u string) runtimeinstall.Fetch {
-			return runtimeinstall.RegistryFetch(http.DefaultClient, strings.TrimPrefix(u, "http://"), "amd64", "")
+			return runtimeinstall.RegistryFetch(http.DefaultClient, strings.TrimPrefix(u, "http://"), "linux/amd64", "")
 		}, "Check that the run's proxy reaches the registry at "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -309,7 +313,7 @@ func TestARedirectFromTheRegistryFailsWithTheRedirectAsItsCause(t *testing.T) {
 	t.Cleanup(srv.Close)
 	host := strings.TrimPrefix(srv.URL, "http://")
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(runtimeinstall.DirectClient(), host, "amd64", srv.URL),
+		Fetch:   runtimeinstall.RegistryFetch(runtimeinstall.DirectClient(), host, "linux/amd64", srv.URL),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	want := "Ask Qory Apiary's instance admin to make the registry serve this with no redirect\n" +
@@ -346,7 +350,7 @@ func TestTheTokenRequestHasOnlyTheServiceAndTheScope(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, strings.TrimPrefix(srv.URL, "http://"), "amd64", srv.URL),
+		Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, strings.TrimPrefix(srv.URL, "http://"), "linux/amd64", srv.URL),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	if !errors.Is(err, runtimeinstall.ErrNotCached) {

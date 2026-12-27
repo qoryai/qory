@@ -26,31 +26,29 @@ func Runtimes() []string {
 	return slices.Sorted(maps.Keys(all))
 }
 
-// signedName is what npm signs for version of runtime's build for linux/arch,
-// <package>@<version><suffix>, see [buildOf]; false for a runtime or an architecture
-// that qory does not install.
-func signedName(runtime, version, arch string) (string, bool) {
+// signedName is what npm signs for version of runtime's build for platform,
+// <package>@<version><suffix>, see [buildOf]; false for a runtime or a platform that
+// qory does not install.
+func signedName(runtime, version, platform string) (string, bool) {
 	in, ok, err := blockOf(runtime)
 	if err != nil || !ok {
 		return "", false
 	}
-	p, ok := buildOf(in, arch)
+	p, ok := buildOf(in, platform)
 	if !ok {
 		return "", false
 	}
 	return signed(p, version), true
 }
 
-// platformRefusal is the error of a fetch of runtime for linux/arch, a platform that
-// in, the runtime's install block, lists no build for: from names the source, such as
-// npm.
-func platformRefusal(in installBlock, runtime, arch, from string) error {
-	var archs, platforms []string
+// platformRefusal is the error of a fetch of runtime for platform, one that in, the
+// runtime's install block, lists no build for: from names the source, such as npm.
+func platformRefusal(in installBlock, runtime, platform, from string) error {
+	var platforms []string
 	for _, p := range in.Platforms {
-		archs = append(archs, p.Arch)
-		platforms = append(platforms, p.OS+"/"+p.Arch)
+		platforms = append(platforms, p.Name())
 	}
-	return fmt.Errorf("Run on an %s machine\n%s has %s for %s, and this machine is %s", strings.Join(archs, " or "), from, runtime, strings.Join(platforms, " and "), arch)
+	return fmt.Errorf("Run %s on one of %s\n%s has no %s for %s, the platform of this run", runtime, strings.Join(platforms, ", "), from, runtime, platform)
 }
 
 // The most bytes of npm's documents that NpmFetch reads.
@@ -60,7 +58,7 @@ const (
 )
 
 // NpmFetch is a [Fetch] from the npm registry at base, such as [NpmRegistry], through
-// client, for the platform linux/arch. It reads, in this order, the dist-tags of the
+// client, for platform, <os>/<arch>. It reads, in this order, the dist-tags of the
 // runtime's package, install.source.package of its install block, whose tag
 // install.source.dist_tag is the version, unless a version is pinned; the document of
 // that version's build for the platform, see [buildOf], whose
@@ -69,7 +67,7 @@ const (
 // [*NotPublishedError]. The tarball must be on base's host, and no request follows a
 // redirect to another host. Install checks the tarball against the checksum before it
 // extracts anything.
-func NpmFetch(client *http.Client, base, arch string) Fetch {
+func NpmFetch(client *http.Client, base, platform string) Fetch {
 	return func(ctx context.Context, runtime, pinned string) (Release, error) {
 		in, ok, err := blockOf(runtime)
 		if err != nil {
@@ -78,9 +76,9 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 		if !ok {
 			return Release{}, fmt.Errorf("Install %s some other way\nqory installs only %s from npm", runtime, strings.Join(Runtimes(), " and "))
 		}
-		build, ok := buildOf(in, arch)
+		build, ok := buildOf(in, platform)
 		if !ok {
-			return Release{}, platformRefusal(in, runtime, arch, "npm")
+			return Release{}, platformRefusal(in, runtime, platform, "npm")
 		}
 		root, err := url.Parse(strings.TrimSuffix(base, "/"))
 		if err != nil || root.Host == "" || root.Scheme != "https" && !(root.Scheme == "http" && loopback(root.Hostname())) {
@@ -98,7 +96,7 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 				return Release{}, fmt.Errorf(textRelease(runtime)+"\n  The dist-tag %s of %s is %q, and a version is 1 to 64 letters, digits, ., + or -, the first a letter or a digit.", in.Source.DistTag, tags, version)
 			}
 		}
-		platform, docVersion := build.Package, version+build.Suffix
+		docVersion := version + build.Suffix
 		var doc struct {
 			Version string `json:"version"`
 			Dist    struct {
@@ -107,8 +105,8 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 				Signatures json.RawMessage `json:"signatures"`
 			} `json:"dist"`
 		}
-		what := platform + " " + docVersion
-		if err := n.document(ctx, "/"+platform+"/"+url.PathEscape(docVersion), maxVersion, what, &doc); err != nil {
+		what := build.Package + " " + docVersion
+		if err := n.document(ctx, "/"+build.Package+"/"+url.PathEscape(docVersion), maxVersion, what, &doc); err != nil {
 			var missing *npmNotFound
 			if pinned != "" && errors.As(err, &missing) {
 				return Release{}, &NotPublishedError{Runtime: runtime, Version: pinned}
@@ -132,6 +130,7 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 		}
 		rel := Release{
 			Version:    version,
+			Platform:   platform,
 			Integrity:  doc.Dist.Integrity,
 			Signed:     signed(build, version),
 			Signatures: sigs,
@@ -143,7 +142,7 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 				return resp.Body, nil
 			},
 		}
-		rel.Program, rel.Folder, rel.Files = layout(in, arch)
+		rel.Program, rel.Folder, rel.Files = layout(in, platform)
 		return rel, nil
 	}
 }

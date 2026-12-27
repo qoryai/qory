@@ -88,7 +88,7 @@ func TestTheNpmFetchInstallsCodexFromItsPlatformVersion(t *testing.T) {
 		t.Run(arch, func(t *testing.T) {
 			npm := rt.StartCodexNpm(t)
 			npm.Publish("0.170.0")
-			got := installCodex(t, runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), arch), t.TempDir())
+			got := installCodex(t, runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/"+arch), t.TempDir())
 			wholeFolder(t, got, "0.170.0", arch)
 			want := []string{
 				"/-/package/@openai/codex/dist-tags",
@@ -111,7 +111,7 @@ func TestACodexTarballWithoutItsProgramIsRefused(t *testing.T) {
 	npm.PublishWith("arm64", "0.170.0", b, rt.Integrity(b), "")
 	npm.SetLatest("0.170.0")
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "arm64"), Runtime: "codex", Folder: t.TempDir(),
+		Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/arm64"), Runtime: "codex", Folder: t.TempDir(),
 	})
 	if err == nil {
 		t.Fatal("no refusal")
@@ -134,7 +134,7 @@ func TestTheRegistryFetchInstallsCodex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := installCodex(t, runtimeinstall.RegistryFetch(client, reg.Host(), arch, reg.Instance()), t.TempDir())
+			got := installCodex(t, runtimeinstall.RegistryFetch(client, reg.Host(), "linux/"+arch, reg.Instance()), t.TempDir())
 			wholeFolder(t, got, "0.170.0", arch)
 			if reg.BlobGets() != 1 {
 				t.Fatalf("%d blobs, want 1", reg.BlobGets())
@@ -172,7 +172,7 @@ func TestACodexFolderQoryCannotKeepWholeIsRefused(t *testing.T) {
 			npm.SetLatest("0.170.0")
 			folder := t.TempDir()
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-				Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "arm64"), Runtime: "codex", Folder: folder,
+				Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/arm64"), Runtime: "codex", Folder: folder,
 			})
 			if err == nil {
 				t.Fatal("no refusal")
@@ -208,7 +208,7 @@ func installCodexFolder(t *testing.T, folder string, edit func(*rt.Entry) bool) 
 	npm.PublishWith("arm64", "0.170.0", b, rt.Integrity(b), "")
 	npm.SetLatest("0.170.0")
 	got, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "arm64"), Runtime: "codex", Folder: folder,
+		Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/arm64"), Runtime: "codex", Folder: folder,
 	})
 	if err == nil {
 		t.Cleanup(got.Release)

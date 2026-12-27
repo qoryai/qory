@@ -1120,18 +1120,30 @@ recorded. The session's events are not.
 Every run of a runtime whose Forager descriptor has an `install` block, Claude Code, the
 runtime `claude`, and Codex, the runtime `codex`, walled or not, installs the runtime's
 program on the machine before its session starts: in the compose step, after the
-compose, and before the image step. A run of another runtime installs nothing.
-qory reads the block in Forager's `runtimes.json`: `install.source`, the npm package and
-the dist-tag of its newest version; `install.platforms`, the package and the version
-suffix of each platform's build, in the order written; and `install.layout`, the
-program's path, and for Codex the folder that qory extracts whole and the files that
-folder must contain. A descriptor in `~/.config/qory/runtimes` does not change the block.
-The agent image contains no runtime. A run of several sessions installs each runtime once,
-before the first session that runs it (see [A run of several
-sessions](#a-run-of-several-sessions)).
+compose, and before the image step. A run of another runtime installs nothing. qory
+reads the block in Forager's `runtimes.json`: `install.source`, the npm package and the
+dist-tag of its newest version; `install.platforms`, the package and the version suffix
+of each platform's build, in the order written; and `install.layout`, the program's
+path, and for Codex the folder that qory extracts whole and the files that folder must
+contain, by platform where a platform's files differ. A descriptor in
+`~/.config/qory/runtimes` does not change the block. The agent image contains no
+runtime.
 
-The session starts the installed program, `<runtimes>/<runtime>/<version>/bin/<runtime>`,
-such as `<runtimes>/claude/2.1.320/bin/claude`. Behind a wall, Forager mounts the
+The build is the one for the platform the session runs on. A walled session runs in a
+container, also on a Mac, so it gets the Linux build for the machine's processor,
+`linux/amd64` or `linux/arm64`. A session with no wall gets the build for your machine:
+on a Mac, `darwin/arm64` for Apple silicon and `darwin/amd64` for Intel.
+
+A run of several sessions installs each runtime once, before the first session that runs
+it (see [A run of several sessions](#a-run-of-several-sessions)).
+
+The session starts the installed program,
+`<runtimes>/<runtime>/<version>/bin/<runtime>`, such as
+`<runtimes>/claude/2.1.320/bin/claude`. A Mac build is in
+`<runtimes>/<runtime>_darwin_<arch>/<version>/`, such as
+`<runtimes>/claude_darwin_arm64/2.1.320/`, so on a Mac the walled and the unwalled runs
+of one version each have their build. In the rest of this section,
+`<runtimes>/<runtime>/` stands for that folder too. Behind a wall, Forager mounts the
 version's folder read-only at `/qory/runtime/<runtime>`, so the agent starts
 `/qory/runtime/claude/bin/claude` or `/qory/runtime/codex/bin/codex` and cannot change
 it, and the session's `dev.qory.session.started` has the installed version as
@@ -1139,9 +1151,10 @@ it, and the session's `dev.qory.session.started` has the installed version as
 update itself, and its launch of Codex turns off Codex's update check.
 
 The version's folder of Codex is the whole folder
-`package/vendor/<x86_64 or aarch64>-unknown-linux-musl/` of its npm build, in that
-folder's layout: `bin/codex`, with `bin/codex-code-mode-host`, `codex-resources/bwrap`,
-`codex-path/rg` and `codex-package.json` beside it, as npm's build places them. Behind a
+`package/vendor/<x86_64 or aarch64>-unknown-linux-musl/` of its npm build, or
+`package/vendor/<x86_64 or aarch64>-apple-darwin/` for a Mac, in that folder's layout:
+`bin/codex`, with `bin/codex-code-mode-host`, `codex-path/rg`, `codex-package.json` and,
+in a Linux build, `codex-resources/bwrap` beside it, as npm's build places them. Behind a
 wall, `codex exec` runs with `--sandbox danger-full-access`.
 
 The program comes from the runtime cache of the instance's registry when the machine has
@@ -1173,12 +1186,14 @@ one, and from npm otherwise:
   which program of the runtime the agent runs, so the run-code file is as trusted as the
   code that runs.
 - Any other run installs from the host of `pool.registry` in the run's `forager.yaml`.
+  A run with no wall on a Mac installs from npm instead: the registry's runtime cache has
+  the Linux builds alone.
 - Without either, the run installs from npm, `registry.npmjs.org`.
 
-A walled run, and a run from Qory Apiary, reads through the run's host proxy. A run on
-a person's machine, with no wall and not from Qory Apiary, sends its requests directly
-over HTTPS. The platform is `linux/amd64` or `linux/arm64`, as the machine is. A request
-follows no redirect, except that a request to npm follows one to the same scheme and host.
+A walled run, and a run from Qory Apiary, reads through the run's host proxy. A run on a
+person's machine, with no wall and not from Qory Apiary, sends its requests directly
+over HTTPS. A request follows no redirect, except that a request to npm follows one to
+the same scheme and host.
 
 A request waits at most 30 seconds to connect and 30 seconds to finish the TLS handshake,
 60 seconds for the response's headers, and 60 seconds for the next byte of a response's
@@ -1194,7 +1209,7 @@ The download of claude 2.1.320 stopped:
 From the registry, with a token for `repository:shared/runtimes/<runtime>:pull`, `qory
 run` reads, in this order:
 
-1. `shared/runtimes/<runtime>:newest`, and the manifest of the machine's platform by its
+1. `shared/runtimes/<runtime>:newest`, and the manifest of the run's platform by its
    digest;
 2. `shared/runtimes/<runtime>:<version>`, the version in the manifest, which must have
    the same digest, and the manifest by its digest again;
@@ -1296,15 +1311,16 @@ From npm, `qory run` reads, in this order, for Claude Code:
 
 1. `/-/package/@anthropic-ai/claude-code/dist-tags`, whose `latest`, the block's
    `install.source.dist_tag`, is the version;
-2. `/@anthropic-ai/claude-code-linux-x64/<version>`, or `-arm64`, whose `dist.integrity`
-   is the sha512 checksum and whose `dist.tarball` is the tarball, which must be on
+2. `/@anthropic-ai/claude-code-linux-x64/<version>`, or `-linux-arm64`, `-darwin-arm64`
+   or `-darwin-x64` for the other platforms, whose `dist.integrity` is the sha512
+   checksum and whose `dist.tarball` is the tarball, which must be on
    `registry.npmjs.org`;
 3. the tarball, when the version's folder does not exist.
 
 For Codex, npm publishes each platform's build as a version of the same package, so
 `qory run` reads `/-/package/@openai/codex/dist-tags`, then
-`/@openai/codex/<version>-linux-x64`, or `-linux-arm64`, then its tarball, with the
-same checks.
+`/@openai/codex/<version>-linux-x64`, or `-linux-arm64`, `-darwin-arm64` or
+`-darwin-x64`, then its tarball, with the same checks.
 
 #### A pinned version
 
@@ -1322,12 +1338,12 @@ With a pin of the run's runtime, `qory run` installs that version, and reads nei
 registry's `newest` nor npm's dist-tags:
 
 - From the registry, it reads `shared/runtimes/<runtime>:<version>`, then the manifest of
-  the machine's platform by its digest, then the layer, with the same checks. The
+  the run's platform by its digest, then the layer, with the same checks. The
   registry returns 503 while it fetches a version it does not have yet, and `qory run`
   waits for it as for `newest`.
 - From npm, it reads `/@anthropic-ai/claude-code-linux-x64/<version>`, or
-  `/@openai/codex/<version>-linux-x64`, or the `-arm64` builds, then the tarball, with
-  the same checks.
+  `/@openai/codex/<version>-linux-x64`, or the build of the run's platform, then the
+  tarball, with the same checks.
 
 A runtime that the stack does not pin installs its newest version. When the registry
 returns 404 for the version's tag, or npm returns 404 for the version's document, the
@@ -1418,30 +1434,31 @@ shares. For any other run, `<runtimes>` is `<state>/runtimes`, where `<state>` i
 contains `bin/<runtime>`, mode `0755`, and `integrity`, the checksum of the tarball it
 came from. For Codex, it also contains the other files of Codex's folder in the tarball.
 
-1. When the version's folder exists, the run uses it and reads no tarball: a later run on
-   the same machine with the same newest version downloads nothing. A version's folder of
-   Codex without `bin/codex-code-mode-host`, `codex-resources/bwrap` or `codex-path/rg`,
-   each a file of at least 1 byte that everyone can read and run, stops the run with
-   `Remove the version's folder once no run uses it, then run again`.
+1. When the version's folder exists, the run uses it and reads no tarball: a later run
+   on the same machine with the same newest version downloads nothing. A version's
+   folder of Codex without `bin/codex-code-mode-host`, `codex-path/rg` or, in a Linux
+   build, `codex-resources/bwrap`, each a file of at least 1 byte that everyone can read
+   and run, stops the run with `Remove the version's folder once no run uses it, then
+   run again`.
 2. Otherwise qory reads the tarball into a temporary file in `<runtimes>/<runtime>/`, at
    most 1 GiB, and checks it against the checksum before it extracts anything. For
    Claude Code, it extracts only the program's entry `package/claude`, a regular file of
-   at most 1 GiB, to `bin/claude` in a temporary folder; no other entry is written, and a
-   link at the program's entry stops the run. For Codex, it extracts each entry of the
-   folder `package/vendor/<x86_64 or aarch64>-unknown-linux-musl/` to the same path below
-   a temporary folder, and no entry outside that folder. Each entry is a folder, mode
-   `0755`, or a regular file of at most 1 GiB, mode `0755` when its mode in the tarball
-   lets anyone run it and `0644` otherwise; `bin/codex`, `bin/codex-code-mode-host`,
+   at most 1 GiB, to `bin/claude` in a temporary folder; no other entry is written, and
+   a link at the program's entry stops the run. For Codex, it extracts each entry of the
+   platform's folder below `package/vendor/` to the same path below a temporary folder,
+   and no entry outside that folder. Each entry is a folder, mode `0755`, or a regular
+   file of at most 1 GiB, mode `0755` when its mode in the tarball lets anyone run it
+   and `0644` otherwise; `bin/codex`, `bin/codex-code-mode-host`,
    `codex-resources/bwrap` and `codex-path/rg` are always `0755`. A link, a hard link, a
    path with a `.` or `..` segment, an entry twice, a file `integrity` at the folder's
    top, more than 10,000 entries, or no `bin/codex` stops the run with the fix line
-   `Check the source of codex's releases.` A missing or empty `bin/codex-code-mode-host`,
-   `codex-resources/bwrap` or `codex-path/rg` means that Codex moved its files, and stops
-   the run with `Update qory.`, then `The tarball of codex <version> has no` and the
-   missing file on the next line. The tarball may unpack to at most
-   4 GiB. qory
-   then renames the temporary folder to the version's folder, so a folder at that path is
-   always a complete install.
+   `Check the source of codex's releases.` A missing or empty
+   `bin/codex-code-mode-host`, `codex-path/rg` or, in a Linux build,
+   `codex-resources/bwrap` means that Codex moved its files, and stops the run with
+   `Update qory.`, then `The tarball of codex <version> has no` and the missing file on
+   the next line. The tarball may unpack to at most 4 GiB. qory then renames the
+   temporary folder to the version's folder, so a folder at that path is always a
+   complete install.
 
 Every session of the run uses that one version, and the run holds the version's folder
 until it ends. Each install removes, in `<runtimes>/<runtime>/`, the folders of versions
@@ -1459,7 +1476,8 @@ lists the mounts of the engine's running containers (`docker ps`, then `docker i
 through the wall's command in `forager.yaml`, else `docker`) and keeps each version's
 folder that a mount is, contains or lies in. A machine with no such program has no
 running container. When the program fails in another way, the install removes no
-version's folder.
+version's folder. An install of a Mac build does not list the mounts, since no container
+runs that build.
 
 Two runs that need the same version do not both read its tarball. The run that finds no
 folder takes the lock `<runtimes>/<runtime>/.lock-<version>` and reads the tarball; the

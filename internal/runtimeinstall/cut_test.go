@@ -44,7 +44,7 @@ func TestCutIsNotAProxyThatRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = runtimeinstall.Install(t.Context(), runtimeinstall.Options{
-		Fetch: runtimeinstall.NpmFetch(client, "https://npm.example", "arm64"), Runtime: "claude", Folder: t.TempDir(), Keys: rt.Keys(),
+		Fetch: runtimeinstall.NpmFetch(client, "https://npm.example", "linux/arm64"), Runtime: "claude", Folder: t.TempDir(), Keys: rt.Keys(),
 	})
 	if err == nil || runtimeinstall.Cut(err) {
 		t.Errorf("%v: want an error that is no cut", err)

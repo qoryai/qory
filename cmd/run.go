@@ -1802,7 +1802,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if code != nil {
 					machine = code.machine
 				}
-				in, err := installRuntime(stepCtx, run, conf.Forager, machine, walled || remote, name, pins[name], pinFile, state, report)
+				in, err := installRuntime(stepCtx, run, conf.Forager, machine, walled, walled || remote, name, pins[name], pinFile, state, report)
 				if err != nil {
 					return &runLineError{installError(err, dispatched, codeLine)}
 				}
