@@ -34,10 +34,11 @@ import (
 // fetches from public registries.
 const (
 	// proxyTestBase is Node 24 on Debian trixie, slim, the base images/agent starts from,
-	// as Amazon's public copy of Docker Hub's official image serves it with no login.
-	proxyTestBase = "public.ecr.aws/docker/library/node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe"
+	// Docker Hub's official image. Amazon's public copy refuses a pull once a runner's
+	// address has pulled too much.
+	proxyTestBase = "docker.io/library/node:24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe"
 	// proxyTestRegistry is the registry the test starts, to serve the base it pushes.
-	proxyTestRegistry = "public.ecr.aws/docker/library/registry:2.8.3"
+	proxyTestRegistry = "docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 	// proxyTestFeature installs pnpm with npm, from a program its install script first
 	// downloads from github.com with curl.
 	proxyTestFeature = "ghcr.io/devcontainers-extra/features/pnpm:2.0.5"
