@@ -1303,8 +1303,11 @@ release may change what an existing document does, and states it under Upgrading
   comments, at most one reply to each, and closes each review comment it adds a reply to.
   A review comment's `on` is an artifact version (`artifact` and `version`) or the whole
   round of a run (`run`, the run's number). The artifact version form takes an optional
-  `screen`: the id of a screen in that artifact version, for a review comment on one
-  screen of a mockup. See The review comments format in `contracts/harness/v1/README.md`.
+  `name`, the artifact's name when it is not `main`, and at most one spot: `screen`, a
+  screen of a mockup, with an optional `element` of it (`words` and `selector`); `quote`,
+  a sentence of the output; or `criterion`, an acceptance criterion such as `ac-4`. A
+  review comment's text has 1 to 4000 characters, a reply's 1 to 2000. See The review
+  comments format in `contracts/harness/v1/README.md`.
 - Version 1 of the proposal sources format,
   `contracts/harness/v1/proposal-sources.schema.json`: the file `sources.json` of a
   version of the artifact type `proposal`, with every source the run used to write the

@@ -25,7 +25,7 @@
           "description": "What the review comment is on: one artifact version, or the whole round of a run. A version that a run pushes keeps `on` unchanged.",
           "oneOf": [{"$ref": "#/$defs/output"}, {"$ref": "#/$defs/run"}]
         },
-        "text": {"description": "The review comment, as Markdown.", "$ref": "#/$defs/short_text"},
+        "text": {"description": "The review comment, as Markdown, 1 to 4000 characters.", "$ref": "#/$defs/text", "minLength": 1, "maxLength": 4000},
         "by": {"description": "The member who wrote the review comment.", "$ref": "#/$defs/member"},
         "at": {"description": "When the member wrote the review comment.", "$ref": "#/$defs/time"},
         "state": {"description": "open until a run replies to the review comment and closes it, closed after that. When a member replies to a closed review comment, Qory Apiary sets it to open again.", "enum": ["open", "closed"]},
@@ -68,15 +68,34 @@
       ]
     },
     "output": {
-      "description": "One artifact version: the review comment is about that output.",
+      "description": "One artifact version: the review comment is about that output, or about one spot in it. The spot is one of screen, with or without element, quote and criterion.",
       "type": "object",
       "required": ["artifact", "version"],
       "additionalProperties": false,
       "properties": {
         "artifact": {"description": "The artifact type's name, such as proposal: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.", "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+        "name": {"description": "The artifact's name, when it is not main, for a type with several artifacts.", "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
         "version": {"description": "The version's number, from 1.", "type": "integer", "minimum": 1},
-        "screen": {"description": "The id of a screen in that artifact version, for a review comment on one screen of a mockup: 1 to 32 characters on one line. A JSON Schema cannot check that the version has that screen.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 32}
-      }
+        "screen": {"description": "The id of a screen in that artifact version, for a review comment on one screen of a mockup: 1 to 32 characters on one line. A JSON Schema cannot check that the version has that screen.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 32},
+        "element": {
+          "description": "The element of the screen that the review comment is on, as the member saw it. A JSON Schema cannot check that the screen has that element.",
+          "type": "object",
+          "required": ["words", "selector"],
+          "additionalProperties": false,
+          "properties": {
+            "words": {"description": "The words on the element, on one line, 1 to 200 characters, or its kind, such as Image, when it has none. Qory Apiary cuts longer words.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 200},
+            "selector": {"description": "The CSS selector of the element in the screen's page, 1 to 1000 characters on one line.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 1000}
+          }
+        },
+        "quote": {"description": "The sentence of the output that the review comment is on, as the member read it: 1 to 2000 characters.", "$ref": "#/$defs/text", "minLength": 1, "maxLength": 2000},
+        "criterion": {"description": "The id of the acceptance criterion that the review comment is on: ac- and a number from 1 to 9999. A JSON Schema cannot check that the version has that criterion.", "type": "string", "pattern": "^ac-[1-9][0-9]{0,3}$"}
+      },
+      "allOf": [
+        {"if": {"required": ["element"]}, "then": {"required": ["screen"]}},
+        {"not": {"required": ["screen", "quote"]}},
+        {"not": {"required": ["screen", "criterion"]}},
+        {"not": {"required": ["quote", "criterion"]}}
+      ]
     },
     "run": {
       "description": "A run: the run that wrote a reply, or the run whose round a review comment is on.",
