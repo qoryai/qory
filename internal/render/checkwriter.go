@@ -66,7 +66,7 @@ const notInTheStash = "$`&;|<>("
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
 // skills write, with the pull of any type and version, as the checks script prints when the
-// store lacks a version; the versions script's compare of
+// store lacks a version; the versions script's copy and compare of
 // questions and its time, of a lock type's version and with no argument; the four git
 // commands of the skills, as they write them; the two find lines
 // that list the links of a folder, one level of it or all of it, which every agent with a
@@ -120,6 +120,7 @@ var checkWriterForms = []CheckForm{
 	{"{qory} run verdict escalate --points {folder}/points.json", ""},
 	{"{qory} run verdict changes-requested --points {folder}/points.json", ""},
 	{"{qory} artifact push questions {folder}/questions.json", ""},
+	{"{versions} copy questions *", "any text for the version; a > is denied"},
 	{"{versions} compare questions * {folder}/questions.json", "any text for the version"},
 	{"{versions} time {lock} *", "any text for the version"},
 	{"{versions} time", ""},
@@ -150,7 +151,8 @@ var checkWriterForms = []CheckForm{
 // over every form of [checkWriterForms]: the forms of the checks script for other workflows,
 // probe and run lint, types and build, which run commands of the build plan, lock --verify,
 // check of a lock type, notes --tree, and run targeted with --commands or --artifacts, which
-// can run a table or a build plan that the session wrote, in "." and in each folder; each
+// can run a table or a build plan that the session wrote, in "." and in each folder; copy
+// questions with a >, a redirect that the * at the end of its form would take in; each
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
 // git diff and git reset with an option or a second argument, such as --output=<file>; the
 // stash with a space after [.]qory/, such as a further pathspec ':!/src', with nothing after
@@ -171,6 +173,7 @@ var checkWriterDenied = append([]string{
 	"{checks} run targeted *--artifacts*",
 	"{checks} check {lock} *",
 	"{checks} notes *--tree*",
+	"{versions} copy questions *>*",
 	"find *-exec*",
 	"find *-ok*",
 	"find *-delete*",
