@@ -1,9 +1,9 @@
 name: Images
 
 # The agent's images, the prebuild's and the machine's are built here; this workflow
-# publishes none of them, and prerelease.yml publishes all four. A change to them, or to the
-# check and what it reads, builds the four and checks the first three with the qory of the
-# same commit. The machine's start script has tests, and its image starts once.
+# publishes none of them, and publish-images.yml publishes all four. A change to them, or to
+# the check and what it reads, builds the four and checks the first three with the qory of
+# the same commit. The machine's start script has tests, and its image starts once.
 on:
   push:
     branches: [main]

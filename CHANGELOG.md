@@ -42,6 +42,11 @@ release may change what an existing document does, and states it under Upgrading
   themselves run in a pod with `hostUsers: false`. On any other machine, a run on such an
   image is refused before any container starts. Use it for your own work only: whoever
   writes the image can take the run's key. See Nested Docker in `docs/run.md`.
+- A release tag publishes `qory`'s six images for `linux/amd64` and `linux/arm64`, as
+  `ghcr.io/qoryai/qory`, `qory-gateway`, `qory-agent`, `qory-agent-docker`,
+  `qory-prebuild` and `qory-machine`. Each has the version, the minor version and `latest`
+  as tags, such as `0.14.0`, `0.14` and `latest`; a version such as `0.14.0-rc.1` is the
+  only tag.
 - `images/machine`, the image of a machine that runs one run from a run code, on any host
   that starts containers. It has `qory`, Docker and the `agent-docker` and `prebuild`
   images, trusts the gateway's certificate that it is given, and ends with the exit status
@@ -1286,7 +1291,8 @@ release may change what an existing document does, and states it under Upgrading
   question of a work item and its answer or a run's decision, the file of the artifact
   type `questions`. The agent adds, decides, withdraws or reopens questions with `qory
   artifact push`, and Qory Apiary writes the answers. At most one option of a
-  question has `recommended` set to `true`. A decided question has `state: decided` and
+  question has `recommended` set to `true`, and the outputs of a run that ends `passed`
+  already follow it, unless it has a `proposal`. A decided question has `state: decided` and
   `decision` (`option`, `reason`, `run`, `at`), and at least one option and none with
   `recommended`; `decision` stays when the state changes. A question has `about`, what it
   is about: `{"work_item": true}` for the work item itself, or an output given as `type`

@@ -34,11 +34,14 @@ WORKDIR /src
 COPY . .
 
 # Static, as the wall mounts it into an image that may hold no loader, and with the
-# release's -trimpath and -s -w, without its -X version flags, so qory version reports
-# the commit go stamped. No -buildvcs=false: go reads the commit from .git.
+# release's -trimpath and -s -w. qory version reports the commit go stamped, as
+# -buildvcs=false is not set and go reads it from .git. QORY_VERSION is a release's version
+# without the v, such as 0.14.0, which qory version then reports; without it, qory version
+# reports the version go stamped.
+ARG QORY_VERSION=
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     GOWORK=off CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-      go build -trimpath -ldflags "-s -w" -o /out/qory/qory . \
+      go build -trimpath -ldflags "-s -w${QORY_VERSION:+ -X github.com/qoryai/qory/cmd.Version=${QORY_VERSION}}" -o /out/qory/qory . \
  && chmod 0555 /out/qory/qory
 
 FROM scratch

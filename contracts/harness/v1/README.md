@@ -1080,7 +1080,9 @@ decision, one document per work item and at most 1 MiB. The agent adds, decides,
 or reopens questions with `qory artifact push questions`, and Qory Apiary writes the
 answers. A question has 0 to
 4 options. The agent sets `recommended` to `true` on the option it recommends, on at most
-one option of a question. An answer has
+one option of a question. When a run ends with the verdict `passed` and a question is open,
+its outputs already follow the recommended option, unless that option has a `proposal`. An
+answer has
 `option`, the title of the option the member chose, or `null`, and `note`, added detail on
 the chosen option, or the member's answer when `option` is `null`. `note` is optional when
 the member chose an option and required when `option` is `null`.

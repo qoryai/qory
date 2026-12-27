@@ -5,14 +5,58 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
+# The changelog's section and the Go tests are checked first, before anything is public. The
+# images come next, and the release job needs them, so no release is published whose images
+# failed. If the release job then fails, run it again: the images stay as they are.
 jobs:
-  release:
-    name: Build and publish the release
+  check:
+    name: Check the tag
     # Releases are published from the GitHub mirror, where the archives are downloaded from.
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the changelog has the release's section
+        # A tag without a section in CHANGELOG.md publishes nothing.
+        run: scripts/changelog-section.sh "${GITHUB_REF_NAME#v}" release-notes.md
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Go tests
+        # CI's limit: the cmd package can take longer than go's default of 10 minutes.
+        run: go test -timeout 30m ./...
+
+      - name: Take the version from the tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  # The six images of the tag's commit, as ghcr.io/qoryai/<name>, with the version, its
+  # minor version and latest as tags. publish-images.yml describes them.
+  images:
+    name: Publish the images
+    needs: check
+    if: ${{ github.server_url == 'https://github.com' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-images.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  release:
+    name: Build and publish the release
+    needs: images
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,8 +67,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Take the release body from the changelog
-        # A tag without a section in CHANGELOG.md does not publish: the section is the
-        # release body, above the commit list goreleaser writes.
+        # The section is the release body, above the commit list goreleaser writes.
         run: scripts/changelog-section.sh "${GITHUB_REF_NAME#v}" release-notes.md
 
       - name: Release

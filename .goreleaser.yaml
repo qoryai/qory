@@ -8,7 +8,6 @@ project_name: qory
 before:
   hooks:
     - go mod download
-    - go test ./...
 
 builds:
   - id: qory
@@ -50,8 +49,9 @@ homebrew_casks:
     ids: [qory]
     # The tap is a separate repository, qoryai/homebrew-tap, and publishing into it needs a
     # token with write access to it in HOMEBREW_TAP_TOKEN. Without that token the release
-    # still publishes its archives and only the cask is skipped.
-    skip_upload: '{{ eq (index .Env "HOMEBREW_TAP_TOKEN") "" }}'
+    # still publishes its archives and only the cask is skipped. A version such as
+    # 0.14.0-rc.1 skips the cask too.
+    skip_upload: '{{ or (eq (index .Env "HOMEBREW_TAP_TOKEN") "") (ne .Prerelease "") }}'
     repository:
       owner: qoryai
       name: homebrew-tap
@@ -69,6 +69,8 @@ homebrew_casks:
 
 release:
   prerelease: auto
+  # A second try of a release that failed halfway uploads the archives again.
+  replace_existing_artifacts: true
   footer: |
     ## Install
 
