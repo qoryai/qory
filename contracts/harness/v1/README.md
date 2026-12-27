@@ -430,7 +430,7 @@ compose fails with status 2 for a hook that breaks a rule of the base or the che
 - a base whose workflows declare no point:
   ```
   Remove hooks from qory.yaml, or extend a stack that declares hook points.
-    The base stack software@4b8e2f1a9c7d declares none.
+    The base stack software@4b8e2f1a9c7d declares no hook points.
   ```
 - a point the base does not declare:
   ```
@@ -1526,17 +1526,19 @@ first line starts with the fix. `<n>` and `<m>` are places in the list, from 0, 
 
 - a rule of the schema: `Fix install[<n>].<member>.`, or `Fix install.` when `install` is
   no list, with
-  `It does not match contracts/harness/v1/step-manifest.schema.json: <rule>` on the next
-  line;
+  `install[<n>].<member> does not match contracts/harness/v1/step-manifest.schema.json:
+  <rule>` on the next line;
 - minutes over the run's time limit:
   `Set minutes of install[<n>] to at most <limit>, the run's time limit.`, with
-  `The install has <minutes>.` on the next line;
+  `minutes of install[<n>] is <minutes>, and the run's time limit is <limit>.` on the next
+  line;
 - minutes past 153722867, the most that qory can count:
   `Set minutes of install[<n>] to a whole number up to 153722867.`, with
-  `The install has <minutes>.` on the next line;
+  `minutes of install[<n>] is <minutes>, and the most is 153722867.` on the next line;
 - minutes written in more than 100 characters, or with an exponent past 1000 or -1000:
   `Fix the number of install[<n>].minutes.`;
-- one repository twice: `Remove one install entry for <repository>: it has two.`;
+- one repository twice: `Remove one install entry for <repository>.`, with `install has two
+  entries for <repository>.` on the next line;
 - a repository that the run does not have:
   `Use a repository of the run for install[<n>].`, with
   `The run has no repository <name>.` on the next line;
@@ -1568,14 +1570,14 @@ qory refuses the whole manifest before any step runs when `start` breaks a rule.
 line starts with the fix:
 
 - a rule of the schema: `Fix start.<member>.`, or `Fix start.` when `start` is no object,
-  with `It does not match contracts/harness/v1/step-manifest.schema.json: <rule>` on the
-  next line;
+  with `start.<member> does not match contracts/harness/v1/step-manifest.schema.json:
+  <rule>` on the next line;
 - minutes over the run's time limit:
   `Set minutes of start to at most <limit>, the run's time limit.`, with
-  `The start has <minutes>.` on the next line;
+  `minutes of start is <minutes>, and the run's time limit is <limit>.` on the next line;
 - minutes past 153722867, the most that qory can count:
   `Set minutes of start to a whole number up to 153722867.`, with
-  `The start has <minutes>.` on the next line.
+  `minutes of start is <minutes>, and the most is 153722867.` on the next line.
 
 ### How the app starts
 
@@ -1686,7 +1688,7 @@ files each step's command reads:
 It has 1 to 10 artifact type names, each once. A name has 1 to 64 bytes: lowercase letters
 and digits in groups joined by single hyphens, starting with a letter. qory refuses the
 whole manifest before any step runs when `inputs` breaks a rule of the schema:
-`Fix inputs.`, or `Fix inputs[<n>].` for one name, with `It does not match
+`Fix inputs.`, or `Fix inputs[<n>].` for one name, with `inputs does not match
 contracts/harness/v1/step-manifest.schema.json: <rule>` on the next line.
 
 The command of each step gets the files of each type read-only at
@@ -1821,12 +1823,12 @@ nothing.
 or `many`, for a group role, which several agents fill (§References). Only an `agents`
 role can be `many`: `Set roles.skills.lint of module core to one.` with `Only an agents
 role can be a group. The map is in modules/core/qory-module.yaml.` on the next line. Any
-other value fails
-the compose, `Set roles.agents.developer to one or many.` with `One entry fills a role and
-several fill a group, and the value is "two".` and `roles is in
-modules/core/qory-module.yaml.` on the next two lines, and so does a list. A module that sets a role to `one` while another
-sets it to `many` fails the compose: `Declare agents/reviewers as many in module python,
-or remove it.` and `Module software-factory declares it many.` on the next line. An `agents` role may be a map
+other value fails the compose, `Set roles.agents.developer to one or many.` with `One entry
+fills a role and several fill a group, and roles.agents.developer is "two".` and `roles is
+in modules/core/qory-module.yaml.` on the next two lines, and so does a list. A module that
+sets a role to `one` while another sets it to `many` fails the compose: `Declare
+agents/reviewers as many in module python, or remove it.` and `Module software-factory
+declares agents/reviewers as many.` on the next line. An `agents` role may be a map
 instead, `{fill: one, contract: roles/developer.yaml}`: `fill` is `one` or `many`, as
 above, and `contract`, optional, is the path of a role contract inside the module, with
 no `..` part (§The role contract). A map with another key fails, and so do a map without
@@ -1847,9 +1849,11 @@ resolves to `typescript-developer` with no `bind` in the checkout. The name is a
 composed entry of any module. A group role takes a list of the agents the module adds to
 the group, `provides: {agents: {reviewers: [python-reviewer]}}`.
 A name for a group role fails the compose, `Write provides.agents.reviewers in module
-python as a list: it is a group role.`, and so does a list for a role no module declares
-`many`: `Write one name for provides.agents.developer in module python.` with `No module
-declares agents/developer as many, so one agent fills it.` on the next line. The compose
+python as a list.`, with `provides.agents.reviewers in module python is one name, and
+reviewers is a group role.` on the next line, and so does a list for a role no module
+declares `many`: `Write one name for provides.agents.developer in module python.` with `No
+module declares agents/developer as many, so one agent fills it.` on the next line. The
+compose
 refuses a list in a `bind` the same way, not when it reads the file, with `Write one name for
 bind.agents.developer.`, the cause, and `bind is in <file>.` on the last line. A list for a kind other than
 `agents`, an empty list, a flat `agents/developer` key and a kind other than the three are
@@ -1979,7 +1983,7 @@ each in `rules/read-access.rules` (see the reserved paths of `codex` below), and
 on Claude Code gets the deny rules `Bash(<words> *)` and `Bash(<words>)` for each. An item
 that is not a list of non-empty strings fails the compose with `Set
 read_denied_commands[<n>] to a list of words, such as [git, push].` and the next line
-`Each word is a non-empty string, quoted when it reads as a number or a boolean.`
+`read_denied_commands[<n>] is not a list of words, or a word is empty or not a string.`
 
 **Push checks.** A push check runs in a run behind a wall, before a push of its type
 reaches Qory Apiary: for every push to the run API from inside the wall, through `qory
@@ -2239,7 +2243,7 @@ agent file it writes for a runtime, since not every runtime accepts a key it doe
 know. `contracts/harness/v1/path-cases.json` lists cases of a glob and a path that
 every matcher of `paths` must pass. The compose checks the `paths` of every agent, and
 any other value fails it:
-`Set paths to globs, such as ["**/*.py"], or remove it.` as line 1, then `The value is not
+`Set paths to globs, such as ["**/*.py"], or remove it.` as line 1, then `paths is not
 a glob or a list of globs.` and `The agent is in agents/python-reviewer.md of module core.`
 on the lines after it.
 
@@ -2397,7 +2401,7 @@ A plugin with one fails the compose, and the message has the exclude to write:
 
 ```
 Add these parts to the exclude of module acme-notes in qory.yaml.
-  The parts are {mcp: [notes], settings: [claude/settings.json]}.
+  Module acme-notes has the parts {mcp: [notes], settings: [claude/settings.json]}.
   Module acme-notes ships mcp/notes, hooks in hooks/hooks.json.
   The base stack base@working-tree lets an extending module ship skills, agents, commands.
 ```
@@ -2452,14 +2456,14 @@ it from provides.agents.reviewers of module python.` The fix line ends with the 
 added the member: `bind.agents.reviewers in qory-stack.yaml` for a bind in the stack you
 compose, and `bind.agents.reviewers in qory.yaml` (or `in harness.yaml`) for a bind in a
 checkout's file. When the fix line would pass 98 characters, it ends with `remove it
-from the list that adds it.`, and `This list adds it:` follows with the list on the next
-line. When two or more lists add the member, the fix line is `Complete agent
-python-reviewer, or remove it from the lists that add it.`, and `These lists add it:`
-follows, with a line per list, before the contract's line:
+from the list that adds it.`, and `This list adds agent <name>:` follows with the list on
+the next line. When two or more lists add the member, the fix line is `Complete agent
+python-reviewer, or remove it from the lists that add it.`, and `These lists add
+agent python-reviewer:` follows, with a line per list, before the contract's line:
 
 ```
 Complete agent python-reviewer, or remove it from the lists that add it.
-  These lists add it:
+  These lists add agent python-reviewer:
   - provides.agents.reviewers of module software-factory
   - provides.agents.reviewers of module python
   The contract roles/reviewer.yaml of module software-factory requires these parts, which agents/python-reviewer.md of module python lacks:
@@ -2497,7 +2501,7 @@ where the checkout can make it, and the lists follow the missing parts:
 Exclude agents/python-reviewer in qory.yaml, or complete it in module python.
   The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module python lacks:
   - the tool Read
-  These lists add it:
+  These lists add agent python-reviewer:
   - bind.agents.reviewers in the base stack
   - provides.agents.reviewers of module python
 ```
@@ -2584,7 +2588,7 @@ resolves only in a document's body. In front matter it fails the compose: `Remov
 ${qory:agents/reviewers} from the front matter.`
 with `A group resolves to a list.` and `The reference is in the front matter of
 skills/review/SKILL.md of module core.` on the next two lines. A group with no member fails the compose
-when a document references it: `Fill agents/reviewers, or remove the reference to it.` with `The group has no member.` and
+when a document references it: `Fill agents/reviewers, or remove the reference to it.` with `The group agents/reviewers has no member.` and
 `The reference is in skills/review/SKILL.md of module core.` on the next two lines. When the document is in a module of the base stack a checkout extends,
 which the checkout does not edit, the fix is `Add a module to qory.yaml that provides
 agents/reviewers, or ask the base stack's maintainer.`, with `skills/review/SKILL.md of

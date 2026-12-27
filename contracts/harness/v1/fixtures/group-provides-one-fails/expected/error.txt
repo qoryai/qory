@@ -1,1 +1,2 @@
-Write provides.agents.reviewers in module python as a list: it is a group role.
+Write provides.agents.reviewers in module python as a list.
+  provides.agents.reviewers in module python is one name, and reviewers is a group role.

@@ -30,7 +30,7 @@ func TestReadManifestReadsFetch(t *testing.T) {
 func TestReadManifestFailsOnFetch(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: browser\nfetch:\n"
 	for _, c := range []struct{ name, item, want string }{
-		{"a number", "  - make\n  - 3\n", "Set fetch[1] to a command line, quoted when it reads as a number or a boolean.\n  The item is not a string, or it is empty."},
+		{"a number", "  - make\n  - 3\n", "Set fetch[1] to a command line, quoted when it reads as a number or a boolean.\n  fetch[1] is not a string, or it is empty."},
 		{"an empty item", "  - \"\"\n", "Set fetch[0] to a command line"},
 		{"a list item", "  - [make, all]\n", "Set fetch[0] to a command line"},
 		{"a string", "  make\n", "cannot unmarshal"},

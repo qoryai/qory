@@ -296,7 +296,7 @@ func checkEntries(rt Runtime, res *compose.Result, addr Address) error {
 		var edit *Edit
 		switch {
 		case errors.As(err, &edit):
-			refused[e.Module] = append(refused[e.Module], compose.Refused{Entry: e, Edit: edit.Row()})
+			refused[e.Module] = append(refused[e.Module], compose.Refused{Entry: e, Cause: edit.RowCause(), Edit: edit.Row()})
 		case err != nil:
 			return err
 		}

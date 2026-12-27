@@ -78,9 +78,9 @@ func TestComposeRefusesAModelIdWithALineEnd(t *testing.T) {
 		{[]string{"--tier", "light=a\nmodel: b"}, "", `--tier light=a\nmodel: b: write --tier <tier>=<model id>, such as --tier light=claude-haiku-5-5`},
 		{[]string{"--tier", "light=a\tb"}, "", `--tier light=a\tb: write --tier <tier>=<model id>, such as --tier light=claude-haiku-5-5`},
 		{[]string{"--tier", "light=a\x1b[2Jb"}, "", `--tier light=a\x1b[2Jb: write --tier <tier>=<model id>, such as --tier light=claude-haiku-5-5`},
-		{nil, `tiers: {light: "a\nb"}`, "Set harness.tiers.light to a model id, or to {model: <model id>, effort: <value>}.\n  harness.tiers.light is in "},
-		{nil, `tiers: {light: {model: a, effort: "max\r"}}`, "Set harness.tiers.light to a model id, or to {model: <model id>, effort: <value>}.\n  harness.tiers.light is in "},
-		{nil, `tiers: {light: "a b"}`, "Set harness.tiers.light to a model id, or to {model: <model id>, effort: <value>}.\n  harness.tiers.light is in "},
+		{nil, `tiers: {light: "a\nb"}`, "Set harness.tiers.light to a model id, or to {model: <model id>, effort: <value>}.\n  harness.tiers.light is not a model id or a map with model and effort.\n  harness.tiers.light is in "},
+		{nil, `tiers: {light: {model: a, effort: "max\r"}}`, "Set harness.tiers.light to a model id, or to {model: <model id>, effort: <value>}.\n  harness.tiers.light is not a model id or a map with model and effort.\n  harness.tiers.light is in "},
+		{nil, `tiers: {light: "a b"}`, "Set harness.tiers.light to a model id, or to {model: <model id>, effort: <value>}.\n  harness.tiers.light is not a model id or a map with model and effort.\n  harness.tiers.light is in "},
 	} {
 		root := tierCheckout(t)
 		var harness []string

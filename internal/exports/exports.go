@@ -143,7 +143,7 @@ func (d *Dirs) UnmarshalYAML(n *yaml.Node) error {
 		return nil
 	}
 	if n.Kind != yaml.MappingNode {
-		return Refuse("Set exports.dir to one directory, or to a map of the stacks and modules directories.", "A directory contains stacks/ and modules/, and a map sets each directory.", "exports.dir is in "+FilePlace+".")
+		return Refuse("Set exports.dir to one directory, or to a map of the stacks and modules directories.", "exports.dir is not one directory or a map of directories.", "exports.dir is in "+FilePlace+".")
 	}
 	type plain Dirs
 	var m plain
@@ -152,7 +152,7 @@ func (d *Dirs) UnmarshalYAML(n *yaml.Node) error {
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if k := n.Content[i].Value; k != "stacks" && k != "modules" {
-			return Refuse("Remove the key "+accesskey.ShownName(k, true)+" from exports.dir.", "A dir map has the keys stacks and modules.", "exports.dir is in "+FilePlace+".")
+			return Refuse("Remove the key "+accesskey.ShownName(k, true)+" from exports.dir.", "exports.dir has the unknown key "+accesskey.ShownName(k, true)+".", "exports.dir is in "+FilePlace+".")
 		}
 	}
 	*d = Dirs(m)
@@ -226,11 +226,11 @@ func (m *ModuleEntry) UnmarshalYAML(n *yaml.Node) error {
 		return n.Decode(&m.Name)
 	}
 	if n.Kind != yaml.MappingNode {
-		return Refuse("Set each entry of exports.modules to a module name, or to a map with the keys name and path.", "A name is read from the folder of that name in the modules directory, and path sets another folder there.", "exports.modules is in "+FilePlace+".")
+		return Refuse("Set each entry of exports.modules to a module name, or to a map with the keys name and path.", "An entry of exports.modules is not a module name or a map.", "exports.modules is in "+FilePlace+".")
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if k := n.Content[i].Value; k != "name" && k != "path" {
-			return Refuse("Remove the key "+accesskey.ShownName(k, true)+" from exports.modules.", "A map in exports.modules has the keys name and path.", "exports.modules is in "+FilePlace+".")
+			return Refuse("Remove the key "+accesskey.ShownName(k, true)+" from exports.modules.", "exports.modules has the unknown key "+accesskey.ShownName(k, true)+".", "exports.modules is in "+FilePlace+".")
 		}
 	}
 	type plain ModuleEntry
@@ -279,7 +279,7 @@ func (s *Section) Validate() error {
 	}
 	for _, m := range s.Modules {
 		if m.mapped && m.Name == "" {
-			return Refuse("Add a name to each map in exports.modules.", "A map in exports.modules has the keys name and path.", "exports.modules is in "+FilePlace+".")
+			return Refuse("Add a name to each map in exports.modules.", "A map in exports.modules has no name.", "exports.modules is in "+FilePlace+".")
 		}
 	}
 	for _, list := range []struct {
@@ -292,7 +292,7 @@ func (s *Section) Validate() error {
 				return Refuse("Set each name in exports."+list.key+" to one path segment.", "exports."+list.key+" lists "+accesskey.ShownName(name, true)+". A name contains no slash, backslash, @, or leading dot.", "exports."+list.key+" is in "+FilePlace+".")
 			}
 			if seen[name] {
-				return Refuse("List "+accesskey.ShownName(name, false)+" once in exports."+list.key+".", "exports."+list.key+" lists it twice.", "exports."+list.key+" is in "+FilePlace+".")
+				return Refuse("List "+accesskey.ShownName(name, false)+" once in exports."+list.key+".", "exports."+list.key+" lists "+accesskey.ShownName(name, false)+" twice.", "exports."+list.key+" is in "+FilePlace+".")
 			}
 			seen[name] = true
 		}
@@ -300,7 +300,7 @@ func (s *Section) Validate() error {
 	for _, m := range s.Modules {
 		name := accesskey.ShownName(m.Name, false)
 		if m.mapped && m.Path == "" {
-			return Refuse("Set the path of "+name+" in exports.modules to a folder in the modules directory.", "A map in exports.modules needs a path.", "exports.modules is in "+FilePlace+".")
+			return Refuse("Set the path of "+name+" in exports.modules to a folder in the modules directory.", name+" in exports.modules has no path.", "exports.modules is in "+FilePlace+".")
 		}
 		if m.mapped && !validPath(m.Path) {
 			return Refuse("Set the path of "+name+" in exports.modules to a folder in the modules directory.",

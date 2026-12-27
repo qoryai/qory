@@ -345,7 +345,7 @@ func agentPaths(data []byte, name string) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
-	notGlobs := exports.Refuse("Set paths to globs, such as [\"**/*.py\"], or remove it.", "The value is not a glob or a list of globs.",
+	notGlobs := exports.Refuse("Set paths to globs, such as [\"**/*.py\"], or remove it.", "paths is not a glob or a list of globs.",
 		"The agent is in "+exports.FilePlace+" of "+exports.ModulePlace+".")
 	globs, ok := stringList(v)
 	if !ok {
@@ -373,7 +373,7 @@ func skillNote(data []byte, name, skill string) *Note {
 	roles, ok := stringList(v)
 	if !ok {
 		return &Note{Err: exports.Refuse("Set notes_for in "+shown+" of "+exports.ModulePlace+" to a role or roles.",
-			"The value is not a role or a list of roles.", where)}
+			"notes_for is not a role or a list of roles.", where)}
 	}
 	noPaths := func(cause string) *Note {
 		return &Note{Err: exports.Refuse("Add paths to "+shown+" of "+exports.ModulePlace+".", cause, where)}

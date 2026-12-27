@@ -224,19 +224,19 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			"two modules of one name",
 			"apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source:\n      path: modules/core\n  - name: core\n    source:\n      path: modules/team\n",
-			"List module core once in modules.\n  modules lists it twice.\n  modules is in {path}.",
+			"List module core once in modules.\n  modules lists module core twice.\n  modules is in {path}.",
 			false,
 		},
 		{
 			"a ref without a git source on a module without a name",
 			"apiVersion: qory.dev/v1alpha1\nmodules:\n  - source: {ref: v1}\n",
-			"Set source.git of modules[0], or remove source.ref.\n  source.ref needs source.git.\n  source is in {path}.",
+			"Set source.git of modules[0], or remove source.ref.\n  The source of modules[0] has a ref and no git URL.\n  source is in {path}.",
 			false,
 		},
 		{
 			"an exclude over an unknown kind",
 			"apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source:\n      path: modules/core\n    exclude:\n      prompts: [greet]\n",
-			"Rename \"prompts\" in the exclude of module core to a kind or a part.\n  Kinds: skills, agents, commands, output-styles, hooks, mcp, files.\n  Parts: instructions, settings, env.\n  The exclude is in {path}.",
+			"Rename \"prompts\" in the exclude of module core to a kind or a part.\n  \"prompts\" in the exclude of module core is not a kind or a part.\n  Kinds: skills, agents, commands, output-styles, hooks, mcp, files.\n  Parts: instructions, settings, env.\n  The exclude is in {path}.",
 			false,
 		},
 		{
@@ -260,13 +260,13 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			"a git source without a ref",
 			"apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {git: https://git.example.com/acme/harness}\n",
-			"Set source.ref of module core to a branch, tag, or commit.\n  source.ref is required with source.git.\n  source is in {path}.",
+			"Set source.ref of module core to a branch, tag, or commit.\n  The source of module core has a git URL and no ref.\n  source is in {path}.",
 			false,
 		},
 		{
 			"a ref without a git source",
 			"apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core, ref: v1}\n",
-			"Set source.git of module core, or remove source.ref.\n  source.ref needs source.git.\n  source is in {path}.",
+			"Set source.git of module core, or remove source.ref.\n  The source of module core has a ref and no git URL.\n  source is in {path}.",
 			false,
 		},
 		{

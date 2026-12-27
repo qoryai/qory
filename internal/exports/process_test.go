@@ -580,7 +580,7 @@ func TestVerifyRefusesAProcessLinkOutside(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("owner: TARGET-CONTENT\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	want := "Replace process.yaml with a file inside the module.\n  It is a link to a place outside the module.\n  The file is " + file + "."
+	want := "Replace process.yaml with a file inside the module.\n  process.yaml is a link to a place outside the module.\n  The file is " + file + "."
 	for _, target := range []string{outside, filepath.Join("..", "..", "elsewhere.yaml"), "../gone.yaml", "/gone.yaml"} {
 		if target == filepath.Join("..", "..", "elsewhere.yaml") {
 			if err := os.WriteFile(filepath.Join(e.Root, "elsewhere.yaml"), []byte("owner: TARGET-CONTENT\n"), 0o644); err != nil {
@@ -1023,7 +1023,7 @@ func TestVerifyBoundsAJSONSchema(t *testing.T) {
 		{values(4096), ""},
 		{values(4097), where + "It has more than 4096 values.\n  The type is in {file}."},
 		{sized(65536), ""},
-		{sized(65537), "Shorten json_schema of artifact type a-type to at most 65536 bytes of JSON.\n  It has 65537 bytes.\n  The type is in {file}."},
+		{sized(65537), "Shorten json_schema of artifact type a-type to at most 65536 bytes of JSON.\n  json_schema of artifact type a-type has 65537 bytes; the most is 65536.\n  The type is in {file}."},
 	} {
 		e := factory(t, entry(c.schema))
 		err := e.Verify()

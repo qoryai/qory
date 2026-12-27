@@ -10,7 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/receiver"
+
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
@@ -191,10 +195,10 @@ func TestARunFetchesAPrivateHarnessSourceThroughTheStackProxy(t *testing.T) {
 				}
 				wants(t, fetchTimes.ReplaceAllString(out, " in X\n"), "qory run: fetched https://git.test/private/harness.git#main at "+commit[:12]+" in X\n")
 			} else {
-				if cmd.ExitCode(err) != 1 || !n.stoppedBeforeJoin() {
-					t.Errorf("%v (exit %d, closes %v, joined %v), want exit 1 before the join\n%s", err, cmd.ExitCode(err), n.closes, n.joined, out)
+				if cmd.ExitCode(err) != 1 || !n.stoppedOnHarness() {
+					t.Errorf("%v (exit %d, closes %v, joined %v), want exit 1 and harness_invalid before the join\n%s", err, cmd.ExitCode(err), n.closes, n.joined, out)
 				}
-				wants(t, out, "\nqory run: check that https://git.test/private/harness.git has the branch, tag or commit main and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists git.test, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: ")
+				wants(t, out, "\nqory run: The fetch of https://git.test/private/harness.git at main through the run's stack proxy failed: ")
 			}
 			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed"}; !slices.Equal(calls[:4], want) {
 				t.Errorf("the calls: %v, want %v first", calls, want)
@@ -211,8 +215,8 @@ func TestARunFetchesAPrivateHarnessSourceThroughTheStackProxy(t *testing.T) {
 }
 
 // TestARunStopsOnAFailedHostFetch is a run from Qory Apiary whose repository, git
-// source or ref the server lacks, or whose git source is not https: qory run prints the
-// fix as one line, closes the run as failed with no session, and exits 1, or 2 for a ref
+// source or ref the server lacks, or whose git source is not https: qory run prints one
+// line, closes the run as failed, with harness_invalid for a git source, and exits 1, or 2 for a ref
 // the remote lacks and a source that is not https. A failed fetch of the repository
 // stops the run before the compose, and the stack proxy does not open; a git source
 // fails through the stack proxy.
@@ -228,13 +232,13 @@ func TestARunStopsOnAFailedHostFetch(t *testing.T) {
 			return "qory run: add a credential for git.test that reads acme/missing to the run configuration, then run again. The fetch of acme/missing through the run's gateway failed: "
 		}, 1, nil, false},
 		{"git source", "acme/shop", "https://git.test/acme/missing.git", "main", func(*hostFetch) string {
-			return "qory run: check that https://git.test/acme/missing.git has the branch, tag or commit main and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists git.test, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: "
+			return "qory run: The fetch of https://git.test/acme/missing.git at main through the run's stack proxy failed: "
 		}, 1, nil, true},
 		{"ref", "acme/shop", "", "gone", func(h *hostFetch) string {
-			return "qory run: check that " + h.server.URL("acme/harness") + " has the branch, tag or commit gone and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists git.test, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: " + h.server.URL("acme/harness") + " has no branch or tag gone\n"
+			return "qory run: " + h.server.URL("acme/harness") + " has no branch or tag gone\n"
 		}, 2, nil, true},
 		{"scheme", "acme/shop", "git@github.com:example-org/harness.git", "main", func(*hostFetch) string {
-			return "qory run: use an https URL for git@github.com:example-org/harness.git in qory.yaml.\n  For example: https://github.com/example-org/harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway.\n"
+			return "qory run: git@github.com:example-org/harness.git in qory.yaml is not an https URL; qory fetches git sources only over https\n"
 		}, 2, nil, true},
 		{"proxy in the working folder", "acme/shop", "", "main", func(*hostFetch) string {
 			return "qory run: start the run in a new empty folder or a new empty git working tree: the working folder's repository has a remote already, and qory fetches the run's repository only into a repository with no remote\n"
@@ -246,7 +250,11 @@ func TestARunStopsOnAFailedHostFetch(t *testing.T) {
 				c.plant(h.dir)
 			}
 			out, err, n, calls := h.run(t, c.repositories)
-			if cmd.ExitCode(err) != c.exit || !n.stoppedBeforeJoin() {
+			stopped := n.stoppedBeforeJoin()
+			if c.compose {
+				stopped = n.stoppedOnHarness()
+			}
+			if cmd.ExitCode(err) != c.exit || !stopped {
 				t.Errorf("%v (exit %d, closes %v, joined %v), want exit %d before the join\n%s", err, cmd.ExitCode(err), n.closes, n.joined, c.exit, out)
 			}
 			if want := c.want(h); !strings.Contains(out, "\n"+want) {
@@ -268,12 +276,12 @@ func TestARunStopsOnAFailedHostFetch(t *testing.T) {
 }
 
 // TestARunStopsWhenItsHostProxyDoesNotOpen is a run from Qory Apiary whose
-// HostProxy fails: qory run prints the fix first and Forager's error after it, fetches
+// HostProxy fails: qory run prints the cause with Forager's error, fetches
 // nothing, closes the run as failed with no session, and exits 1.
 func TestARunStopsWhenItsHostProxyDoesNotOpen(t *testing.T) {
 	h := newHostFetch(t, "", "main")
 	out, err, n, calls := h.runWith(t, "acme/shop", errors.New("the run's session is joining"))
-	want := "\nqory run: run again: the run's host proxy, through which qory fetches the run's code, did not open: the run's session is joining\n"
+	want := "\nqory run: The run's host proxy, through which qory fetches the run's repositories, did not open: the run's session is joining\n"
 	if cmd.ExitCode(err) != 1 || !n.stoppedBeforeJoin() || !strings.Contains(out, want) {
 		t.Errorf("%v (exit %d, closes %v, joined %v)\n%s\nwant the line%s", err, cmd.ExitCode(err), n.closes, n.joined, out, want)
 	}
@@ -284,8 +292,8 @@ func TestARunStopsWhenItsHostProxyDoesNotOpen(t *testing.T) {
 }
 
 // TestARunKeyStopsWhenItsStackProxyDoesNotOpen is a run given a run key whose
-// configuration lists no repository and whose StackProxy fails: qory run prints the fix
-// first and Forager's error after it, opens no host proxy, fetches nothing, closes the
+// configuration lists no repository and whose StackProxy fails: qory run prints the cause
+// with Forager's error, opens no host proxy, fetches nothing, closes the
 // run as failed with no session, and exits 1.
 func TestARunKeyStopsWhenItsStackProxyDoesNotOpen(t *testing.T) {
 	h := newHostFetch(t, "", "main")
@@ -300,7 +308,7 @@ func TestARunKeyStopsWhenItsStackProxyDoesNotOpen(t *testing.T) {
 	defer restore()
 	out, err := run(t, "run", "claude", "--run-key-fd", descriptor(t, key))
 	n := keyRun{closes: closes(), joined: errors.Is(err, cmd.ErrJoinedNowhere)}
-	want := "\nqory run: run again: the run's stack proxy, through which qory fetches the run's harness, did not open: the run is closed\n"
+	want := "\nqory run: The run's stack proxy, through which qory fetches the run's harness, did not open: the run is closed\n"
 	if cmd.ExitCode(err) != 1 || !n.stoppedBeforeJoin() || !strings.Contains(out, want) {
 		t.Errorf("%v (exit %d, closes %v, joined %v)\n%s\nwant the line%s", err, cmd.ExitCode(err), n.closes, n.joined, out, want)
 	}
@@ -311,6 +319,60 @@ func TestARunKeyStopsWhenItsStackProxyDoesNotOpen(t *testing.T) {
 		t.Errorf("%d and %d fetches went through the proxies, want none", h.server.Tunnels(), h.server.StackTunnels())
 	}
 	lacks(t, out, "qory run: fetched")
+}
+
+// TestAPersonsRunThroughViaShowsTheFix is a run that a person starts on a machine whose
+// forager.yaml sets gateway.server.via, which registers itself: qory run prints the fix with
+// the cause when the harness's source has no such ref, when a file of it is wrong and when
+// the stack proxy does not open.
+func TestAPersonsRunThroughViaShowsTheFix(t *testing.T) {
+	const id = "0192f0c1-7d4e-7a2b-8c3d-777777777777"
+	for _, c := range []struct {
+		name, repository, ref string
+		proxyErr              error
+		want                  func(src string) string
+		exit                  int
+	}{
+		{"ref", "acme/harness", "gone", nil, func(src string) string {
+			return "qory run: check that " + src + " has the branch, tag or commit gone and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists git.test, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: " + src + " has no branch or tag gone\n"
+		}, cmd.ExitInput},
+		{"a mistake in the harness", "acme/broken", "main", nil, func(string) string {
+			return "Set fetch[0] to a command line, quoted when it reads as a number or a boolean.\n  fetch[0] is not a string, or it is empty.\n"
+		}, cmd.ExitInput},
+		{"stack proxy", "acme/harness", "main", errors.New("the run is closed"), func(string) string {
+			return "qory run: run again: the run's stack proxy, through which qory fetches the run's harness, did not open: the run is closed\n"
+		}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHostFetch(t, "", "main")
+			h.server.Repository(t, "acme/broken", "main", map[string]string{
+				"modules/core/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: core\nfetch: [5]\n",
+			})
+			src := h.server.URL(c.repository)
+			root := newCheckout(t)
+			writeFile(t, filepath.Join(root, "qory.yaml"), ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: core\n    source: {git: \""+src+"\", ref: "+c.ref+", path: modules/core}\n"))
+			t.Cleanup(func() { config.SetServerVariables(config.ServerVariables{}) })
+			kept := filepath.Join(string(configDir()), foragerdir.RunKeysDir, id)
+			g := newKeptKeyGateway(t, func() string { return kept })
+			srv := newFakeServer(t, "")
+			srv.choose(receiver.Default, g.url(), newKey(t))
+			via := newViaGateway(t, srv.URL)
+			walledServerFile(t, srv, via.via())
+			_, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{
+				System: proxygittest.Host, Dir: h.runDir,
+				StackProxy: h.server.Stack.URL, StackCABundle: h.server.Stack.CABundle, StackProxyErr: c.proxyErr,
+			})
+			defer restore()
+			out, err := run(t, "run", "claude", "--run-id", id)
+			if want := c.want(src); cmd.ExitCode(err) != c.exit || !strings.Contains(out, want) && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("%v (exit %d)\n%s\nwant exit %d and\n%s", err, cmd.ExitCode(err), out, c.exit, want)
+			}
+			if len(via.relayed()) == 0 {
+				t.Error("the run registered nothing through via")
+			}
+			h.noPassword(t, out)
+		})
+	}
 }
 
 // TestARunNotFromApiaryComposesAsBefore is a person's run, with no run key, whose

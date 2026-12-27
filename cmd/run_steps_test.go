@@ -114,7 +114,7 @@ func TestAFailedFetchStepHasTheErrorLine(t *testing.T) {
 		want     string
 	}{
 		{"repository", nil, "qory run: add a credential for git.test that reads acme/missing to the run configuration, then run again."},
-		{"host proxy", errors.New("the run's session is joining"), "qory run: run again: the run's host proxy, through which qory fetches the run's code, did not open: the run's session is joining\n"},
+		{"host proxy", errors.New("the run's session is joining"), "qory run: The run's host proxy, through which qory fetches the run's repositories, did not open: the run's session is joining\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHostFetch(t, "", "main")
@@ -142,10 +142,10 @@ func TestAFailedFetchStepHasTheErrorLine(t *testing.T) {
 func TestAFailedComposeStepHasTheErrorLine(t *testing.T) {
 	h := newHostFetch(t, "", "gone")
 	out, err, n, steps := h.runSteps(t, "acme/shop", nil)
-	if cmd.ExitCode(err) != 2 || !n.stoppedBeforeJoin() {
+	if cmd.ExitCode(err) != 2 || !n.stoppedOnHarness() {
 		t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", err, cmd.ExitCode(err), out)
 	}
-	line := "qory run: check that " + h.server.URL("acme/harness") + " has the branch, tag or commit gone and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists git.test, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: " + h.server.URL("acme/harness") + " has no branch or tag gone\n"
+	line := "qory run: " + h.server.URL("acme/harness") + " has no branch or tag gone\n"
 	wants(t, out, "\n"+line)
 	got := shownSteps(steps)
 	if len(got) < 5 || got[0] != "1 started fetch: fetch git.test/acme/shop" || got[2] != "1 exited succeeded 0" || got[3] != "2 started compose: compose the harness for claude" {

@@ -260,8 +260,8 @@ func AgentFront(rt Runtime, res *compose.Result, e compose.Entry, data []byte) (
 	}
 	guard, ok := rt.(CommandGuard)
 	if review && !ok {
-		return nil, fmt.Errorf("Compose the reviewer agent %s for a runtime that can deny it commands, then run again\n"+
-			"  qory cannot write this reviewer agent so that it runs no command", exports.HidePath(e.Path))
+		return nil, fmt.Errorf("Compose the reviewer agent %[1]s for a runtime that can deny it commands, then run again\n"+
+			"  qory cannot write the reviewer agent %[1]s so that it runs no command", exports.HidePath(e.Path))
 	}
 	if ok {
 		// Check the file as written, before the edits below change it.
@@ -284,8 +284,9 @@ func AgentFront(rt Runtime, res *compose.Result, e compose.Entry, data []byte) (
 	if !named {
 		data = module.SetFront(data, "name", e.Name)
 		if doc, err := module.ParseDocument(data, e.Path); err != nil || doc.Front["name"] != e.Name {
-			cause := "qory cannot add name: " + exports.Value(e.Name, false) + " to it"
-			return nil, &Edit{Do: "Fix the frontmatter", In: "of the", File: AgentFile + " " + exports.HidePath(e.Path), Cause: cause, Short: cause}
+			file := AgentFile + " " + exports.HidePath(e.Path)
+			return nil, &Edit{Do: "Fix the frontmatter", In: "of the", File: file,
+				Cause: "qory cannot add name: " + exports.Value(e.Name, false) + " to the frontmatter of the " + file}
 		}
 	}
 	return data, nil
@@ -302,7 +303,7 @@ func checkName(keys map[string]any, e compose.Entry) (bool, error) {
 		return true, nil
 	}
 	return false, &Edit{Do: "Set name to " + exports.Value(e.Name, false), In: "in the", File: AgentFile + " " + exports.HidePath(e.Path), Then: ", or rename the file",
-		Cause: "The frontmatter has name: " + exports.Value(fmt.Sprint(v), true) + ", and Claude Code registers an agent by that name, not by its file name."}
+		Cause: "The frontmatter has name: " + exports.Value(fmt.Sprint(v), true) + ", and Claude Code registers an agent by that name, not by its file name"}
 }
 
 // Declarer is a runtime whose program reaches hosts of its own, such as its model

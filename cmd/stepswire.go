@@ -163,7 +163,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 	}
 	h, err := s.run.HostProxy()
 	if err != nil {
-		return nil, nil, noHostProxy(err, true)
+		return nil, nil, noHostProxy(err, true, true)
 	}
 	secretmask.Default().AddURLPassword(h.proxy.URL)
 	defer h.close()

@@ -397,8 +397,7 @@ func TestNoLockOfTheWorkflowStopsTheRunBeforeTheSetup(t *testing.T) {
 	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "a"), "implement-changes"}, lockOf{stepsLock(3, "b"), ""},
 		lockOf{stepsLock(3, "c"), "person"}, lockOf{stepsLock(2, "d"), "write-checks"})
 	r := s.run(t, nil, nil)
-	want := "qory run: Run the workflow write-checks so that it pushes check-lock for version 3 of check-criteria, then take the work item in again.\n" +
-		"  The workflow hello runs the steps of that version before its session, and the work item has no such version; the code is used"
+	want := "qory run: The work item has no check-lock for version 3 of check-criteria, which the workflow hello needs before its session; the code is used"
 	if !strings.Contains(r.out, want) {
 		t.Errorf("the output lacks\n%s\n%s", want, r.out)
 	}
@@ -593,8 +592,7 @@ func TestARunWhoseRunAPIFailsStopsBeforeTheSetup(t *testing.T) {
 	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "check"), "write-checks"})
 	s.runAPIErr = func() error { return errors.New("the run API is not there") }
 	r := s.run(t, nil, nil)
-	wants(t, r.out, "qory run: Run this workflow from a Qory Apiary that serves the work item's artifacts, then take the work item in again.\n"+
-		"  The workflow hello runs the steps of a version of check-lock before its session, and this run cannot read the work item's artifacts; the code is used\n")
+	wants(t, r.out, "qory run: The workflow hello runs the steps of a version of check-lock before its session, and this run cannot read the work item's artifacts; the code is used\n")
 	if order := stepsOrder(r.calls); len(order) != 0 {
 		t.Errorf("calls %q, want none of the setup, the steps or the join", order)
 	}

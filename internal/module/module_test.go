@@ -175,10 +175,10 @@ func TestReadRefusesADirectoryUnderHooks(t *testing.T) {
 // null parses and gets no decoder message.
 func TestReadRefusesAnMCPServerThatIsNotAnObject(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
-		{"[]\n", "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: json: cannot unmarshal array into Go value of type map[string]interface {}"},
-		{"not json\n", "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: invalid character 'o' in literal null (expecting 'u')"},
-		{"{\"command\": \"x\",}\n", "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: invalid character '}' looking for beginning of object key string"},
-		{"null\n", "Write mcp/db.json in module core as one JSON object.\n  The file contains null, which is no JSON object."},
+		{"[]\n", "Write mcp/db.json in module core as one JSON object.\n  mcp/db.json in module core does not contain a JSON object: json: cannot unmarshal array into Go value of type map[string]interface {}"},
+		{"not json\n", "Write mcp/db.json in module core as one JSON object.\n  mcp/db.json in module core does not contain a JSON object: invalid character 'o' in literal null (expecting 'u')"},
+		{"{\"command\": \"x\",}\n", "Write mcp/db.json in module core as one JSON object.\n  mcp/db.json in module core does not contain a JSON object: invalid character '}' looking for beginning of object key string"},
+		{"null\n", "Write mcp/db.json in module core as one JSON object.\n  mcp/db.json in module core contains null, which is no JSON object."},
 	} {
 		dir := tree(t, map[string]string{"mcp/db.json": c.body})
 		_, err := Read("core", dir, nil, "")
@@ -195,9 +195,9 @@ func TestReadRefusesAnMCPServerThatIsNotAnObject(t *testing.T) {
 // key nothing reads, both transports, neither.
 func TestReadRefusesAnMCPServerNoRuntimeCouldStart(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
-		{`{"comand": "x"}`, "Remove the key \"comand\" from the MCP server file.\n  An MCP server has only type, command, args, env, url, headers, and description.\n  The file is mcp/db.json in module core."},
-		{`{"command": "x", "url": "https://x"}`, "Remove command or url from the MCP server file.\n  A server sets one of them, and the file sets both.\n  The file is mcp/db.json in module core."},
-		{`{"args": ["x"]}`, "Add command or url to the MCP server file.\n  A server sets one of them, and the file sets neither.\n  The file is mcp/db.json in module core."},
+		{`{"comand": "x"}`, "Remove the key \"comand\" from the MCP server file.\n  The MCP server has the unknown key \"comand\". A server has only type, command, args, env, url, headers, and description.\n  The file is mcp/db.json in module core."},
+		{`{"command": "x", "url": "https://x"}`, "Remove command or url from the MCP server file.\n  The MCP server sets both command and url, and a server sets one of them.\n  The file is mcp/db.json in module core."},
+		{`{"args": ["x"]}`, "Add command or url to the MCP server file.\n  The MCP server sets neither command nor url, and a server sets one of them.\n  The file is mcp/db.json in module core."},
 	} {
 		dir := tree(t, map[string]string{"mcp/db.json": c.body})
 		_, err := Read("core", dir, nil, "")
@@ -312,11 +312,11 @@ func TestReadRefusesAVariantThatLeavesTheModule(t *testing.T) {
 		variant Variant
 		want    string
 	}{
-		{"unknown kind", Variant{"prompts": "prompts"}, "Remove \"prompts\" from variant codex of module multi.\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files."},
-		{"empty path", Variant{"agents": ""}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"\", which is not one."},
-		{"the module root", Variant{"agents": "."}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \".\", which is not one."},
-		{"a parent", Variant{"agents": "../other"}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"../other\", which is not one."},
-		{"an absolute path", Variant{"agents": "/etc"}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"/etc\", which is not one."},
+		{"unknown kind", Variant{"prompts": "prompts"}, "Remove \"prompts\" from variant codex of module multi.\n  Variant codex of module multi sets a directory of \"prompts\".\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files."},
+		{"empty path", Variant{"agents": ""}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"\", which is not a directory inside the module."},
+		{"the module root", Variant{"agents": "."}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \".\", which is not a directory inside the module."},
+		{"a parent", Variant{"agents": "../other"}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"../other\", which is not a directory inside the module."},
+		{"an absolute path", Variant{"agents": "/etc"}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"/etc\", which is not a directory inside the module."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -340,7 +340,7 @@ func TestReadManifestRefusesADirectoryWithoutOne(t *testing.T) {
 	if err == nil {
 		t.Fatalf("read %+v from a directory without a manifest", m)
 	}
-	want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  " + dir + " has neither, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."
+	want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  " + dir + " has no qory-module.yaml and no .claude-plugin/plugin.json, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."
 	if err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}

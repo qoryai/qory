@@ -54,7 +54,7 @@ func TestReadManifestReadsGeneratedFolders(t *testing.T) {
 // session's find would read as a pattern or split, a path, only dots, or no string.
 func TestReadManifestFailsOnGeneratedFolders(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: dotnet\ngenerated_folders:\n"
-	const fix = "Set generated_folders[%d] to a folder name of letters, digits, ., _ and -, quoted when it reads as a number or a boolean.\n  The item is not a string, has another character, or has only dots."
+	const fix = "Set generated_folders[%d] to a folder name of letters, digits, ., _ and -, quoted when it reads as a number or a boolean.\n  generated_folders[1] is not a string, has a character other than a letter, a digit, ., _ and -, or has only dots."
 	for _, c := range []struct{ name, item, want string }{
 		{"a pattern", "  - bin\n  - \"*\"\n", strings.Replace(fix, "%d", "1", 1)},
 		{"a space", "  - \"my bin\"\n", "Set generated_folders[0] to a folder name"},

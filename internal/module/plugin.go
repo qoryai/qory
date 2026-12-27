@@ -57,11 +57,11 @@ func readPluginManifest(path string, data []byte) (*Manifest, error) {
 		to  *string
 	}{{"name", &m.Name}, {"description", &m.Description}} {
 		if raw, ok := doc[field.key]; ok && json.Unmarshal(raw, field.to) != nil {
-			return nil, refuse("Set "+field.key+" in "+exports.PluginFileName+" to a string.", "The value is not a string.")
+			return nil, refuse("Set "+field.key+" in "+exports.PluginFileName+" to a string.", field.key+" is not a string.")
 		}
 	}
 	if m.Name == "" {
-		return nil, refuse("Add name to "+exports.PluginFileName+".", "The file defines the module's name.")
+		return nil, refuse("Add name to "+exports.PluginFileName+".", exports.PluginFileName+" has no name, and it defines the module's name.")
 	}
 	if !exports.Segment(m.Name) {
 		return nil, refuse("Set name in "+exports.PluginFileName+" to one path segment.",
@@ -93,17 +93,17 @@ func readPlugin(l *Module, readFile func(string) ([]byte, error)) error {
 	root := "${QORY_HARNESS_HOME}/modules/" + l.Name
 	if inner, ok := servers["mcpServers"]; ok {
 		if servers, ok = inner.(map[string]any); !ok {
-			return exports.Refuse("Set mcpServers in "+pluginServers+" to an object.", "The file is "+pluginServers+" in "+exports.ModulePlace+".")
+			return exports.Refuse("Set mcpServers in "+pluginServers+" to an object.", "mcpServers is not an object.", "The file is "+pluginServers+" in "+exports.ModulePlace+".")
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		shown := accesskey.ShownName(name, false)
 		if !exports.Segment(name) {
 			return exports.Refuse("Set the name of each MCP server to one path segment.",
-				"The server is "+shown+" in "+pluginServers+" of "+exports.ModulePlace+".")
+				"The server name "+shown+" in "+pluginServers+" of "+exports.ModulePlace+" is not one path segment.")
 		}
 		if _, twice := l.MCP[name]; twice {
-			return exports.Refuse("Remove one of the two MCP servers "+shown+" from "+exports.ModulePlace+".", "One is in mcp/, and the other is in "+pluginServers+".")
+			return exports.Refuse("Remove one of the two MCP servers "+shown+" from "+exports.ModulePlace+".", "The MCP server "+shown+" of "+exports.ModulePlace+" is in mcp/ and in "+pluginServers+".")
 		}
 		if l.MCP == nil {
 			l.MCP = map[string]map[string]any{}
@@ -117,7 +117,7 @@ func readPlugin(l *Module, readFile func(string) ([]byte, error)) error {
 	}
 	if hooks, ok := doc["hooks"]; ok {
 		if l.Hooks, ok = withRoot(hooks, root, pluginHook(l.Name)).(map[string]any); !ok {
-			return exports.Refuse("Set hooks in "+pluginHooks+" to an object.", "The file is "+pluginHooks+" in "+exports.ModulePlace+".")
+			return exports.Refuse("Set hooks in "+pluginHooks+" to an object.", "hooks is not an object.", "The file is "+pluginHooks+" in "+exports.ModulePlace+".")
 		}
 		l.HooksFile = filepath.Join(l.Dir, filepath.FromSlash(pluginHooks))
 	}
@@ -192,7 +192,7 @@ func pluginObject(l *Module, rel string, readFile func(string) ([]byte, error)) 
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, jsonObjectRefusal(rel, "The file does not contain a JSON object: "+exports.HideValueError(err, "").Error())
+		return nil, jsonObjectRefusal(rel, "does not contain a JSON object: "+exports.HideValueError(err, "").Error())
 	}
 	return doc, nil
 }

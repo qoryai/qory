@@ -109,7 +109,7 @@ func TestStackReadsTheQoryKey(t *testing.T) {
 	}
 	path = write(t, "apiVersion: qory.dev/v1alpha1\nqory: [0.3.0]\nmodules: [{name: core}]\n")
 	_, err = Load(path)
-	if err == nil || !strings.HasPrefix(err.Error(), "Set qory to one or more comparators, such as >=0.3.0, as a string.\n  qory is in "+path+".") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Set qory to one or more comparators, such as >=0.3.0, as a string.\n  The value of qory is not a string.\n  qory is in "+path+".") {
 		t.Errorf("err = %v", err)
 	}
 }

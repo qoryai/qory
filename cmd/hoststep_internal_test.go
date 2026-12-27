@@ -270,3 +270,28 @@ func TestAStopBeforeALaterSessionRecordsEachFixLine(t *testing.T) {
 		t.Errorf("a stop in a step recorded a further step: %d steps", len(steps))
 	}
 }
+
+// TestAFailedStepHasNoUsedCode: the line of a stop of a run from a run code goes into the
+// failed step without the end that says the code is used, wherever that end stands, for a
+// stop that ended a step and for one that ended none.
+func TestAFailedStepHasNoUsedCode(t *testing.T) {
+	for text, want := range map[string]string{
+		"The file is bad" + codeUsed:                          "qory run: The file is bad\n",
+		"No runtime" + codeUsed + ".\n  qory runs claude.":    "qory run: No runtime.\n  qory runs claude.\n",
+		"The fetch failed: denied" + codeUsedStartStage:       "qory run: The fetch failed: denied\n",
+		"The code is used by this stage, so it did not start": "qory run: The code is used by this stage, so it did not start\n",
+	} {
+		var steps []*hookStep
+		run := hookFakeRun{steps: &steps}
+		stopStep(run, 1, &runLineError{errors.New(text)}, []string{text})
+		_ = inStep(run, io.Discard, event.StepCompose, "compose", func() bool { return false }, func(io.Writer) error { return errors.New(text) })
+		if len(steps) != 2 {
+			t.Fatalf("%d steps, want 2", len(steps))
+		}
+		for _, s := range steps {
+			if got := strings.Join(s.lines, ""); got != want {
+				t.Errorf("the step %s has %q, want %q", s.name, got, want)
+			}
+		}
+	}
+}

@@ -215,7 +215,7 @@ func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 		err := inStep(m.run, m.stderr, event.StepMerge, m.stepName(i), stopped, func(w io.Writer) error {
 			h, err := m.run.HostProxy()
 			if err != nil {
-				return &runLineError{&reasonError{code: string(contracts.EndCodeForgeUnreachable), text: noHostProxy(err, true).Error()}}
+				return &runLineError{&reasonError{code: string(contracts.EndCodeForgeUnreachable), text: noHostProxy(err, true, true).Error()}}
 			}
 			secretmask.Default().AddURLPassword(h.proxy.URL)
 			defer h.close()

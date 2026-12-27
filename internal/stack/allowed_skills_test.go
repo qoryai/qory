@@ -45,7 +45,7 @@ func TestLoadRefusesAPatternInTheAllowedSkills(t *testing.T) {
 	} {
 		path := write(t, valid+body)
 		_, err := Load(path)
-		if want := "Set allowed_skills to skill names without *, or to \"*\" alone.\n  allowed_skills is in " + path + "."; err == nil || err.Error() != want {
+		if want := "Set allowed_skills to skill names without *, or to \"*\" alone.\n  allowed_skills has * inside a name or beside other names.\n  allowed_skills is in " + path + "."; err == nil || err.Error() != want {
 			t.Errorf("%q:\n%v\nwant:\n%s", body, err, want)
 		}
 	}

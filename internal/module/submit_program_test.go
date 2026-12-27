@@ -30,12 +30,12 @@ func TestReadManifestReadsSubmitProgram(t *testing.T) {
 func TestReadManifestFailsOnSubmitProgram(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: forge\nsubmit_program:\n"
 	for _, c := range []struct{ name, item, want string }{
-		{"no command", "  {}\n", "Set submit_program.command to the program's path inside the module, then its arguments.\n  The list is empty."},
+		{"no command", "  {}\n", "Set submit_program.command to the program's path inside the module, then its arguments.\n  submit_program.command is empty."},
 		{"an empty command", "  command: []\n", "Set submit_program.command to the program's path inside the module"},
-		{"an empty program", "  command: [\"\"]\n", "Set the first item of submit_program.command to a path inside the module.\n  \"\" is not one."},
+		{"an empty program", "  command: [\"\"]\n", "Set the first item of submit_program.command to a path inside the module.\n  The first item of submit_program.command, \"\", is not a path inside the module."},
 		{"an absolute program", "  command: [/usr/bin/node]\n", "Set the first item of submit_program.command to a path inside the module."},
-		{"a program above the module", "  command: [../c.js]\n", `"../c.js" is not one`},
-		{"a .. part", "  command: [a/../c.js]\n", `"a/../c.js" is not one`},
+		{"a program above the module", "  command: [../c.js]\n", `"../c.js", is not a path inside the module`},
+		{"a .. part", "  command: [a/../c.js]\n", `"a/../c.js", is not a path inside the module`},
 		{"a number", "  command: [c.js, 3]\n", "Set submit_program.command[1] to a string, quoted when it reads as a number or a boolean."},
 		{"another key", "  command: [c.js]\n  timeout: 5\n", "timeout"},
 		{"a command as a string", "  command: c.js\n", "cannot unmarshal"},

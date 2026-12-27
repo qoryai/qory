@@ -544,7 +544,7 @@ func checkTypeSchema(label string, n *yaml.Node, patterns *patternBudget) string
 		return typeRefusal("Fix "+where+".", capital(oneLine(err.Error()))+".")
 	}
 	if size := compact.Len() - 1; size > maxSchemaBytes {
-		return typeRefusal(fmt.Sprintf("Shorten %s to at most %d bytes of JSON.", where, maxSchemaBytes), fmt.Sprintf("It has %d bytes.", size))
+		return typeRefusal(fmt.Sprintf("Shorten %s to at most %d bytes of JSON.", where, maxSchemaBytes), fmt.Sprintf("%s has %d bytes; the most is %d.", where, size, maxSchemaBytes))
 	}
 	if err := compileTypeSchema(compact.Bytes(), patterns); err != nil {
 		if patterns.over > 0 {

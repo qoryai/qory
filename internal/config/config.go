@@ -1018,7 +1018,7 @@ func (c *Config) applyFile(path string, f file, machine, root, user bool) error 
 	}
 	for name, value := range f.Env {
 		if !envName.MatchString(name) {
-			return exports.Refuse("Rename each variable in env to an environment variable name.", fmt.Sprintf("%s is not one.", accesskey.ShownName(name, false)), "env is in "+exports.HidePath(path)+".")
+			return exports.Refuse("Rename each variable in env to an environment variable name.", fmt.Sprintf("%s is not an environment variable name.", accesskey.ShownName(name, false)), "env is in "+exports.HidePath(path)+".")
 		}
 		if name == "QORY_HARNESS_HOME" {
 			return exports.Refuse("Remove env.QORY_HARNESS_HOME.", "QORY_HARNESS_HOME is qory's, so the configuration exports another name.", "env is in "+exports.HidePath(path)+".")
@@ -1047,7 +1047,7 @@ func (c *Config) applyTiers(path string, tiers map[string]yaml.Node, root bool) 
 		node := tiers[name]
 		t, ok := tierEntry(&node)
 		if !ok {
-			return exports.Refuse(fmt.Sprintf("Set %s to a model id, or to {model: <model id>, effort: <value>}.", key), key+" is in "+exports.HidePath(path)+".")
+			return exports.Refuse(fmt.Sprintf("Set %s to a model id, or to {model: <model id>, effort: <value>}.", key), key+" is not a model id or a map with model and effort.", key+" is in "+exports.HidePath(path)+".")
 		}
 		if _, placeholder := module.TierOf(t.Model); placeholder {
 			return exports.Refuse(fmt.Sprintf("Set %s to a model id.", key), fmt.Sprintf("%s is a tier placeholder, which goes only in an agent's model.", exports.Value(t.Model, false)), key+" is in "+exports.HidePath(path)+".")
@@ -1320,7 +1320,7 @@ func launchOf(path, name string, l launchSection) (Launch, error) {
 		out.Env = map[string]string{}
 		for k, v := range l.Env {
 			if !envName.MatchString(k) {
-				return out, exports.Refuse(fmt.Sprintf("Rename each variable in %s.env to an environment variable name.", key), fmt.Sprintf("%s is not one.", accesskey.ShownName(k, false)), key+" is in "+exports.HidePath(path)+".")
+				return out, exports.Refuse(fmt.Sprintf("Rename each variable in %s.env to an environment variable name.", key), fmt.Sprintf("%s is not an environment variable name.", accesskey.ShownName(k, false)), key+" is in "+exports.HidePath(path)+".")
 			}
 			if k == "QORY_HARNESS_HOME" {
 				return out, exports.Refuse(fmt.Sprintf("Remove QORY_HARNESS_HOME from %s.env.", key), "Every launch sets it to the home.", key+" is in "+exports.HidePath(path)+".")

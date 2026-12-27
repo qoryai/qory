@@ -228,7 +228,7 @@ func TestAContractThatLinksOutOfTheModuleFails(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "outside.yaml"), filepath.Join(dir, "modules/core/roles/developer.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	want := "Replace roles/developer.yaml of module core with a file inside the module.\n  It is an absolute link, or a link that leads out of the module, and qory reads only the module's files."
+	want := "Replace roles/developer.yaml of module core with a file inside the module.\n  roles/developer.yaml of module core is an absolute link, or a link that leads out of the module, and qory reads only the module's files."
 	for _, opts := range []compose.Options{{}, {Copies: copyAll}} {
 		p, err := loadFor(filepath.Join(dir, stack.FileName), "claude")
 		if err != nil {
@@ -379,7 +379,7 @@ func TestAContractThroughMoreThan40LinksFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = compose.ComposeWith(p, compose.Options{Copies: copyAll})
-	want := "Replace roles/l0 of module core with a file inside the module.\n  The path passes through more than 40 links."
+	want := "Replace roles/l0 of module core with a file inside the module.\n  The path of roles/l0 of module core passes through more than 40 links."
 	if err == nil || err.Error() != want {
 		t.Fatalf("error:\n%v\nwant:\n%s", err, want)
 	}
@@ -515,7 +515,7 @@ func TestAGroupCauseLineIsIndented(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		{noMember, "Fill agents/reviewers, or remove the reference to it.\n  The group has no member.\n  The reference is in skills/review/SKILL.md of module factory."},
+		{noMember, "Fill agents/reviewers, or remove the reference to it.\n  The group agents/reviewers has no member.\n  The reference is in skills/review/SKILL.md of module factory."},
 		{frontMatter, "Remove ${qory:agents/reviewers} from the front matter.\n  A group resolves to a list.\n  The reference is in the front matter of skills/review/SKILL.md of module factory."},
 		{unshipped, "Ship agent python-reviewer, or remove it from provides.agents.reviewers of module python.\n  No module ships agent python-reviewer."},
 	} {
@@ -532,7 +532,7 @@ func TestAMemberThatTwoListsAddNamesBothLists(t *testing.T) {
 	files := groupFiles("---\nname: python-reviewer\ndescription: Reviews Python.\ntools: Read\n---\n\n## Findings\n")
 	files["modules/factory/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: factory\nroles:\n  agents:\n    reviewers: {fill: many, contract: roles/reviewer.yaml}\nprovides:\n  agents:\n    reviewers: [code-reviewer, python-reviewer]\n"
 	want := "Complete agent python-reviewer, or remove it from the lists that add it.\n" +
-		"  These lists add it:\n" +
+		"  These lists add agent python-reviewer:\n" +
 		"  - provides.agents.reviewers of module factory\n" +
 		"  - provides.agents.reviewers of module python\n" +
 		"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module python lacks:\n" +
@@ -794,7 +794,7 @@ func TestABaseStackAndModuleMemberOffersAnExclude(t *testing.T) {
 	want := "Exclude agents/python-reviewer in qory.yaml, or complete it in module python.\n" +
 		"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module python lacks:\n" +
 		"  - the tool Read\n" +
-		"  These lists add it:\n" +
+		"  These lists add agent python-reviewer:\n" +
 		"  - bind.agents.reviewers in the base stack\n" +
 		"  - provides.agents.reviewers of module python"
 	if _, err := composeExtending(t, writeTree(t, baseGroupFiles(bad, true))); err == nil || err.Error() != want {
@@ -806,7 +806,7 @@ func TestABaseStackAndModuleMemberOffersAnExclude(t *testing.T) {
 	want = "Exclude agents/python-reviewer in qory.yaml, or ask the base stack's maintainer to complete it.\n" +
 		"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module factory lacks:\n" +
 		"  - the tool Read\n" +
-		"  These lists add it:\n" +
+		"  These lists add agent python-reviewer:\n" +
 		"  - bind.agents.reviewers in the base stack\n" +
 		"  - provides.agents.reviewers of module python"
 	if _, err := composeExtending(t, writeTree(t, files)); err == nil || err.Error() != want {
@@ -837,7 +837,7 @@ func TestALongSingleListLineMovesTheList(t *testing.T) {
 	files["modules/factory/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: software-factory\nroles:\n  agents:\n    reviewers: {fill: many, contract: roles/reviewer.yaml}\nprovides:\n  agents:\n    reviewers: [code-reviewer, python-reviewer]\n"
 	files["modules/python/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: python\n"
 	want := "Complete agent python-reviewer, or remove it from the list that adds it.\n" +
-		"  This list adds it:\n" +
+		"  This list adds agent python-reviewer:\n" +
 		"  - provides.agents.reviewers of module software-factory\n" +
 		"  The contract roles/reviewer.yaml of module software-factory requires these parts, which agents/python-reviewer.md of module python lacks:\n" +
 		"  - the heading \"## Findings\"\n" +
@@ -906,7 +906,7 @@ func TestTheNoMemberFixLineFitsIn100Characters(t *testing.T) {
 	files["modules/software-factory/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: software-factory\nroles:\n  agents:\n    reviewers: many\n"
 	files["modules/software-factory/skills/review/SKILL.md"] = "---\nname: review\ndescription: review\n---\n\nStart ${qory:agents/reviewers}.\n"
 	files["modules/python/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: python\n"
-	want := "Fill agents/reviewers, or remove the reference to it.\n  The group has no member.\n  The reference is in skills/review/SKILL.md of module software-factory."
+	want := "Fill agents/reviewers, or remove the reference to it.\n  The group agents/reviewers has no member.\n  The reference is in skills/review/SKILL.md of module software-factory."
 	_, err := composeTree(t, files)
 	if err == nil || err.Error() != want {
 		t.Fatalf("error:\n%v\nwant:\n%s", err, want)
@@ -959,7 +959,7 @@ func TestACheckoutDocumentWithAnEmptyGroupKeepsTheFillLine(t *testing.T) {
 	files["base/modules/factory/skills/review/SKILL.md"] = "---\nname: review\ndescription: review\n---\n\nReview.\n"
 	files["python/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: python\n"
 	files["python/skills/check/SKILL.md"] = "---\nname: check\ndescription: check\n---\n\nStart ${qory:agents/reviewers}.\n"
-	want := "Fill agents/reviewers, or remove the reference to it.\n  The group has no member.\n  The reference is in skills/check/SKILL.md of module python."
+	want := "Fill agents/reviewers, or remove the reference to it.\n  The group agents/reviewers has no member.\n  The reference is in skills/check/SKILL.md of module python."
 	if _, err := composeExtending(t, writeTree(t, files)); err == nil || err.Error() != want {
 		t.Errorf("error:\n%v\nwant:\n%s", err, want)
 	}
@@ -1149,7 +1149,7 @@ func TestLongBaseFixLinesNameTheAgentOnTheCauseLine(t *testing.T) {
 		files["base/modules/factory/qory-module.yaml"] += "provides:\n  agents:\n    reviewers: [" + name + "]\n"
 		return files
 	}
-	lists := "\n  These lists add it:\n  - bind.agents.reviewers in the base stack\n  - provides.agents.reviewers of module factory"
+	lists := "\n  These lists add agent %s:\n  - bind.agents.reviewers in the base stack\n  - provides.agents.reviewers of module factory"
 	for _, c := range []struct {
 		files map[string]string
 		want  string
@@ -1163,9 +1163,9 @@ func TestLongBaseFixLinesNameTheAgentOnTheCauseLine(t *testing.T) {
 		{renamed(baseGroupFiles("---\nname: python-reviewer\n---\n", false), "python-code-linters"), "Exclude the agent in qory.yaml, or ask the base stack's maintainer to complete it.\n" +
 			"  The base stack software@working-tree binds agents/python-code-linters of module factory to agents/reviewers" + tail},
 		{both("python-code-linter"), "Exclude agents/python-code-linter in qory.yaml, or ask the base stack's maintainer to complete it.\n" +
-			"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-code-linter.md of module factory lacks:\n  - the tool Read" + lists},
+			"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-code-linter.md of module factory lacks:\n  - the tool Read" + fmt.Sprintf(lists, "python-code-linter")},
 		{both("python-code-linters"), "Exclude the agent in qory.yaml, or ask the base stack's maintainer to complete it.\n" +
-			"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-code-linters.md of module factory lacks:\n  - the tool Read" + lists},
+			"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-code-linters.md of module factory lacks:\n  - the tool Read" + fmt.Sprintf(lists, "python-code-linters")},
 	} {
 		_, err := composeExtending(t, writeTree(t, c.files))
 		if err == nil || err.Error() != c.want {
@@ -1200,7 +1200,7 @@ func TestABaseListsMemberWithoutAgentsAsksTheMaintainer(t *testing.T) {
 	want := "Ask the base stack's maintainer to complete agent python-reviewer.\n" +
 		"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module factory lacks:\n" +
 		"  - the tool Read\n" +
-		"  These lists add it:\n  - bind.agents.reviewers in the base stack\n  - provides.agents.reviewers of module factory"
+		"  These lists add agent python-reviewer:\n  - bind.agents.reviewers in the base stack\n  - provides.agents.reviewers of module factory"
 	if _, err := composeExtending(t, writeTree(t, files)); err == nil || err.Error() != want {
 		t.Errorf("error:\n%v\nwant:\n%s", err, want)
 	}
@@ -1218,7 +1218,7 @@ func TestALongCompleteInModuleLineDropsTheModule(t *testing.T) {
 	want := "Exclude agents/python-reviewer in qory.yaml, or complete it.\n" +
 		"  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module " + long + " lacks:\n" +
 		"  - the tool Read\n" +
-		"  These lists add it:\n  - bind.agents.reviewers in the base stack\n  - provides.agents.reviewers of module " + long
+		"  These lists add agent python-reviewer:\n  - bind.agents.reviewers in the base stack\n  - provides.agents.reviewers of module " + long
 	if _, err := composeExtending(t, writeTree(t, files)); err == nil || err.Error() != want {
 		t.Errorf("error:\n%v\nwant:\n%s", err, want)
 	}
@@ -1256,7 +1256,7 @@ func TestALongLeftOutLineMovesTheBind(t *testing.T) {
 			"  Module python leaves out agent python-codestyle-checks.", 98},
 		{"python-codestyle-checker", "Compose agent python-codestyle-checker, or remove it from the list that adds it.\n" +
 			"  Module python leaves out agent python-codestyle-checker.\n" +
-			"  This list adds it:\n  - bind.agents.reviewers in qory-stack.yaml", 0},
+			"  This list adds agent python-codestyle-checker:\n  - bind.agents.reviewers in qory-stack.yaml", 0},
 	} {
 		if _, err := composeTree(t, leftOut(c.name)); err == nil || err.Error() != c.want {
 			t.Errorf("error:\n%v\nwant:\n%s", err, c.want)

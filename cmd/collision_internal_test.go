@@ -28,7 +28,7 @@ func TestPrintCollisionWritesTheEntryOfABaseModule(t *testing.T) {
 		Excluded: map[string]map[string][]string{"core-x": {"skills": {"review"}}},
 	}
 	var b bytes.Buffer
-	printCollision(ui.New(&b), e, nil)
+	printCollision(ui.New(&b), e, nil, false)
 	out := b.String()
 	for _, want := range []string{
 		"Module core-x belongs to the base stack web@abc; list it in qory.yaml as core.",
@@ -62,7 +62,7 @@ func TestPrintCollisionContainsHarnessYamlForACheckoutReadFromIt(t *testing.T) {
 		File:       "harness.yaml",
 	}
 	var b bytes.Buffer
-	printCollision(ui.New(&b), e, nil)
+	printCollision(ui.New(&b), e, nil, false)
 	out := b.String()
 	for _, want := range []string{
 		"Module core-x belongs to the base stack web@abc; list it in harness.yaml as core.",
@@ -75,5 +75,33 @@ func TestPrintCollisionContainsHarnessYamlForACheckoutReadFromIt(t *testing.T) {
 	}
 	if strings.Contains(out, "qory.yaml") {
 		t.Errorf("output contains qory.yaml:\n%s", out)
+	}
+}
+
+// TestPrintCollisionShowsARunFromQoryApiaryNoFix is the collision of
+// TestPrintCollisionWritesTheEntryOfABaseModule in a run from Qory Apiary: the entries and
+// the modules that ship them, and no line that resolves it.
+func TestPrintCollisionShowsARunFromQoryApiaryNoFix(t *testing.T) {
+	e := &compose.CollisionError{
+		Collisions: []compose.Collision{
+			{Kind: "skills", Name: "explore-a-ticket", Modules: []string{"core-x", "app"}, Base: "web@abc"},
+			{Kind: "skills", Name: "triage", Modules: []string{"tools", "app"}, Base: "web@abc", Rename: true},
+		},
+		Order:  []string{"core-x", "tools", "app"},
+		InBase: map[string]bool{"core-x": true},
+		Listed: map[string]string{"core-x": "core"},
+	}
+	var b bytes.Buffer
+	printCollision(ui.New(&b), e, nil, true)
+	out := b.String()
+	for _, want := range []string{"skills/explore-a-ticket is provided by 2 modules", "Module core-x belongs to the base stack web@abc.", "It belongs to the base stack web@abc."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	for _, fix := range []string{"rename", "list it in", "Fix", "Keep one", "exclude"} {
+		if strings.Contains(out, fix) {
+			t.Errorf("output contains the fix %q:\n%s", fix, out)
+		}
 	}
 }

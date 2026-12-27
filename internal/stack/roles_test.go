@@ -64,16 +64,16 @@ func TestBindRefusesEachShapeItDoesNotRead(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
 		{"  agents/coder: rails-coder\n", "Write bind as bind.agents.coder: rails-coder.\n  The keys of bind are kinds, and agents/coder is a kind and a role.\n  bind is in {path}."},
 		{"  agents/coder: [a, b]\n", "Write bind as bind.agents.coder: <name>.\n  The keys of bind are kinds, and agents/coder is a kind and a role.\n  bind is in {path}."},
-		{"  coders:\n    a: b\n", "Use agents, commands, or skills as a kind under bind: \"coders\" is none of them.\n  bind is in {path}."},
-		{"  agents: rails-coder\n", "Write bind.agents as a map of roles: bind.agents is not a map.\n  bind is in {path}."},
-		{"  skills:\n    entry: [a, b]\n", "Write one name for bind.skills.entry.\n  Only an agents role can be a group, and the value is a list.\n  bind is in {path}."},
-		{"  agents:\n    reviewers: []\n", "Write one name or more in bind.agents.reviewers.\n  The list is empty.\n  bind is in {path}."},
+		{"  coders:\n    a: b\n", "Use agents, commands, or skills as a kind under bind.\n  bind has the kind \"coders\", which is none of them.\n  bind is in {path}."},
+		{"  agents: rails-coder\n", "Write bind.agents as a map of roles.\n  bind.agents is not a map.\n  bind is in {path}."},
+		{"  skills:\n    entry: [a, b]\n", "Write one name for bind.skills.entry.\n  Only an agents role can be a group, and bind.skills.entry is a list.\n  bind is in {path}."},
+		{"  agents:\n    reviewers: []\n", "Write one name or more in bind.agents.reviewers.\n  bind.agents.reviewers is an empty list.\n  bind is in {path}."},
 		{"  agents:\n    reviewers: [a, {b: c}]\n", "Write entry names in bind.agents.reviewers.\n  An entry's name is one path segment with no space, @, or leading dot, and an item is not a name.\n  bind is in {path}."},
 		{"  agents:\n    reviewers: [a, b/c]\n", "Write entry names in bind.agents.reviewers.\n  An entry's name is one path segment with no space, @, or leading dot, and an item is \"b/c\".\n  bind is in {path}."},
 		{"  agents:\n    reviewer: a b\n", "Set bind.agents.reviewer to an entry's name.\n  An entry's name is one path segment with no space, @, or leading dot.\n  The value is \"a b\".\n  bind is in {path}."},
-		{"  agents:\n    developer: {a: b}\n", "Set bind.agents.developer to the name of one entry: the value is empty or not a name.\n  bind is in {path}."},
-		{"  agents:\n    developer:\n", "Set bind.agents.developer to the name of one entry: the value is empty or not a name.\n  bind is in {path}."},
-		{"  - agents\n", "Write bind as a map of kinds, then roles: bind is not a map.\n  bind is in {path}."},
+		{"  agents:\n    developer: {a: b}\n", "Set bind.agents.developer to the name of one entry.\n  bind.agents.developer is empty or not a name.\n  bind is in {path}."},
+		{"  agents:\n    developer:\n", "Set bind.agents.developer to the name of one entry.\n  bind.agents.developer is empty or not a name.\n  bind is in {path}."},
+		{"  - agents\n", "Write bind as a map of kinds, then roles.\n  bind is not a map.\n  bind is in {path}."},
 	} {
 		path := write(t, head+c.body)
 		_, err := Load(path)
@@ -134,8 +134,8 @@ func TestReadRolesWithCountsTakesOneOrMany(t *testing.T) {
 	}
 	for _, c := range []struct{ body, want string }{
 		{"skills:\n  x: many\n", "Set roles.skills.x of the module to one.\n  Only an agents role can be a group. The map is in m.yaml."},
-		{"agents:\n  developer: two\n", "Set roles.agents.developer to one or many.\n  One entry fills a role and several fill a group, and the value is \"two\".\n  roles is in m.yaml."},
-		{"agents:\n  developer: [one]\n", "Set roles.agents.developer to one or many.\n  One entry fills a role and several fill a group, and the value is a list.\n  roles is in m.yaml."},
+		{"agents:\n  developer: two\n", "Set roles.agents.developer to one or many.\n  One entry fills a role and several fill a group, and roles.agents.developer is \"two\".\n  roles is in m.yaml."},
+		{"agents:\n  developer: [one]\n", "Set roles.agents.developer to one or many.\n  One entry fills a role and several fill a group, and roles.agents.developer is a list.\n  roles is in m.yaml."},
 	} {
 		_, _, err := ReadRoles(node(t, c.body), "roles", true)
 		in, ok := err.(exports.InFile)
@@ -165,8 +165,8 @@ func TestCheckRolesChecksABuiltStack(t *testing.T) {
 		f    Fills
 		want string
 	}{
-		{Fills{Many: Groups{"skills": {"entry": {"a"}}}}, "Write one name for bind.skills.entry.\n  Only an agents role can be a group, and the value is a list.\n  bind is in qory.yaml."},
-		{Fills{Many: Groups{"agents": {"reviewers": nil}}}, "Write one name or more in bind.agents.reviewers.\n  The list is empty.\n  bind is in qory.yaml."},
+		{Fills{Many: Groups{"skills": {"entry": {"a"}}}}, "Write one name for bind.skills.entry.\n  Only an agents role can be a group, and bind.skills.entry is a list.\n  bind is in qory.yaml."},
+		{Fills{Many: Groups{"agents": {"reviewers": nil}}}, "Write one name or more in bind.agents.reviewers.\n  bind.agents.reviewers is an empty list.\n  bind is in qory.yaml."},
 		{Fills{Many: Groups{"agents": {"reviewers": {"a b"}}}}, "Write entry names in bind.agents.reviewers.\n  An entry's name is one path segment with no space, @, or leading dot, and an item is \"a b\".\n  bind is in qory.yaml."},
 	} {
 		err := CheckFills(c.f, "bind")

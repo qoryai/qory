@@ -159,7 +159,7 @@ func TestReadStopsAnAgentFrontmatterOver64KiB(t *testing.T) {
 			t.Errorf("%q, 64 KiB: %v, want the error of the parse, %q", key, err, fix)
 		}
 		want := "Shorten the frontmatter of the agent agents/reviewer.md to 64 KiB or less, then run again\n" +
-			"  The frontmatter has 65537 bytes.\n  The agent is in module core."
+			"  The frontmatter of the agent agents/reviewer.md has 65537 bytes.\n  The agent is in module core."
 		for name, text := range map[string]string{
 			"LF":              front(MaxAgentFront+1, key),
 			"CRLF":            strings.ReplaceAll(front(MaxAgentFront+1, key), "\n", "\r\n"),
@@ -191,7 +191,7 @@ func TestReadStopsASkillFrontmatterOver64KiB(t *testing.T) {
 		}
 		dir = tree(t, map[string]string{"skills/s/SKILL.md": front(MaxAgentFront+1, key)})
 		want := "Shorten the frontmatter of the skill skills/s/SKILL.md to 64 KiB or less, then run again\n" +
-			"  The frontmatter has 65537 bytes.\n  The skill is in module core."
+			"  The frontmatter of the skill skills/s/SKILL.md has 65537 bytes.\n  The skill is in module core."
 		if _, err := Read("core", dir, nil, ""); err == nil || err.Error() != want {
 			t.Errorf("%q, over 64 KiB: %v\nwant %q", key, err, want)
 		}
@@ -227,7 +227,7 @@ func TestReadRefusesPathsThatAreNoGlobs(t *testing.T) {
 	for _, value := range []string{"{a: b}", "[]", "[a, [b]]", `""`} {
 		dir := tree(t, map[string]string{"agents/reviewer.md": "---\nname: reviewer\npaths: " + value + "\n---\n\nReviews.\n"})
 		_, err := Read("core", dir, nil, "")
-		want := "Set paths to globs, such as [\"**/*.py\"], or remove it.\n  The value is not a glob or a list of globs.\n  The agent is in agents/reviewer.md of module core."
+		want := "Set paths to globs, such as [\"**/*.py\"], or remove it.\n  paths is not a glob or a list of globs.\n  The agent is in agents/reviewer.md of module core."
 		if err == nil || err.Error() != want {
 			t.Errorf("paths: %s: %v\nwant %q", value, err, want)
 		}

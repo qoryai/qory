@@ -157,32 +157,35 @@ type Edit struct {
 	// as ", or remove it", or "". In joins File to Do, such as "from the", and File is what
 	// the error calls the file: its kind and its path.
 	Do, In, File, Then string
-	// Cause is why the runtime or qory does not take the file. Short is the cause for a
-	// list, "" when Do and Then need none.
-	Cause, Short string
+	// Cause is why the runtime or qory does not take the file, with no full stop at its end.
+	Cause string
 	// Err is the error that caused the refusal, nil for none.
 	Err error
 }
 
-// Error is the edit with the file on line 1, and the cause on line 2.
+// Error is the edit with the file on line 1, and the cause on line 2. A cause without the
+// file has it on line 3, since a dispatched run shows no line 1.
 func (e *Edit) Error() string {
 	in := e.In
 	if !strings.HasPrefix(in, ",") {
 		in = " " + in
 	}
-	return e.Do + in + " " + e.File + e.Then + ", then run again\n  " + e.Cause
+	text := e.Do + in + " " + e.File + e.Then + ", then run again\n  " + e.Cause
+	if !strings.Contains(e.Cause, e.File) {
+		text += ".\n  The file is the " + e.File + "."
+	}
+	return text
 }
 
 // Unwrap returns the error that caused the refusal.
 func (e *Edit) Unwrap() error { return e.Err }
 
 // Row is the edit without the file, a sentence for a list whose rows name the file.
-func (e *Edit) Row() string {
-	row := e.Do + e.Then
-	if e.Short != "" {
-		row += ": " + e.Short
-	}
-	return row + "."
+func (e *Edit) Row() string { return e.Do + e.Then + "." }
+
+// RowCause is the cause without the file, a sentence for the same list.
+func (e *Edit) RowCause() string {
+	return strings.Replace(e.Cause, " of the "+e.File, "", 1) + "."
 }
 
 // EntryCheck is the file of a skill or a command that [CommandGuard.CheckEntry] checks.
@@ -262,19 +265,16 @@ func SplitAgent(data []byte, path, kind string) (AgentSource, error) {
 	}
 	if n := len(module.FrontText(data)); n > MaxAgentFront {
 		return AgentSource{}, &Edit{Do: "Shorten the frontmatter", In: "of the", File: file, Then: " to 64 KiB or less",
-			Cause: fmt.Sprintf("The frontmatter has %d bytes", n)}
+			Cause: fmt.Sprintf("The frontmatter of the %s has %d bytes", file, n)}
 	}
 	doc, err := module.ParseDocument(data, path)
-	const notClosed = "the frontmatter is not closed"
-	if err != nil {
-		short := notClosed
-		if yaml := errors.Unwrap(err); yaml != nil {
-			short = strings.Join(strings.Fields(yaml.Error()), " ")
-		}
-		return AgentSource{}, &Edit{Do: "Fix the frontmatter", In: "of the", File: file, Cause: err.Error(), Short: short, Err: err}
+	if yaml := errors.Unwrap(err); yaml != nil {
+		return AgentSource{}, &Edit{Do: "Fix the frontmatter", In: "of the", File: file, Err: err,
+			Cause: "The frontmatter of the " + file + " does not parse: " + strings.Join(strings.Fields(yaml.Error()), " ")}
 	}
-	if !closed {
-		return AgentSource{}, &Edit{Do: "Fix the frontmatter", In: "of the", File: file, Cause: notClosed, Short: notClosed}
+	if err != nil || !closed {
+		return AgentSource{}, &Edit{Do: "Fix the frontmatter", In: "of the", File: file, Err: err,
+			Cause: "The frontmatter of the " + file + " is not closed"}
 	}
 	// [module.ParseDocument] drops a second byte order mark, and Claude Code does not.
 	if src.HasFront {
@@ -292,7 +292,7 @@ func CheckFence(data []byte, path, kind string) error {
 	first = strings.TrimSuffix(first, "\r")
 	if first != "---" && strings.TrimRight(first, " \t") == "---" {
 		return &Edit{Do: "Remove the spaces after --- on line 1", In: "of the", File: kind + " " + exports.HidePath(path),
-			Cause: "qory reads the frontmatter only when line 1 is exactly ---"}
+			Cause: "Line 1 has a space or a tab after ---, and qory reads the frontmatter only when line 1 is exactly ---"}
 	}
 	return nil
 }

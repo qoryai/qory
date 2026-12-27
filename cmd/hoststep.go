@@ -161,14 +161,16 @@ func (w *stepLines) switchTo(run openedRun, ended error, stopped func() bool, ki
 // stepFailure is the line of err, the error that ended a step of the host work, as the
 // step's log has it: the text qory run prints on stderr after "qory run: " or after its
 // cross, with "qory run: " in front, a text that contains a run key or an access key
-// replaced as [accesskey.ShownError] replaces it. An error qory run printed already,
-// whose lines went into the step's log as they were printed, has none.
+// replaced as [accesskey.ShownError] replaces it, and without [codeUsed]: the run page
+// shows the log to people who start the stage again with no run code. An error qory run
+// printed already, whose lines went into the step's log as they were printed, has none.
 func stepFailure(err error) []byte {
 	var line *runLineError
 	if !errors.As(err, &line) && errors.Is(err, ErrReported) {
 		return nil
 	}
 	text := strings.TrimPrefix(accesskey.ShownError(err).Error(), "qory run: ")
+	text = strings.NewReplacer(codeUsedStartStage, "", codeUsed, "").Replace(text)
 	return []byte("qory run: " + strings.TrimSuffix(text, "\n") + "\n")
 }
 

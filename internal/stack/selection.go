@@ -95,7 +95,7 @@ func (s *Selection) parse(block string) error {
 	}
 	where := "The " + block + " is in " + exports.FilePlace + "."
 	if n.Kind != yaml.MappingNode {
-		return exports.Refuse(fmt.Sprintf("Set the %s of %s to a mapping of kinds and parts to what they select.", block, exports.ModulePlace), "The block is not a mapping.", where)
+		return exports.Refuse(fmt.Sprintf("Set the %s of %s to a mapping of kinds and parts to what they select.", block, exports.ModulePlace), "The "+block+" of "+exports.ModulePlace+" is not a mapping.", where)
 	}
 	*s = Selection{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
@@ -104,11 +104,11 @@ func (s *Selection) parse(block string) error {
 		case isKind(key):
 			var names []string
 			if err := value.Decode(&names); err != nil || len(names) == 0 {
-				return exports.Refuse(fmt.Sprintf("Set %s in the %s of %s to a list of entry names.", key, block, exports.ModulePlace), "The value is not a list, or the list is empty.", where)
+				return exports.Refuse(fmt.Sprintf("Set %s in the %s of %s to a list of entry names.", key, block, exports.ModulePlace), fmt.Sprintf("%s in the %s of %s is not a list, or it is empty.", key, block, exports.ModulePlace), where)
 			}
 			for _, name := range names {
 				if name == "" {
-					return exports.Refuse(fmt.Sprintf("Remove the empty name from %s in the %s of %s.", key, block, exports.ModulePlace), "A name is not empty.", where)
+					return exports.Refuse(fmt.Sprintf("Remove the empty name from %s in the %s of %s.", key, block, exports.ModulePlace), fmt.Sprintf("%s in the %s of %s has an empty name.", key, block, exports.ModulePlace), where)
 				}
 			}
 			if s.Kinds == nil {
@@ -118,7 +118,7 @@ func (s *Selection) parse(block string) error {
 		case key == "instructions":
 			var all bool
 			if err := value.Decode(&all); err != nil || !all {
-				return exports.Refuse(fmt.Sprintf("Set instructions in the %s of %s to true.", block, exports.ModulePlace), "instructions stands for the module's AGENTS.md: exclude leaves it out, only keeps it.", where)
+				return exports.Refuse(fmt.Sprintf("Set instructions in the %s of %s to true.", block, exports.ModulePlace), fmt.Sprintf("instructions in the %s of %s is not true. It stands for the module's AGENTS.md.", block, exports.ModulePlace), where)
 			}
 			s.Instructions = true
 		case key == "settings", key == "env":
@@ -133,11 +133,13 @@ func (s *Selection) parse(block string) error {
 			}
 		default:
 			kind := strconv.Quote(key)
+			what := kind
 			if accesskey.ContainsSecret(key) {
 				// The key's line places it, and its name is left out.
 				kind = fmt.Sprintf("the name at line %d", n.Content[i].Line)
+				what = fmt.Sprintf("The name at line %d", n.Content[i].Line)
 			}
-			return exports.Refuse(fmt.Sprintf("Rename %s in the %s of %s to a kind or a part.", kind, block, exports.ModulePlace), "Kinds: "+strings.Join(Kinds, ", ")+".", "Parts: "+strings.Join(Parts, ", ")+".", where)
+			return exports.Refuse(fmt.Sprintf("Rename %s in the %s of %s to a kind or a part.", kind, block, exports.ModulePlace), fmt.Sprintf("%s in the %s of %s is not a kind or a part.", what, block, exports.ModulePlace), "Kinds: "+strings.Join(Kinds, ", ")+".", "Parts: "+strings.Join(Parts, ", ")+".", where)
 		}
 	}
 	return nil
@@ -149,17 +151,17 @@ func decodePart(key, block string, n *yaml.Node) (Part, error) {
 	var all bool
 	if err := n.Decode(&all); err == nil {
 		if !all {
-			return Part{}, exports.Refuse(fmt.Sprintf("Set %s in the %s of %s to true or a list of names.", key, block, exports.ModulePlace), "The value is false.", where)
+			return Part{}, exports.Refuse(fmt.Sprintf("Set %s in the %s of %s to true or a list of names.", key, block, exports.ModulePlace), fmt.Sprintf("%s in the %s of %s is false.", key, block, exports.ModulePlace), where)
 		}
 		return Part{All: true}, nil
 	}
 	var names []string
 	if err := n.Decode(&names); err != nil || len(names) == 0 {
-		return Part{}, exports.Refuse(fmt.Sprintf("Set %s in the %s of %s to true or a list of names.", key, block, exports.ModulePlace), "The value is not true, and not a list with a name in it.", where)
+		return Part{}, exports.Refuse(fmt.Sprintf("Set %s in the %s of %s to true or a list of names.", key, block, exports.ModulePlace), fmt.Sprintf("%s in the %s of %s is not true, and not a list with a name in it.", key, block, exports.ModulePlace), where)
 	}
 	for _, name := range names {
 		if name == "" {
-			return Part{}, exports.Refuse(fmt.Sprintf("Remove the empty name from %s in the %s of %s.", key, block, exports.ModulePlace), "A name is not empty.", where)
+			return Part{}, exports.Refuse(fmt.Sprintf("Remove the empty name from %s in the %s of %s.", key, block, exports.ModulePlace), fmt.Sprintf("%s in the %s of %s has an empty name.", key, block, exports.ModulePlace), where)
 		}
 	}
 	return Part{Names: names}, nil

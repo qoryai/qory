@@ -32,11 +32,11 @@ func CheckBase(p *stack.Stack, harness string) error {
 	base := "the base of " + harness
 	switch addressFault(p.Extends.Git) {
 	case faultUser:
-		return exports.Refuse("Remove the user name and password from the URL of "+base+".", userCause)
+		return exports.Refuse("Remove the user name and password from the URL of "+base+".", fmt.Sprintf(userCause, "of "+base))
 	case faultParse:
-		return exports.Refuse("Correct the URL of "+base+".", parseCause)
+		return exports.Refuse("Correct the URL of "+base+".", fmt.Sprintf(parseCause, "of "+base))
 	case faultHost:
-		return exports.Refuse("Write the host in the URL of "+base+" in ASCII.", hostFix, hostCause)
+		return exports.Refuse("Write the host in the URL of "+base+" in ASCII.", hostFix, fmt.Sprintf(hostCause, "of "+base))
 	}
 	return nil
 }
@@ -46,21 +46,22 @@ func CheckBase(p *stack.Stack, harness string) error {
 func CheckReference(ref stack.Source) error {
 	switch addressFault(ref.Git) {
 	case faultUser:
-		return exports.Refuse("Remove the user name and password from the URL in -f.", userCause)
+		return exports.Refuse("Remove the user name and password from the URL in -f.", fmt.Sprintf(userCause, "in -f"))
 	case faultParse:
-		return exports.Refuse("Correct the URL in -f.", parseCause)
+		return exports.Refuse("Correct the URL in -f.", fmt.Sprintf(parseCause, "in -f"))
 	case faultHost:
-		return exports.Refuse("Write the host of the URL in -f in ASCII.", hostFix, hostCause)
+		return exports.Refuse("Write the host of the URL in -f in ASCII.", hostFix, fmt.Sprintf(hostCause, "in -f"))
 	}
 	return nil
 }
 
-// The cause and fix lines that the refusals of a git URL share.
+// The cause and fix lines that the refusals of a git URL share. A dispatched run shows the
+// causes alone.
 const (
-	userCause  = "The run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none."
-	parseCause = "qory could not read it as a URL."
 	hostFix    = "Use the xn-- form for an international name."
-	hostCause  = "The host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @."
+	userCause  = "The URL %s has a user name or a password, and it needs none: the run's stack proxy sets the harness credentials."
+	parseCause = "qory could not read the URL %s."
+	hostCause  = "The host in the URL %s has a character outside ASCII, which git may map to another, such as a fullwidth @ to @."
 )
 
 // The faults of a git URL that [CheckBase] and [CheckReference] stop.
@@ -115,11 +116,11 @@ func CheckAddresses(p *stack.Stack, harness string) error {
 		u, err := url.Parse(l.Source.Git)
 		switch {
 		case stack.AtBeforePath(l.Source.Git) || err == nil && u.User != nil:
-			return exports.Refuse("Remove the user name and password from the URL in the source of "+module+".", userCause, where)
+			return exports.Refuse("Remove the user name and password from the URL in the source of "+module+".", fmt.Sprintf(userCause, "of "+module), where)
 		case err != nil:
-			return exports.Refuse("Correct the URL in the source of "+module+".", parseCause, where)
+			return exports.Refuse("Correct the URL in the source of "+module+".", fmt.Sprintf(parseCause, "of "+module), where)
 		case stack.NonASCIIHost(l.Source.Git):
-			return exports.Refuse("Write the host in the source of "+module+" in ASCII.", hostFix, hostCause, where)
+			return exports.Refuse("Write the host in the source of "+module+" in ASCII.", hostFix, fmt.Sprintf(hostCause, "of "+module), where)
 		}
 	}
 	return nil

@@ -77,8 +77,7 @@ func TestTheReportListsAGroupBindsAgentsInTheListsOrder(t *testing.T) {
 // TestARunCodesBindOfAListToARoleThatIsNoGroupStops is a run from a run code whose
 // harness document binds the list test-reviewer, code-reviewer to the agents role
 // reviewers, which the module hello declares one: the compose fails, exit 2, before the
-// join. The error's first line is the fix, to correct the workspace's harness in Qory
-// Apiary by writing one name for the role, and the next line is the cause.
+// join. The error is the cause, with no fix.
 func TestARunCodesBindOfAListToARoleThatIsNoGroupStops(t *testing.T) {
 	r := codeHarness{
 		defines: map[string]any{"hello": map[string]any{"access": "write"}},
@@ -88,12 +87,8 @@ func TestARunCodesBindOfAListToARoleThatIsNoGroupStops(t *testing.T) {
 	if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 		t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
-	first, rest, _ := strings.Cut(r.err.Error(), "\n")
-	if first != "correct "+workspaceHarness+", then take the work item in again in Qory Apiary: Write one name for bind.agents.reviewers." {
-		t.Errorf("the error's first line is not the fix:\n%v", r.err)
-	}
-	if !strings.HasPrefix(strings.TrimSpace(rest), "No module declares agents/reviewers as many, so one agent fills it") {
-		t.Errorf("the error's second line is not the cause:\n%v", r.err)
+	if !strings.HasPrefix(r.err.Error(), workspaceHarness+": No module declares agents/reviewers as many, so one agent fills it") {
+		t.Errorf("the error is not the cause:\n%v", r.err)
 	}
 	r.noAddress(t)
 }

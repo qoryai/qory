@@ -55,7 +55,7 @@ func TestReadManifestRefusesRequires(t *testing.T) {
 		{"two entries", head + "  - skill: deploy\n    agent: reviewer\n    commands: [ship]\n", "Remove one of the two entries from requires[0]."},
 		{"an unknown key", head + "  - skill: deploy\n    scripts: [ship]\n", `Remove the key "scripts" from requires[0].`},
 		{"an empty list", head + "  - skill: deploy\n    commands: []\n", "List the commands the entry needs under commands in requires[0], or remove commands.\n  commands in requires[0] is empty."},
-		{"nothing needed", head + "  - skill: deploy\n", "List what the entry needs in requires[0].\n  Use skills, agents, commands, output-styles, hooks, mcp, or files.\n  requires[0] lists nothing the entry needs."},
+		{"nothing needed", head + "  - skill: deploy\n", "List what the entry needs in requires[0].\n  requires[0] lists nothing the entry needs. The kinds are skills, agents, commands, output-styles, hooks, mcp, and files."},
 		{"an empty entry name", head + "  - skill: \"\"\n    commands: [ship]\n", "Set skill in requires[0] to the entry's name, as skill: <name>."},
 		{"an entry twice", head + "  - skill: deploy\n    commands: [ship]\n  - skill: deploy\n    agents: [reviewer]\n", "Remove one of the two requires items for skill deploy.\n  The requires lists skill deploy twice."},
 	}

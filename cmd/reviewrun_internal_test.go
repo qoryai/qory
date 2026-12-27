@@ -424,7 +424,7 @@ func TestASkippedSuiteAndARoundWithNoReplyPostTheBase(t *testing.T) {
 }
 
 // TestAStageWithNoIDStopsTheStep: a work item whose stage has a round and no id gives no
-// stage, and the stop starts with its fix and names stage.id.
+// stage, and the stop is the cause and names stage.id.
 func TestAStageWithNoIDStopsTheStep(t *testing.T) {
 	api := newFakeAPI(t)
 	api.stage = `{"name":"Build","round":1,"rounds":2}`
@@ -433,7 +433,7 @@ func TestAStageWithNoIDStopsTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = readStage(t.Context(), client, "the review did not start")
-	want := "Report the run to the instance admin of Qory Apiary: the review did not start\n  The work item needs stage.id, and stage.round of 1 or more, at most stage.rounds when that is set"
+	want := "the review did not start\n  The work item needs stage.id, and stage.round of 1 or more, at most stage.rounds when that is set"
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("the stop is %v, want %q", err, want)
 	}

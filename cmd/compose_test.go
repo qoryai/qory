@@ -400,7 +400,7 @@ func TestComposeRefuses(t *testing.T) {
 		{
 			name:    "an MCP server that is not an object",
 			fixture: "mcp-server-fails",
-			wantErr: []string{"Write mcp/db.json in module core as one JSON object.", "The file does not contain a JSON object"},
+			wantErr: []string{"Write mcp/db.json in module core as one JSON object.", "mcp/db.json in module core does not contain a JSON object"},
 		},
 		{
 			name:    "an MCP server with a key no runtime reads",

@@ -140,7 +140,7 @@ func TestLoadRefusesAMistake(t *testing.T) {
 		{"git: {timeout: soon}\n", "Set git.timeout to a duration above zero, such as 10m.\n  The value is \"soon\"."},
 		{"git: {timeout: 0s}\n", "Set git.timeout to a duration above zero, such as 10m.\n  The value is \"0s\"."},
 		{"git: {cache: \"\"}\n", "Set git.cache to a directory, or remove it.\n  git.cache is empty."},
-		{"env: {1A: x}\n", "Rename each variable in env to an environment variable name.\n  1A is not one."},
+		{"env: {1A: x}\n", "Rename each variable in env to an environment variable name.\n  1A is not an environment variable name."},
 		{"env: {QORY_HARNESS_HOME: x}\n", "Remove env.QORY_HARNESS_HOME.\n  QORY_HARNESS_HOME is qory's, so the configuration exports another name."},
 		{"harness: {runtime: []}\n", "Set harness.runtime to one runtime or a list of them.\n  harness.runtime is empty."},
 		{"harness: {model: &m opus}\nworktree: {base: *m}\n", "*m at line 3 is a YAML alias, which qory.yaml may not contain."},

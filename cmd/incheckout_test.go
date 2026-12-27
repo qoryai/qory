@@ -43,6 +43,12 @@ func (k keyRun) stoppedBeforeJoin() bool {
 	return !k.joined && len(k.closes) == 1 && k.closes[0] == session.Outcome{State: "failed", ExitCode: -1}
 }
 
+// stoppedOnHarness reports whether the run closed once, failed with harness_invalid and -1,
+// and no session joined.
+func (k keyRun) stoppedOnHarness() bool {
+	return !k.joined && len(k.closes) == 1 && k.closes[0] == session.Outcome{State: "failed", Reason: "harness_invalid", ExitCode: -1}
+}
+
 // moduleRefusal is the line a run given a run key stops with for module name, listed in
 // the file at root by a path that resolves to dir, outside root.
 func moduleRefusal(name, root, file, dir string) string {
@@ -75,8 +81,8 @@ func TestARunKeyReadsModulesOnlyInsideTheCheckout(t *testing.T) {
 	if want := moduleRefusal("extra", realRoot, "qory.yaml", outside); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("a path outside: %v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
-	if !n.stoppedBeforeJoin() {
-		t.Errorf("a path outside: the run closed with %v, joined %v, want failed before the join", n.closes, n.joined)
+	if !n.stoppedOnHarness() {
+		t.Errorf("a path outside: the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 
 	if err := os.Symlink(outside, filepath.Join(root, "modules", "extra")); err != nil {
@@ -87,8 +93,8 @@ func TestARunKeyReadsModulesOnlyInsideTheCheckout(t *testing.T) {
 	if want := moduleRefusal("extra", realRoot, "qory.yaml", outside); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("a link that resolves outside: %v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
-	if !n.stoppedBeforeJoin() {
-		t.Errorf("a link that resolves outside: the run closed with %v, joined %v, want failed before the join", n.closes, n.joined)
+	if !n.stoppedOnHarness() {
+		t.Errorf("a link that resolves outside: the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 }
 
@@ -109,8 +115,8 @@ func TestARunKeyReadsAnExtendedStackOnlyInsideTheCheckout(t *testing.T) {
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
-	if !n.stoppedBeforeJoin() {
-		t.Errorf("the run closed with %v, joined %v, want failed before the join", n.closes, n.joined)
+	if !n.stoppedOnHarness() {
+		t.Errorf("the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 }
 
@@ -162,8 +168,8 @@ func TestARunKeyReadsAnExportOnlyInsideTheCheckout(t *testing.T) {
 	if want := moduleRefusal("x", realRoot, "qory.yaml", filepath.Join(outside, "x")); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
-	if !n.stoppedBeforeJoin() {
-		t.Errorf("the run closed with %v, joined %v, want failed before the join", n.closes, n.joined)
+	if !n.stoppedOnHarness() {
+		t.Errorf("the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 }
 
@@ -196,8 +202,8 @@ func TestARunKeyReadsAnExportedStackOnlyInsideTheCheckout(t *testing.T) {
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
-	if !n.stoppedBeforeJoin() {
-		t.Errorf("the run closed with %v, joined %v, want failed before the join", n.closes, n.joined)
+	if !n.stoppedOnHarness() {
+		t.Errorf("the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 }
 
@@ -212,27 +218,21 @@ func TestARunKeyFetchesGitSourcesOverHTTPSOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cause = ".\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; "
-	for _, c := range []struct{ name, url, why string }{
-		{"a local path", local, cause + local + " is a folder of this machine."},
-		{"a file URL", "file://" + local, cause + "file://" + local + " is a folder of this machine."},
-		{"an ssh URL", "ssh://git@example.com/acme/h.git", ".\n  For example: https://example.com/acme/h" + cause + "ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
-		{"the scp form", "git@example.com:acme/h.git", ".\n  For example: https://example.com/acme/h" + cause + "ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
-		{"a git URL", "git://example.com/acme/h.git", ".\n  For example: https://example.com/acme/h" + cause + "git:// would reach the host past the gateway."},
+	for _, c := range []struct{ name, url string }{
+		{"a local path", local},
+		{"a file URL", "file://" + local},
+		{"an ssh URL", "ssh://git@example.com/acme/h.git"},
+		{"the scp form", "git@example.com:acme/h.git"},
+		{"a git URL", "git://example.com/acme/h.git"},
 	} {
 		writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: extra\n    source: {git: \""+c.url+"\", ref: main}\n")
 		out, err, n := inCheckoutRun(t, "claude")
-		want := "use an https URL for " + c.url + " in qory.yaml" + c.why
+		want := c.url + " in qory.yaml is not an https URL; qory fetches git sources only over https"
 		if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput || !strings.Contains(out, "\nqory run: "+want+"\n") {
 			t.Errorf("%s: %v (exit %d), want %q\n%s", c.name, err, cmd.ExitCode(err), want, out)
 		}
-		// A temporary folder's path has no fixed length, so only a URL's line 1 is
-		// held to 100 characters.
-		if first, _, _ := strings.Cut(want, "\n"); !strings.Contains(c.url, local) && len("qory run: "+first) > 100 {
-			t.Errorf("%s: line 1 has %d characters, want at most 100: %s", c.name, len("qory run: "+first), first)
-		}
-		if !n.stoppedBeforeJoin() {
-			t.Errorf("%s: the run closed with %v, joined %v, want failed before the join", c.name, n.closes, n.joined)
+		if !n.stoppedOnHarness() {
+			t.Errorf("%s: the run closed with %v, joined %v, want harness_invalid before the join", c.name, n.closes, n.joined)
 		}
 		if _, err := os.Stat(filepath.Join(cache, "qory", "sources")); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: git ran and wrote the cache: %v", c.name, err)
@@ -261,12 +261,12 @@ func TestARunKeyExtendsAGitStackOverHTTPSOnly(t *testing.T) {
 	}
 
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "use an https URL for " + url + " in qory.yaml.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; " + url + " is a folder of this machine."
+	want := url + " in qory.yaml is not an https URL; qory fetches git sources only over https"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
-	if !n.stoppedBeforeJoin() {
-		t.Errorf("the run closed with %v, joined %v, want failed before the join", n.closes, n.joined)
+	if !n.stoppedOnHarness() {
+		t.Errorf("the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 	if _, err := os.Stat(filepath.Join(cache, "qory", "sources")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("git ran and wrote the cache: %v", err)
@@ -352,6 +352,29 @@ func TestARunKeyReadsTheCheckoutsDocumentOnlyInsideTheCheckout(t *testing.T) {
 	if len(n.closes) != 0 {
 		t.Errorf("the run opened, and closed with %v; the check of the checkout comes before the open", n.closes)
 	}
+}
+
+// TestARunKeyShowsTheCauseOfEachRefusedPart is a stack with a review session whose module
+// has a skill with broken YAML and a command with a key that is not allowed: a run given a
+// run key prints the cause of each part, and none of the edits.
+func TestARunKeyShowsTheCauseOfEachRefusedPart(t *testing.T) {
+	root := newCheckout(t)
+	fakeLaunch(t, fakeRuntime(t))
+	core := filepath.Join(root, "harness", "core")
+	writeFile(t, filepath.Join(core, "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: core\nroles:\n  agents:\n    reviewers: many\nprovides:\n  agents:\n    reviewers: [code-reviewer]\n")
+	writeFile(t, filepath.Join(core, "agents", "code-reviewer.md"), "---\nname: code-reviewer\ndescription: Reviews.\ntools: Read\n---\nReview.\n")
+	writeFile(t, filepath.Join(core, "skills", "workflow-review", "SKILL.md"), "---\nname: workflow-review\ndescription: Reviews.\n---\nReview.\n")
+	writeFile(t, filepath.Join(core, "skills", "draft", "SKILL.md"), "---\nname: draft\ndescription: Use it so: draft a note\n---\nDraft.\n")
+	writeFile(t, filepath.Join(core, "commands", "note.md"), "---\ndescription: Writes a note.\nmodel: haiku\n---\nWrite.\n")
+	writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nworkflows:\n  review:\n    name: Review\n    access: write\n    review_group: reviewers\nmodules:\n  - name: core\n    source: {path: ./harness/core}\n")
+	out, err, n := inCheckoutRun(t, "claude")
+	if err == nil || cmd.ExitCode(err) == 0 || n.joined {
+		t.Fatalf("%v (exit %d, joined %v)\n%s", err, cmd.ExitCode(err), n.joined, out)
+	}
+	wants(t, err.Error(), "Module core has the parts {commands: [note], skills: [draft]}.\n",
+		"skills/draft: The frontmatter does not parse: yaml: line 2: mapping values are not allowed in this context.",
+		"commands/note: The frontmatter has the key model, and beside a review session a command may set only the keys name, ")
+	lacks(t, err.Error(), "Add these parts", "if you maintain", "Fix the frontmatter", "Remove the key")
 }
 
 // TestARunKeyReadsTheTiersOfTheCheckout is a checkout whose qory.yaml sets harness.tiers
@@ -471,8 +494,8 @@ func TestARunKeyReadsTheFilesOfAModuleOnlyInsideTheCheckout(t *testing.T) {
 		if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 			t.Errorf("%s: %v (exit %d), want %q\n%s", c.name, err, cmd.ExitCode(err), want, out)
 		}
-		if !n.stoppedBeforeJoin() {
-			t.Errorf("%s: the run closed with %v, joined %v, want failed before the join", c.name, n.closes, n.joined)
+		if !n.stoppedOnHarness() {
+			t.Errorf("%s: the run closed with %v, joined %v, want harness_invalid before the join", c.name, n.closes, n.joined)
 		}
 	}
 }
@@ -505,8 +528,8 @@ func TestARunKeyNamesTheLinkThatLeadsOutside(t *testing.T) {
 		if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 			t.Errorf("%s: %v (exit %d), want %q\n%s", c.name, err, cmd.ExitCode(err), want, out)
 		}
-		if !n.stoppedBeforeJoin() {
-			t.Errorf("%s: the run closed with %v, joined %v, want failed before the join", c.name, n.closes, n.joined)
+		if !n.stoppedOnHarness() {
+			t.Errorf("%s: the run closed with %v, joined %v, want harness_invalid before the join", c.name, n.closes, n.joined)
 		}
 	}
 }
@@ -664,5 +687,29 @@ func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
 				t.Errorf("the stop %q is not one line with no escape byte", err)
 			}
 		})
+	}
+}
+
+// TestAComposeStopShowsItsFixToAPersonAlone is a checkout with a module whose manifest does
+// not parse: a person's run stops with the fix and the cause, and a run given a run key with
+// the cause alone, and closes harness_invalid.
+func TestAComposeStopShowsItsFixToAPersonAlone(t *testing.T) {
+	root := newCheckout(t)
+	fakeLaunch(t, fakeRuntime(t))
+	writeFile(t, filepath.Join(root, "modules", "extra", "qory-module.yaml"), "apiVersion: [\n")
+	writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: extra\n    source: {path: modules/extra}\n")
+	const fix, cause = "Correct the YAML syntax of the file.", "Line 1: did not find expected node content."
+	t.Setenv("QORY_RUN_KEY", "")
+	out, err := run(t, "run", "claude")
+	if cmd.ExitCode(err) != cmd.ExitInput || !strings.HasPrefix(err.Error(), fix+"\n  "+cause+"\n  The file is ") {
+		t.Errorf("a person's run: %v (exit %d), want the fix, then the cause\n%s", err, cmd.ExitCode(err), out)
+	}
+	clearRuns(t, root)
+	out, err, n := inCheckoutRun(t, "claude")
+	if cmd.ExitCode(err) != cmd.ExitInput || !strings.HasPrefix(err.Error(), cause+"\n  The file is ") || strings.Contains(out, fix) {
+		t.Errorf("a run given a run key: %v (exit %d), want the cause alone\n%s", err, cmd.ExitCode(err), out)
+	}
+	if !n.stoppedOnHarness() {
+		t.Errorf("the run closed with %v, joined %v, want harness_invalid before the join", n.closes, n.joined)
 	}
 }

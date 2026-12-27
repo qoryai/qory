@@ -146,10 +146,6 @@ func stageOf(snapshot *runapi.Snapshot) (stageNow, bool) {
 	return stageNow{id: *s.ID, round: *s.Round, canReturn: snapshot.Run.CanReturn, outputs: snapshot.Outputs}, true
 }
 
-// textNoStage starts the stop of a work item whose stage has no id or no valid round: the
-// what of the step that needs the stage follows.
-const textNoStage = "Report the run to the instance admin of Qory Apiary: "
-
 // readStage reads the work item again and returns its stage. The error is [reviewStop]'s
 // form, "so ... did not" with the what of the step that needs the stage.
 func readStage(ctx context.Context, client *runapi.Client, what string) (stageNow, error) {
@@ -159,7 +155,7 @@ func readStage(ctx context.Context, client *runapi.Client, what string) (stageNo
 	}
 	now, ok := stageOf(snapshot)
 	if !ok {
-		return stageNow{}, reviewStop(textNoStage+what, "The work item needs stage.id, and stage.round of 1 or more, at most stage.rounds when that is set")
+		return stageNow{}, reviewStop(what, "The work item needs stage.id, and stage.round of 1 or more, at most stage.rounds when that is set")
 	}
 	return now, nil
 }

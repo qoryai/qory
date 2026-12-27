@@ -188,18 +188,18 @@ var quoted = regexp.MustCompile(`(at )?'(?:[^'\\]|\\.)*'?`)
 // is no limit, as qory run --timeout has it. The error's first line starts with the fix.
 func Parse(data []byte, runLimit time.Duration) (*Manifest, error) {
 	if len(data) > maxBytes {
-		return nil, fmt.Errorf("Shorten the step manifest to at most %d bytes (got %d).", maxBytes, len(data))
+		return nil, fmt.Errorf("Shorten the step manifest to at most %d bytes.\nThe step manifest has %d bytes.", maxBytes, len(data))
 	}
 	// The decoder turns bytes that are not UTF-8 into U+FFFD, so a place would no longer
 	// be the bytes of the manifest. An escaped lone surrogate, such as \ud800, decodes to
 	// U+FFFD too and is not refused: the place is then a name with U+FFFD, which
 	// CheckPlaces and the file system compare byte for byte with the names on disk.
 	if !utf8.Valid(data) {
-		return nil, errors.New("Save the step manifest as UTF-8: it has bytes that are not UTF-8.")
+		return nil, errors.New("Save the step manifest as UTF-8.\nThe step manifest has bytes that are not UTF-8.")
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("Write the step manifest as one JSON object.\nThe format is %s: %s",
+		return nil, fmt.Errorf("Write the step manifest as one JSON object.\nThe step manifest is not one JSON object. Its format is %s: %s",
 			contractPath, cut(exports.HideValues(err.Error()), maxText))
 	}
 	if err := checkNumbers(doc); err != nil {
@@ -217,8 +217,9 @@ func Parse(data []byte, runLimit time.Duration) (*Manifest, error) {
 			value := strings.ReplaceAll(strings.TrimSuffix(q[1:], "'"), `\'`, "'")
 			return "'" + cut(value, maxValue) + "'"
 		})
-		return nil, fmt.Errorf("Fix %s.\nIt does not match %s: %s",
-			schemaPlace(doc, err), contractPath, cut(rules, maxText))
+		place := schemaPlace(doc, err)
+		return nil, fmt.Errorf("Fix %s.\n%s does not match %s: %s",
+			place, strings.Replace(place, "the step manifest", "The step manifest", 1), contractPath, cut(rules, maxText))
 	}
 	if err := checkMinutes(doc, runLimit); err != nil {
 		return nil, err
@@ -374,10 +375,10 @@ func checkNumbers(doc any) error {
 			}
 		case json.Number:
 			if !numberInBounds(string(v)) {
-				return fmt.Errorf("Fix the number of %s.\nA number of the step manifest has at most %d "+
-					"characters and an exponent from -%d to %d; it is %s.",
-					cut(placeName(doc, slices.Clone(loc)), maxPlace), maxNumber, maxExponent, maxExponent,
-					cut(string(v), maxValue))
+				place := cut(placeName(doc, slices.Clone(loc)), maxPlace)
+				return fmt.Errorf("Fix the number of %s.\nThe number of %s is %s. A number of the step manifest has "+
+					"at most %d characters and an exponent from -%d to %d.",
+					place, place, cut(string(v), maxValue), maxNumber, maxExponent, maxExponent)
 			}
 		}
 		return nil
@@ -408,18 +409,18 @@ func checkMinutes(doc any, runLimit time.Duration) error {
 	object := doc.(map[string]any)
 	for _, s := range object["steps"].([]any) {
 		step := s.(map[string]any)
-		if err := checkEntryMinutes(step, "step "+cut(step["id"].(string), maxValue), "step", runLimit); err != nil {
+		if err := checkEntryMinutes(step, "step "+cut(step["id"].(string), maxValue), runLimit); err != nil {
 			return err
 		}
 	}
 	installs, _ := object["install"].([]any)
 	for i, in := range installs {
-		if err := checkEntryMinutes(in.(map[string]any), fmt.Sprintf("install[%d]", i), "install", runLimit); err != nil {
+		if err := checkEntryMinutes(in.(map[string]any), fmt.Sprintf("install[%d]", i), runLimit); err != nil {
 			return err
 		}
 	}
 	if start, ok := object["start"].(map[string]any); ok {
-		if err := checkEntryMinutes(start, "start", "start", runLimit); err != nil {
+		if err := checkEntryMinutes(start, "start", runLimit); err != nil {
 			return err
 		}
 		// The schema has checked that the port is whole and from 1 to 65535.
@@ -431,22 +432,22 @@ func checkMinutes(doc any, runLimit time.Duration) error {
 }
 
 // checkEntryMinutes checks the minutes of entry, a step, an install or the start that a
-// refusal names where and calls a kind, as [checkMinutes] says, and writes them back as digits.
-func checkEntryMinutes(entry map[string]any, where, kind string, runLimit time.Duration) error {
+// refusal names where, as [checkMinutes] says, and writes them back as digits.
+func checkEntryMinutes(entry map[string]any, where string, runLimit time.Duration) error {
 	limit := int64(runLimit / time.Minute)
 	given := entry["minutes"].(json.Number)
 	n, ok := wholeNumber(string(given))
 	if !ok {
-		return fmt.Errorf("Set minutes of %s to a whole number up to %d.\nThe %s has %s.",
-			where, maxMinutes, kind, cut(string(given), maxValue))
+		return fmt.Errorf("Set minutes of %s to a whole number up to %d.\nminutes of %s is %s, and the most is %d.",
+			where, maxMinutes, where, cut(string(given), maxValue), maxMinutes)
 	}
 	if runLimit > 0 && limit < 1 {
-		return fmt.Errorf("Set the run's time limit to one minute or more for %s.\nThe limit is %s.",
-			where, runLimit)
+		return fmt.Errorf("Set the run's time limit to one minute or more for %s.\nThe run's time limit is %s, and the least minutes of %s is 1.",
+			where, runLimit, where)
 	}
 	if runLimit > 0 && n > limit {
-		return fmt.Errorf("Set minutes of %s to at most %d, the run's time limit.\nThe %s has %d.",
-			where, limit, kind, n)
+		return fmt.Errorf("Set minutes of %s to at most %d, the run's time limit.\nminutes of %s is %d, and the run's time limit is %d.",
+			where, limit, where, n, limit)
 	}
 	entry["minutes"] = json.Number(strconv.FormatInt(n, 10))
 	return nil
@@ -506,8 +507,8 @@ func (m *Manifest) checkPaths() error {
 		if path.Clean(p) == p {
 			return nil
 		}
-		return fmt.Errorf("Write %s in clean form.\nThe path is %s; in clean form it is %s.",
-			where, cut(p, maxValue), cut(path.Clean(p), maxValue))
+		return fmt.Errorf("Write %s in clean form.\n%s is %s; in clean form it is %s.",
+			where, where, cut(p, maxValue), cut(path.Clean(p), maxValue))
 	}
 	for _, s := range m.Steps {
 		id := cut(s.ID, maxValue)
@@ -539,7 +540,7 @@ func (m *Manifest) checkIDs() error {
 	ids := map[string]bool{}
 	for _, s := range m.Steps {
 		if ids[s.ID] {
-			return fmt.Errorf("Rename one of the steps with id %s: two steps have it.", cut(s.ID, maxValue))
+			return fmt.Errorf("Rename one of the steps with id %[1]s.\nTwo steps have the id %[1]s.", cut(s.ID, maxValue))
 		}
 		ids[s.ID] = true
 	}
@@ -550,10 +551,10 @@ func (m *Manifest) checkIDs() error {
 	for _, id := range m.PutBack.Steps {
 		if !ids[id] {
 			return fmt.Errorf("Remove %s from put_back.steps, or add a step with that id.\n"+
-				"steps has no step with that id.", cut(id, maxValue))
+				"put_back.steps lists %s, and steps has no step with that id.", cut(id, maxValue), cut(id, maxValue))
 		}
 		if again[id] {
-			return fmt.Errorf("Remove one %s from put_back.steps: it is listed twice.", cut(id, maxValue))
+			return fmt.Errorf("Remove one %[1]s from put_back.steps.\nput_back.steps lists %[1]s twice.", cut(id, maxValue))
 		}
 		again[id] = true
 	}
@@ -570,14 +571,14 @@ func (m *Manifest) checkBase() error {
 	base := map[string]bool{}
 	for _, b := range m.PutBack.Base {
 		if base[b.Repository] {
-			return fmt.Errorf("Remove one put_back.base entry for %s: it has two.", repositoryName(b.Repository))
+			return fmt.Errorf("Remove one put_back.base entry for %[1]s.\nput_back.base has two entries for %[1]s.", repositoryName(b.Repository))
 		}
 		base[b.Repository] = true
 	}
 	for _, f := range m.PutBack.Folders {
 		if !base[f.Repository] {
-			return fmt.Errorf("Add a put_back.base entry for %s.\nput_back.folders has folder %s in it.",
-				repositoryName(f.Repository), cut(f.Path, maxValue))
+			return fmt.Errorf("Add a put_back.base entry for %s.\nput_back.folders has folder %s of %s, and put_back.base has no entry for it.",
+				repositoryName(f.Repository), cut(f.Path, maxValue), repositoryName(f.Repository))
 		}
 	}
 	return nil
@@ -590,7 +591,7 @@ func (m *Manifest) checkInstalls() error {
 	seen := map[string]bool{}
 	for _, in := range m.Install {
 		if seen[in.Repository] {
-			return fmt.Errorf("Remove one install entry for %s: it has two.", repositoryName(in.Repository))
+			return fmt.Errorf("Remove one install entry for %[1]s.\ninstall has two entries for %[1]s.", repositoryName(in.Repository))
 		}
 		seen[in.Repository] = true
 	}

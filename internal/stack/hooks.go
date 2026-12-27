@@ -378,7 +378,7 @@ func (h *Hook) validate(i int) error {
 		return hookErrorf("Set hooks[%d].kind to check, review, or enrich.", "{path} sets no hooks[%d].kind.", i, i)
 	}
 	if !slices.Contains(HookKinds, h.Kind) {
-		return hookErrorf("Set hooks[%d].kind to check, review, or enrich.", "{path} sets it to %s.", i, accesskey.ShownName(h.Kind, true))
+		return hookErrorf("Set hooks[%d].kind to check, review, or enrich.", "{path} sets hooks[%d].kind to %s.", i, i, accesskey.ShownName(h.Kind, true))
 	}
 	switch {
 	case h.RunText != nil && h.AgentText != nil:
@@ -391,7 +391,7 @@ func (h *Hook) validate(i int) error {
 	if h.AgentText != nil {
 		h.Agent = *h.AgentText
 		if !segment(h.Agent) {
-			return hookErrorf("Set hooks[%d].agent to the name of an agent.", "{path} sets it to %s, which is not one path segment.", i, accesskey.ShownName(h.Agent, true))
+			return hookErrorf("Set hooks[%d].agent to the name of an agent.", "{path} sets hooks[%d].agent to %s, which is not one path segment.", i, i, accesskey.ShownName(h.Agent, true))
 		}
 	}
 	if h.RunText != nil {

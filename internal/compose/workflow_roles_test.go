@@ -175,7 +175,7 @@ func TestAWorkflowThatStartsAGroupComposes(t *testing.T) {
 	}
 	files["modules/software-factory/qory-module.yaml"] = "apiVersion: qory.dev/v1alpha1\nname: software-factory\nroles:\n  agents:\n    demo-author: many\n"
 	_, err := composeTree(t, files)
-	if err == nil || !strings.Contains(err.Error(), "\n  The group has no member.\n") || strings.Contains(err.Error(), "drop record-demos") {
+	if err == nil || !strings.Contains(err.Error(), "\n  The group agents/demo-author has no member.\n") || strings.Contains(err.Error(), "drop record-demos") {
 		t.Fatalf("a group with no member: %v", err)
 	}
 }

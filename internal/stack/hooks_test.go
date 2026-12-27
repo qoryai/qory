@@ -118,7 +118,7 @@ func TestValidateRefusesABrokenHook(t *testing.T) {
 	}{
 		{Hook{Kind: "check", RunText: text("x.sh")}, "Set hooks[0].at to a hook point of the base stack.", "The file sets no hooks[0].at."},
 		{Hook{At: "after-plan", RunText: text("x.sh")}, "Set hooks[0].kind to check, review, or enrich.", "The file sets no hooks[0].kind."},
-		{Hook{At: "after-plan", Kind: "lint", RunText: text("x.sh")}, "Set hooks[0].kind to check, review, or enrich.", `The file sets it to "lint".`},
+		{Hook{At: "after-plan", Kind: "lint", RunText: text("x.sh")}, "Set hooks[0].kind to check, review, or enrich.", `The file sets hooks[0].kind to "lint".`},
 		{Hook{At: "after-plan", Kind: "check", RunText: text("x.sh"), AgentText: text("a")}, "Set one of hooks[0].run and hooks[0].agent, not both.", "A hook runs a program or an agent, and hooks[0] in the file sets both."},
 		{Hook{At: "after-plan", Kind: "check"}, "Set hooks[0].run or hooks[0].agent.", "A hook runs a program or an agent, and hooks[0] in the file sets neither."},
 		{Hook{At: "after-plan", Kind: "check", RunText: text("  ")}, "Remove hooks[0].run, or give it a value.", "The file sets hooks[0].run to an empty value."},
@@ -127,7 +127,7 @@ func TestValidateRefusesABrokenHook(t *testing.T) {
 		{Hook{At: "after-plan", Kind: "check", RunText: text("x.sh"), NameText: text("")}, "Remove hooks[0].name, or give it a value.", "The file sets hooks[0].name to an empty value."},
 		{Hook{At: "after-plan", Kind: "check", RunText: text("x.sh"), TimeoutText: text("")}, "Remove hooks[0].timeout, or give it a value.", "The file sets hooks[0].timeout to an empty value."},
 		{Hook{At: "after-plan", Kind: "review", RunText: text("x.sh")}, "Set hooks[0].agent in place of hooks[0].run.", "A review hook runs an agent, and hooks[0] in the file runs a program."},
-		{Hook{At: "after-plan", Kind: "review", AgentText: text("a/b")}, "Set hooks[0].agent to the name of an agent.", `The file sets it to "a/b", which is not one path segment.`},
+		{Hook{At: "after-plan", Kind: "review", AgentText: text("a/b")}, "Set hooks[0].agent to the name of an agent.", `The file sets hooks[0].agent to "a/b", which is not one path segment.`},
 		{Hook{At: "after-plan", Kind: "check", RunText: text("/usr/bin/true")}, "Set hooks[0].run to a program by its relative path, with forward slashes.", `The file sets the program "/usr/bin/true"; the path is from the directory of the file.`},
 		{Hook{At: "after-plan", Kind: "check", RunText: text("../other/x.sh")}, "Set hooks[0].run to a program inside the checkout.", `The file sets the program "../other/x.sh", which leads out of the checkout.`},
 		{Hook{At: "after-plan", Kind: "check", RunText: text("x.sh"), NameText: text("-x")}, fixName, `The file sets "-x"; a name starts with a letter or digit.`},

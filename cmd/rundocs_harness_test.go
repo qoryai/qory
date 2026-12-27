@@ -141,11 +141,11 @@ func withTools(url, ref string) func(string) string {
 }
 
 // userPart is the line of a module of the base, more, whose source has a user part.
-const userPart = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Remove the user name and password from the URL in the source of the module more.\n  The run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"
+const userPart = workspaceHarness + ": The URL of the module more has a user name or a password, and it needs none: the run's stack proxy sets the harness credentials.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"
 
 // nonASCII is the line of a module of the base, more, whose source has a host with a
 // character outside ASCII.
-const nonASCII = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Write the host in the source of the module more in ASCII.\n  Use the xn-- form for an international name.\n  The host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"
+const nonASCII = workspaceHarness + ": The host in the URL of the module more has a character outside ASCII, which git may map to another, such as a fullwidth @ to @.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"
 
 // thenMore is a stack file that lists the module tools, at [toolsURL], then the module
 // more at url.
@@ -461,8 +461,7 @@ func TestARunCodesHarnessDocumentWithAWorkflowItsModulesLackStops(t *testing.T) 
 	if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 		t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
-	wants(t, r.out+r.err.Error(), "Add skill or command workflow-deploy to a module, or remove workflow deploy.\n"+
-		"  The workspace's harness in Qory Apiary declares the workflow deploy.\n"+
+	wants(t, r.out+r.err.Error(), workspaceHarness+": The workspace's harness in Qory Apiary declares the workflow deploy.\n"+
 		"  No module of "+workspaceHarness+" in Qory Apiary ships a skill or command workflow-deploy or deploy")
 	lacks(t, r.out+r.err.Error(), "harness.yaml")
 }
@@ -494,7 +493,7 @@ func TestARunCodesShownHarnessDocumentWithAGoneRefShowsIt(t *testing.T) {
 	if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 		t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
-	wants(t, r.out, "qory run: check that "+r.url+" has the branch, tag or commit stacks-gone and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists "+proxygittest.Host+", and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: "+r.url+" has no branch or tag stacks-gone\n")
+	wants(t, r.out, "qory run: "+r.url+" has no branch or tag stacks-gone\n")
 }
 
 // TestARunCodesHarnessDocumentWithASourceQoryDoesNotFetchStops is a run from a run code
@@ -564,7 +563,7 @@ func TestARunCodesHarnessDocumentWithASourceQoryDoesNotFetchStops(t *testing.T) 
 // does not parse, a module of the base has a source with a user part, an @ before its
 // path, a host outside ASCII, a URL that does not parse or a URL that is not https, two
 // modules ship one skill, the workflow is not in the harness, and the stack proxy does
-// not open. Each line starts with its fix and shows the names, and no line, step event
+// not open. Each line is the cause alone and shows the names, and no line, step event
 // or error shows an address, a ref or a path in the run's sources.
 func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 	tools := toolsURL
@@ -578,20 +577,20 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 		want []string
 	}{
 		{"the base's ref is gone", codeHarness{change: func(d map[string]any) { extends(d)["ref"] = "stacks-gone" }}, cmd.ExitInput,
-			[]string{"qory run: set the ref of " + workspaceBase + " to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of " + workspaceBase + " has no branch or tag by the ref it is set to; the code is used\n"}},
+			[]string{"qory run: The repository of " + workspaceBase + " has no branch or tag by the ref it is set to; the code is used\n"}},
 		{"the folder is not there", codeHarness{change: func(d map[string]any) { extends(d)["path"] = "examples/none" }}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Check " + workspaceBase + ".\n  the repository of " + workspaceBase + " has no folder at the path it is set to; the code is used\n"}},
+			[]string{workspaceHarness + ": the repository of " + workspaceBase + " has no folder at the path it is set to; the code is used\n"}},
 		{"the folder has no stack file", codeHarness{change: func(d map[string]any) { extends(d)["path"] = "examples" }}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Check the folder of " + workspaceBase + ".\n  Its repository has no qory-stack.yaml there; the code is used\n"}},
+			[]string{workspaceHarness + ": The repository of " + workspaceBase + " has no qory-stack.yaml in the folder it is set to; the code is used\n"}},
 		{"the stack proxy returns 407 for the base", codeHarness{nowhere: func(n *cmd.Nowhere) {
 			n.StackProxy = strings.Replace(n.StackProxy, proxygittest.Password, "another-password", 1)
-		}}, 1, []string{"qory run: take the work item in again in Qory Apiary: the run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of " + workspaceBase + " failed; the code is used\n"}},
+		}}, 1, []string{"qory run: The run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of " + workspaceBase + " failed; the code is used\n"}},
 		{"the stack proxy returns 403 for a module's host", codeHarness{stack: withTools("https://other.test/example-org/tools.git", toolsRef)}, 1,
-			[]string{"qory run: add the host of the module tools to gateway.stack_hosts in the gateway's forager.yaml or to the stack_hosts of the run configuration that Qory Apiary sends, and, for a private repository, a harness credential for the module tools to that run configuration, then take the work item in again: the fetch of the module tools through the run's stack proxy failed: the stack proxy returned 403, as it does for a host that neither list of stack hosts contains, and for a host of the run configuration's stack_hosts that the gateway's policy denies or has path rules for; the code is used\n"}},
+			[]string{"qory run: The fetch of the module tools through the run's stack proxy failed: the stack proxy returned 403, as it does for a host that neither list of stack hosts contains, and for a host of the run configuration's stack_hosts that the gateway's policy denies or has path rules for; the code is used\n"}},
 		{"a module's ref is gone", codeHarness{stack: withTools(tools, "tools-gone"), tools: toolsModule()}, cmd.ExitInput,
-			[]string{"qory run: set the ref of the module tools to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of the module tools has no branch or tag by the ref it is set to; the code is used\n"}},
+			[]string{"qory run: The repository of the module tools has no branch or tag by the ref it is set to; the code is used\n"}},
 		{"a module's manifest does not parse", codeHarness{files: map[string]string{"examples/hello/modules/world/qory-module.yaml": "apiVersion: [\n"}}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Correct the YAML syntax of the file.\n  Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module world; the code is used\n"}},
+			[]string{workspaceHarness + ": Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module world; the code is used\n"}},
 		{"a module's source has a user part", codeHarness{stack: thenMore("https://reader:s3cret@" + proxygittest.Host + "/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
 			[]string{userPart}},
 		{"a module's source has a user part that does not parse", codeHarness{stack: thenMore("https://reader:p%zzw@" + proxygittest.Host + "/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
@@ -607,9 +606,9 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 		{"a module's source has an encoded fullwidth / in its host", codeHarness{stack: thenMore("https://" + proxygittest.Host + "%EF%BC%8F.evil.example/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
 			[]string{nonASCII}},
 		{"a module's source does not parse", codeHarness{stack: thenMore("https://" + proxygittest.Host + "%40evil.example/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Correct the URL in the source of the module more.\n  qory could not read it as a URL.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"}},
+			[]string{workspaceHarness + ": qory could not read the URL of the module more.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"}},
 		{"a module's source is not https", codeHarness{stack: thenMore("http://" + proxygittest.Host + "/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
-			[]string{"qory run: use an https URL for the module more, then take the work item in again.\n  A run from Qory Apiary fetches git sources only over https; the code is used\n"}},
+			[]string{"qory run: The URL of the module more is not an https URL; qory fetches git sources only over https; the code is used\n"}},
 		{"two modules ship one skill", codeHarness{stack: withTools(tools, toolsRef), tools: map[string]string{
 			"modules/tools/qory-module.yaml":      "apiVersion: qory.dev/v1alpha1\nname: tools\n",
 			"modules/tools/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\nHello.\n",
@@ -617,7 +616,7 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 		{"the workflow is not in the harness", codeHarness{change: func(d map[string]any) { d["workflow"] = "deploy" }}, 1,
 			[]string{"add a skill workflow-deploy to " + workspaceHarness + ", or set another workflow in Qory Apiary: the composed harness has no skill or command workflow-deploy or deploy (workflow_not_in_harness); the code is used"}},
 		{"the stack proxy does not open", codeHarness{nowhere: func(n *cmd.Nowhere) { n.StackProxyErr = errors.New("the run is closed") }}, 1,
-			[]string{"qory run: take the work item in again in Qory Apiary: the run's stack proxy, through which qory fetches " + workspaceHarness + ", did not open: the run is closed; the code is used\n"}},
+			[]string{"qory run: The run's stack proxy, through which qory fetches " + workspaceHarness + ", did not open: the run is closed; the code is used\n"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := c.c.run(t)
@@ -630,7 +629,8 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 			}
 			wants(t, r.out+r.err.Error()+"\n", c.want...)
 			if c.name != "the workflow is not in the harness" {
-				wants(t, r.logged(), c.want[0])
+				wants(t, r.logged(), strings.Replace(c.want[0], "; the code is used", "", 1))
+				lacks(t, r.logged(), "the code is used")
 			}
 			r.noAddress(t)
 		})
@@ -691,22 +691,22 @@ func TestARunCodeOfAHiddenCheckoutHarnessThatFailsShowsNoAddress(t *testing.T) {
 		want string
 	}{
 		{"the base's ref is gone", codeHarness{document: func(s string) string { return strings.Replace(s, namedRef, "stacks-gone", 1) }}, cmd.ExitInput,
-			"qory run: set the ref of " + checkoutBase + " to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of " + checkoutBase + " has no branch or tag by the ref it is set to; the code is used\n"},
+			"qory run: The repository of " + checkoutBase + " has no branch or tag by the ref it is set to; the code is used\n"},
 		{"the base's folder is not there", codeHarness{document: func(s string) string { return strings.Replace(s, "examples/hello", "examples/none", 1) }}, cmd.ExitInput,
-			"correct the checkout's harness, then take the work item in again in Qory Apiary: Check " + checkoutBase + ".\n  the repository of " + checkoutBase + " has no folder at the path it is set to; the code is used\n"},
+			"the checkout's harness: the repository of " + checkoutBase + " has no folder at the path it is set to; the code is used\n"},
 		{"the stack proxy returns 407", codeHarness{nowhere: func(n *cmd.Nowhere) {
 			n.StackProxy = strings.Replace(n.StackProxy, proxygittest.Password, "another-password", 1)
-		}}, 1, "qory run: take the work item in again in Qory Apiary: the run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of " + checkoutBase + " failed; the code is used\n"},
+		}}, 1, "qory run: The run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of " + checkoutBase + " failed; the code is used\n"},
 		{"a module's ref is gone", codeHarness{modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": "tools-gone", "path": "modules/tools"}}}, tools: toolsModule()}, cmd.ExitInput,
-			"qory run: set the ref of the module tools to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of the module tools has no branch or tag by the ref it is set to; the code is used\n"},
+			"qory run: The repository of the module tools has no branch or tag by the ref it is set to; the code is used\n"},
 		{"a module's source is not https", codeHarness{modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": "git@" + proxygittest.Host + ":example-org/tools.git", "ref": toolsRef}}}}, cmd.ExitInput,
-			"qory run: use an https URL for the module tools, then take the work item in again.\n  A run from Qory Apiary fetches git sources only over https; the code is used\n"},
+			"qory run: The URL of the module tools is not an https URL; qory fetches git sources only over https; the code is used\n"},
 		{"the stack proxy returns 403 for a module's host", codeHarness{modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": "https://other.test/example-org/tools.git", "ref": toolsRef, "path": "modules/tools"}}}}, 1,
-			"qory run: add the host of the module tools to gateway.stack_hosts in the gateway's forager.yaml or to the stack_hosts of the run configuration that Qory Apiary sends, and, for a private repository, a harness credential for the module tools to that run configuration, then take the work item in again: the fetch of the module tools through the run's stack proxy failed: the stack proxy returned 403, as it does for a host that neither list of stack hosts contains, and for a host of the run configuration's stack_hosts that the gateway's policy denies or has path rules for; the code is used\n"},
+			"qory run: The fetch of the module tools through the run's stack proxy failed: the stack proxy returned 403, as it does for a host that neither list of stack hosts contains, and for a host of the run configuration's stack_hosts that the gateway's policy denies or has path rules for; the code is used\n"},
 		{"the base's URL has a user part", codeHarness{document: func(s string) string { return strings.Replace(s, "https://", "https://reader:s3cret@", 1) }}, cmd.ExitInput,
-			"correct the checkout's harness, then take the work item in again in Qory Apiary: Remove the user name and password from the URL of " + checkoutBase + ".\n  The run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none; the code is used\n"},
+			"the checkout's harness: The URL of " + checkoutBase + " has a user name or a password, and it needs none: the run's stack proxy sets the harness credentials; the code is used\n"},
 		{"the base's host has a character outside ASCII", codeHarness{document: func(s string) string { return strings.Replace(s, "https://", "https://u＠", 1) }}, cmd.ExitInput,
-			"correct the checkout's harness, then take the work item in again in Qory Apiary: Write the host in the URL of " + checkoutBase + " in ASCII.\n  Use the xn-- form for an international name.\n  The host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @; the code is used\n"},
+			"the checkout's harness: The host in the URL of " + checkoutBase + " has a character outside ASCII, which git may map to another, such as a fullwidth @ to @; the code is used\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.c.checkout = true
@@ -734,12 +734,12 @@ func TestARunCodeWithNoHarnessAnywhereStops(t *testing.T) {
 		}
 		return nil
 	}}.run(t)
-	want := "qory run: take the work item in again in Qory Apiary: the run's documents contain no harness and the checkout has no qory.yaml or harness.yaml; the code is used\n"
+	const line = "qory run: take the work item in again in Qory Apiary: the run's documents contain no harness and the checkout has no qory.yaml or harness.yaml"
 	if r.joined || cmd.ExitCode(r.err) != 1 {
 		t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
-	wants(t, r.out, want)
-	wants(t, r.logged(), want)
+	wants(t, r.out, line+"; the code is used\n")
+	wants(t, r.logged(), line+"\n")
 	r.fetchedNothing(t)
 	r.noHarnessFile(t)
 }
@@ -945,15 +945,15 @@ func TestAHarnessWhoseFilesLinkOutOfTheirCloneStops(t *testing.T) {
 		want  string
 	}{
 		{"the stack file of the documents' base", func(t *testing.T) codeHarness { return codeHarness{links: stackFile(t)} }, false,
-			"Make the qory-stack.yaml link in the folder of " + workspaceBase + " point inside its repository.\n  The qory-stack.yaml links outside its repository"},
+			"the workspace's harness: The qory-stack.yaml in the folder of " + workspaceBase + " links outside its repository; the code is used"},
 		{"the stack file of the checkout's base", func(t *testing.T) codeHarness { return codeHarness{checkout: true, links: stackFile(t)} }, false,
-			"Make the qory-stack.yaml link in the folder of " + checkoutBase + " point inside its repository.\n  The qory-stack.yaml links outside its repository"},
+			"the checkout's harness: The qory-stack.yaml in the folder of " + checkoutBase + " links outside its repository; the code is used"},
 		{"the stack file of the checkout's base, shown", func(t *testing.T) codeHarness { return codeHarness{checkout: true, shown: true, links: stackFile(t)} }, true,
-			"Make the qory-stack.yaml link in the base stack point inside the repository.\n  qory-stack.yaml links outside the repository.\n  extends is "},
+			"\nThe qory-stack.yaml of the base stack links outside its repository.\n  extends is "},
 		{"the qory.yaml of the documents' base", func(t *testing.T) codeHarness { return codeHarness{links: config(t)} }, false,
-			"Make the qory.yaml link at the root of " + workspaceBase + " point inside its repository.\n  The qory.yaml of its repository links outside its repository"},
+			"the workspace's harness: The qory.yaml at the root of " + workspaceBase + " links outside its repository; the code is used"},
 		{"the qory.yaml of the checkout's base", func(t *testing.T) codeHarness { return codeHarness{checkout: true, links: config(t)} }, false,
-			"Make the qory.yaml link at the root of " + checkoutBase + " point inside its repository.\n  The qory.yaml of its repository links outside its repository"},
+			"the checkout's harness: The qory.yaml at the root of " + checkoutBase + " links outside its repository; the code is used"},
 		{"the qory.yaml of an export", func(t *testing.T) codeHarness {
 			return codeHarness{
 				modules:    []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
@@ -1027,36 +1027,36 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 		{"an export at a folder that is not there", codeHarness{
 			modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
 			tools:   map[string]string{"qory.yaml": "apiVersion: qory.dev/v1alpha1\nexports:\n  dir: secret-folder-5\n  modules: [tools]\n", "README.md": "# Tools\n"},
-		}, "correct exports.dir in the qory.yaml of the module tools, or set the module tools to a ref whose repository has the folder of module tools, then take the work item in again in Qory Apiary: the module tools exports module tools at a folder that is not there; the code is used\n"},
+		}, "The module tools exports module tools at a folder that is not there; the code is used\n"},
 		{"the base's export at a folder that is not there", codeHarness{
 			files: map[string]string{"qory.yaml": "apiVersion: qory.dev/v1alpha1\nexports:\n  dir: secret-folder-5\n  stacks: [web]\n"},
 			change: func(d map[string]any) {
 				extends := d["harness"].(map[string]any)["harness"].(map[string]any)["extends"].(map[string]any)
 				d["harness"].(map[string]any)["harness"].(map[string]any)["extends"] = map[string]any{"git": extends["git"], "ref": namedRef, "stack": "web"}
 			},
-		}, "correct exports.dir in the qory.yaml of " + workspaceBase + ", or set " + workspaceBase + " to a ref whose repository has the folder of stack web, then take the work item in again in Qory Apiary: " + workspaceBase + " exports stack web at a folder that is not there; the code is used\n"},
+		}, "The base of " + workspaceHarness + " exports stack web at a folder that is not there; the code is used\n"},
 		{"a base module whose path leads out", codeHarness{stack: func(s string) string {
 			return s + "  - name: more\n    source: {git: \"" + toolsURL + "\", ref: " + toolsRef + ", path: ../secret-folder-2}\n"
-		}}, "set the path of the module more to a folder inside its repository, then take the work item in again in Qory Apiary: the path is absolute, the repository's root, or leads out of the repository; the code is used\n"},
+		}}, "The path of the module more is absolute, the repository's root, or leads out of the repository; the code is used\n"},
 		{"a checkout's module whose path leads out", codeHarness{checkout: true, modules: []map[string]any{
 			{"name": "more", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "path": "../secret-folder-4"}},
-		}}, "set the path of the module more to a folder inside its repository, then take the work item in again in Qory Apiary: the path is absolute, the repository's root, or leads out of the repository; the code is used\n"},
+		}}, "The path of the module more is absolute, the repository's root, or leads out of the repository; the code is used\n"},
 		{"a checkout's base whose path leads out", codeHarness{checkout: true, document: func(s string) string {
 			return strings.Replace(s, "examples/hello", "../secret-folder-7", 1)
-		}}, "set the path of " + checkoutBase + " to a folder inside its repository, then take the work item in again in Qory Apiary: the path is absolute, the repository's root, or leads out of the repository; the code is used\n"},
+		}}, "The path of " + checkoutBase + " is absolute, the repository's root, or leads out of the repository; the code is used\n"},
 		{"a base that extends another stack", codeHarness{stack: func(s string) string {
 			return s + "extends: {git: \"" + toolsURL + "\", ref: " + toolsRef + ", path: secret-folder-3}\n"
-		}}, "Remove extends from the stack file.\n  Only the harness section of a checkout's qory.yaml or harness.yaml extends a stack.\n  extends is in qory-stack.yaml in " + workspaceBase},
+		}}, workspaceHarness + ": Only the harness section of a checkout's qory.yaml or harness.yaml extends a stack.\n  extends is in qory-stack.yaml in " + workspaceBase},
 		{"the documents' base by its export", web(codeHarness{}), "It is at line 20 of qory-stack.yaml in " + workspaceBase + "; the code is used"},
 		{"the checkout's base by its export", web(codeHarness{checkout: true}), "It is at line 20 of qory-stack.yaml in " + checkoutBase + "; the code is used"},
 		{"an exported module with a manifest qory cannot read", tools("secret-folder-8", map[string]string{"qory-module.yaml": "name: [\n", "AGENTS.md": "# Tools\n"}),
-			"Correct the YAML syntax of the file.\n  Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module tools; the code is used"},
+			workspaceHarness + ": Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module tools; the code is used"},
 		{"an exported module without a manifest", tools("secret-folder-8", map[string]string{"AGENTS.md": "# Tools\n"}),
-			"the module tools has neither, and one of them defines"},
+			"the module tools has no qory-module.yaml and no .claude-plugin/plugin.json, and one of them defines"},
 		{"an exported module with a process.yaml that is not one", tools("secret-folder-8", map[string]string{"qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n", "AGENTS.md": "# Tools\n", "process.yaml": "name: Tools\n"}),
-			"Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"},
+			workspaceHarness + ": The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"},
 		{"an exports.dir that leads out", tools("../secret-folder-6", nil),
-			"Check the source of module tools.\n  Set the stacks directory of exports.dir to a path inside the repository.\n  exports.dir stacks is not a directory inside the repository; the code is used"},
+			workspaceHarness + ": exports.dir stacks is not a directory inside the repository; the code is used"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := c.c.run(t)
@@ -1083,7 +1083,7 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 // document lists the module tools as an export of another repository, with a process.yaml.
 // A file that the check passes lets the run join. A process.yaml that is no process, or
 // whose two processes have one id, stops the run before the join, exit 2, with one line for
-// a shown and a hidden harness: the fix of the workspace's harness first, then the refusal,
+// a shown and a hidden harness: the workspace's harness first, then the cause,
 // with the module in place of the file's folder in the cache, and the used code.
 func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
 	const valid = "apiVersion: qory.dev/v1alpha1\nname: Support desk\nsummary: Agents draft answers to support tickets.\n" +
@@ -1118,8 +1118,7 @@ func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
 			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 				t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
-			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n" +
-				"  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"
+			const want = workspaceHarness + ": The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"
 			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
 				t.Errorf("the line is\n%s\nwant\n%s", got, want)
 			}
@@ -1129,8 +1128,7 @@ func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
 			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 				t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
-			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Give each process of process.processes a different id.\n" +
-				"  Entries 1 and 2 of process.processes both have the id pr_0000000001.\n  The file is process.yaml in the module tools; the code is used"
+			const want = workspaceHarness + ": Entries 1 and 2 of process.processes both have the id pr_0000000001.\n  The file is process.yaml in the module tools; the code is used"
 			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
 				t.Errorf("the line is\n%s\nwant\n%s", got, want)
 			}
