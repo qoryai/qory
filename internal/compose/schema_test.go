@@ -1407,10 +1407,21 @@ func TestReviewCommentsSchema(t *testing.T) {
 		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-9999"}`), true},
 		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-0"}`), false},
 		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-10000"}`), false},
+		// file is a file of the artifact version, on one line, and never beside another spot.
+		{replace(`"version": 2}`, `"version": 2, "file": "ac-4.png"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "demo", "file": "ac-4.png"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "file": "`+strings.Repeat("a", 255)+`"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "file": "`+strings.Repeat("a", 256)+`"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "file": ""}`), false},
+		{replace(`"version": 2}`, `"version": 2, "file": "a\nb"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "file": "ac-4.png", "screen": "cart"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "file": "ac-4.png", "quote": "One month."}`), false},
+		{replace(`"version": 2}`, `"version": 2, "file": "ac-4.png", "criterion": "ac-4"}`), false},
 		// a round has no name and no spot.
 		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "name": "demo"}`), false},
 		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "quote": "One month."}`), false},
 		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "criterion": "ac-4"}`), false},
+		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "file": "ac-4.png"}`), false},
 		// on a round: on has only run, the run's number from 1, and no screen.
 		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3}`), true},
 		{replace(`{"artifact": "proposal", "version": 2}`, `{"run": 1}`), true},
@@ -1446,7 +1457,7 @@ func TestReviewCommentsSchema(t *testing.T) {
 		// a member this schema does not define, at each level
 		{replace(`{"review_comments": [`, `{"version": 1, "review_comments": [`), false},
 		{replace(`"id": "c-2"`, `"id": "c-2", "anchor": "line 4"`), false},
-		{replace(`"version": 2}`, `"version": 2, "file": "a.md"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "path": "a.md"}`), false},
 		{replace(`"text": "Agreed."`, `"text": "Agreed.", "note": "a"`), false},
 		{replace(`"by": {"name": "Kim Example"}`, `"by": {"name": "Kim Example", "email": "kim@example.com"}`), false},
 	} {

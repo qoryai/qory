@@ -68,7 +68,7 @@
       ]
     },
     "output": {
-      "description": "One artifact version: the review comment is about that output, or about one spot in it. The spot is one of screen, with or without element, quote and criterion.",
+      "description": "One artifact version: the review comment is about that output, or about one spot in it. The spot is one of screen, with or without element, quote, criterion and file.",
       "type": "object",
       "required": ["artifact", "version"],
       "additionalProperties": false,
@@ -88,13 +88,17 @@
           }
         },
         "quote": {"description": "The sentence of the output that the review comment is on, as the member read it: 1 to 2000 characters.", "$ref": "#/$defs/text", "minLength": 1, "maxLength": 2000},
-        "criterion": {"description": "The id of the acceptance criterion that the review comment is on: ac- and a number from 1 to 9999. A JSON Schema cannot check that the version has that criterion.", "type": "string", "pattern": "^ac-[1-9][0-9]{0,3}$"}
+        "criterion": {"description": "The id of the acceptance criterion that the review comment is on: ac- and a number from 1 to 9999. A JSON Schema cannot check that the version has that criterion.", "type": "string", "pattern": "^ac-[1-9][0-9]{0,3}$"},
+        "file": {"description": "The name of the file in that artifact version that the review comment is on, such as ac-4.png: 1 to 255 characters on one line. The name has at most 255 bytes, which a JSON Schema cannot check, nor that the version has that file.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 255}
       },
       "allOf": [
         {"if": {"required": ["element"]}, "then": {"required": ["screen"]}},
         {"not": {"required": ["screen", "quote"]}},
         {"not": {"required": ["screen", "criterion"]}},
-        {"not": {"required": ["quote", "criterion"]}}
+        {"not": {"required": ["quote", "criterion"]}},
+        {"not": {"required": ["screen", "file"]}},
+        {"not": {"required": ["quote", "file"]}},
+        {"not": {"required": ["criterion", "file"]}}
       ]
     },
     "run": {

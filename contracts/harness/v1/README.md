@@ -1167,8 +1167,8 @@ A review comment's `on` has one of two forms:
 
 A version that a run pushes keeps `on` unchanged.
 
-For a spot in an output, `on` also has at most one of `screen`, `quote` and `criterion`,
-and `element` only beside `screen`:
+For a spot in an output, `on` also has at most one of `screen`, `quote`, `criterion` and
+`file`, and `element` only beside `screen`:
 
 | Member | The spot |
 |---|---|
@@ -1176,14 +1176,17 @@ and `element` only beside `screen`:
 | `element` | one element of that screen, as the member saw it: an object with exactly `words`, the words on the element or its kind, such as `Image`, when it has none, 1 to 200 characters on one line, and `selector`, its CSS selector in the screen's page, 1 to 1000 characters on one line |
 | `quote` | one sentence of the output, as the member read it: 1 to 2000 characters, which may span lines |
 | `criterion` | one acceptance criterion: its id, `ac-` and a number from 1 to 9999 |
+| `file` | one file of that artifact version: its name, 1 to 255 characters on one line and at most 255 bytes |
 
 ```json
 {"artifact": "mockup", "version": 2, "screen": "bookings", "element": {"words": "Export", "selector": "main > button:nth-of-type(2)"}}
 {"artifact": "spec", "version": 3, "quote": "A person can export the bookings of one month."}
 {"artifact": "demo-video", "name": "demo", "version": 1}
+{"artifact": "screenshot", "name": "checks", "version": 2, "file": "ac-4.png"}
 ```
 
-A JSON Schema cannot check that the version has that screen, element or criterion.
+A JSON Schema cannot check that the version has that screen, element,
+criterion or file, and it does not count the bytes of `file`.
 
 This is version 1 of the format ([review-comments.schema.json](review-comments.schema.json)).
 
