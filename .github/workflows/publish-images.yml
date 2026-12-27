@@ -1,0 +1,729 @@
+name: Publish images
+
+# Builds and publishes the six images of one commit. Two workflows call it, so each
+# pre-release runs the steps that a release runs:
+#
+# - prerelease.yml, on a push to the branch prerelease, with no version. The names end in
+#   -prerelease, and the one tag is sha-<the commit's first 7 characters>.
+# - release.yml, on a tag such as v0.14.0, with the version 0.14.0. The names have no
+#   ending, and the tags are 0.14.0, 0.14 and latest. A version with a pre-release part,
+#   such as 0.14.0-rc.1, is the only tag: 0.14 and latest stay where they are.
+#
+# The calling job gives contents: read and packages: write, which are the most that the
+# jobs here can have.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The release's version without the v, such as 0.14.0. Empty for a pre-release.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# The names below are a release's; a pre-release's end in -prerelease.
+#
+# The first image is the Dockerfile at the root, which holds qory's static Linux build at
+# /qory/qory and nothing else, for linux/amd64 and linux/arm64 in one build: the build
+# stage runs on the runner's platform and cross-compiles for each, so nothing runs under
+# emulation. It is published to ghcr.io/qoryai/qory, and the image index's digest is
+# printed in the run's summary. What takes the binary from the image takes it by that
+# digest, as ghcr.io/qoryai/qory@sha256:<digest>; the tags are for people to read.
+#
+# Five more images of the same commit are each published and tagged the same way, with the
+# index digest in the summary:
+#
+# - images/agent, the image a walled run's agent runs in, to ghcr.io/qoryai/qory-agent. It
+#   contains no runtime: the machine installs it, and Forager mounts it when a run starts.
+#   Its build runs programs for the image's platform, so each platform builds on a runner
+#   of that platform, with nothing under emulation. qory image check, with the binary from
+#   the first image, checks each platform's image before one index joins the two; the check
+#   has no runtime line.
+# - images/gateway, FROM the first image by its digest, with qory gateway as the entry
+#   point, to ghcr.io/qoryai/qory-gateway.
+# - images/agent-docker, the agent image with nested Docker, to
+#   ghcr.io/qoryai/qory-agent-docker: FROM the agent image of this run by its digest.
+# - images/prebuild, the image a run builds its target's image in, to
+#   ghcr.io/qoryai/qory-prebuild: FROM the agent-docker image of this run by its digest, so
+#   the two hold the same agent-docker.
+# - images/machine, the image of a machine that runs one run, to
+#   ghcr.io/qoryai/qory-machine: FROM the agent-docker image of this run by its digest, with
+#   qory from the first image and an archive of this run's agent-docker and prebuild
+#   images.
+#
+# agent-docker and prebuild build in one job per platform, on a runner of that platform,
+# and qory image check checks each platform's images before one index joins the two of
+# each, as for the agent image. The machine image builds in one job per platform too, whose
+# build runs its checks.
+#
+# The build reads only the pushed sources: a go.mod that replaces a module with a local
+# path fails it, as that path is not in the checkout.
+#
+# No job deletes old images: old sha- tags are deleted by hand, in the package's settings
+# on GitHub.
+env:
+  VERSION: ${{ inputs.version }}
+  KIND: ${{ inputs.version && 'Release' || 'Pre-release' }}
+  # A line of each image's labels, empty for a pre-release.
+  VERSION_LABEL: ${{ inputs.version && format('org.opencontainers.image.version={0}', inputs.version) || '' }}
+  IMAGE: ghcr.io/qoryai/qory${{ !inputs.version && '-prerelease' || '' }}
+  AGENT_IMAGE: ghcr.io/qoryai/qory-agent${{ !inputs.version && '-prerelease' || '' }}
+  GATEWAY_IMAGE: ghcr.io/qoryai/qory-gateway${{ !inputs.version && '-prerelease' || '' }}
+  PREBUILD_IMAGE: ghcr.io/qoryai/qory-prebuild${{ !inputs.version && '-prerelease' || '' }}
+  AGENT_DOCKER_IMAGE: ghcr.io/qoryai/qory-agent-docker${{ !inputs.version && '-prerelease' || '' }}
+  MACHINE_IMAGE: ghcr.io/qoryai/qory-machine${{ !inputs.version && '-prerelease' || '' }}
+  # Docker Hub's official golang:1.27.4 under the same digest as the Dockerfile's default,
+  # copied to qoryai's public package and pulled with the job's token.
+  GO_IMAGE: ghcr.io/qoryai/ci-images:golang-1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
+  # The agent image's bases, Docker Hub's official Debian and Node under the same digests
+  # as images/agent/Dockerfile's defaults, copied to the same package, as images.yml
+  # builds it.
+  FETCH_IMAGE: ghcr.io/qoryai/ci-images:debian-trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+  NODE_IMAGE: ghcr.io/qoryai/ci-images:node-24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
+
+jobs:
+  image:
+    name: Build and publish the image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      sha: ${{ steps.commit.outputs.sha }}
+      tag: ${{ steps.commit.outputs.tag }}
+      tags: ${{ steps.commit.outputs.tags }}
+    steps:
+      # Every commit and tag, so go stamps the version after the last tag as a source
+      # build does, and no token in .git/config, as .git is in the build's context.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The commit the images are built from, and the tags of all six. The first tag is the
+      # one that the summary and the notices print.
+      - name: Name the commit
+        id: commit
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          case "$VERSION" in
+            "") tags="sha-${sha:0:7}" ;;
+            *-*) tags="$VERSION" ;;
+            *) tags="$VERSION ${VERSION%.*} latest" ;;
+          esac
+          echo "tag=${tags%% *}" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "::notice::Building $GITHUB_REF_NAME at $sha"
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # Both platforms in one image index, pushed by digest alone: no tag names the image
+      # until both are built and checked. With no attestations, as scripts/build-image.sh
+      # builds it, so the index names the two images alone.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            GO_IMAGE=${{ env.GO_IMAGE }}
+            QORY_VERSION=${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
+            ${{ env.VERSION_LABEL }}
+          cache-from: type=gha,scope=qory-image
+          cache-to: type=gha,mode=max,scope=qory-image
+
+      # The binary for this runner's platform, taken out as a consumer takes it: qory
+      # version must print the pushed commit, not dirty, and a release's version, and the
+      # file must be 0555.
+      - name: Check the binary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          id="$(docker create --platform linux/amd64 "${IMAGE}@${DIGEST}")"
+          docker cp "$id:/qory/qory" "$RUNNER_TEMP/qory"
+          docker rm "$id" > /dev/null
+          mode="$(stat -c %a "$RUNNER_TEMP/qory")"
+          [ "$mode" = 555 ] || { echo "/qory/qory is mode $mode, not 555" >&2; exit 1; }
+          "$RUNNER_TEMP/qory" version
+          stamp="$("$RUNNER_TEMP/qory" version --json | jq -r '.commit + (if .dirty then " (dirty)" else "" end)')"
+          [ "$stamp" = "${SHA:0:12}" ] || { echo "qory version prints the commit ${stamp:-none}, not ${SHA:0:12}" >&2; exit 1; }
+          version="$("$RUNNER_TEMP/qory" version --json | jq -r .version)"
+          [ -z "$VERSION" ] || [ "$version" = "$VERSION" ] || { echo "qory version prints ${version:-no version}, not ${VERSION}" >&2; exit 1; }
+
+      # Every tag names the image index pushed above, under the same digest: one command
+      # sets them all, and a first tag that names another digest fails the run.
+      - name: Tag the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA: ${{ steps.commit.outputs.sha }}
+          TAG: ${{ steps.commit.outputs.tag }}
+          TAGS: ${{ steps.commit.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "${IMAGE}:${tag}"); done
+          docker buildx imagetools create "${tags[@]}" "${IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect "${IMAGE}:${TAG}" | tee inspect.txt
+          tagged="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ "$tagged" = "$DIGEST" ] || {
+            echo "${IMAGE}:${TAG} names ${tagged:-no digest}, not the image pushed, ${DIGEST}" >&2; exit 1; }
+          {
+            echo "## ${KIND} image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64. Take /qory/qory from it by the index digest:"
+            echo
+            echo '```'
+            echo "${IMAGE}@${DIGEST}"
+            echo '```'
+            echo
+            echo "Tagged \`${IMAGE}:${TAG}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${IMAGE}:${TAG}, ${IMAGE}@${DIGEST}"
+
+  # One job per platform, on a runner of that platform; the two differ only in name,
+  # runs-on and PLATFORM, and share their steps.
+  agent-amd64:
+    name: Build and check the agent image for amd64
+    needs: image
+    runs-on: ubuntu-latest
+    permissions: &agent-permissions
+      contents: read
+      packages: write
+    env:
+      PLATFORM: linux/amd64
+    outputs: &agent-outputs
+      digest: ${{ steps.build.outputs.digest }}
+    steps: &agent-steps
+      # images/agent alone is the build's context, so one commit is enough.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # The binary the image job checked, for this runner's platform: qory image check
+      # runs it as the probe inside the image, as the wall does.
+      - name: Take qory from the image
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          id="$(docker create --platform "$PLATFORM" "${IMAGE}@${DIGEST}")"
+          docker cp "$id:/qory/qory" "$RUNNER_TEMP/qory"
+          docker rm "$id" > /dev/null
+          "$RUNNER_TEMP/qory" version
+
+      # This platform's image, pushed by digest alone: no tag points to it until it is
+      # checked and joined with the other platform's.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/agent
+          platforms: ${{ env.PLATFORM }}
+          outputs: type=image,name=${{ env.AGENT_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            FETCH_IMAGE=${{ env.FETCH_IMAGE }}
+            NODE_IMAGE=${{ env.NODE_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+            ${{ env.VERSION_LABEL }}
+          cache-from: type=gha,scope=agent-${{ runner.arch }}
+          cache-to: type=gha,mode=max,scope=agent-${{ runner.arch }}
+
+      # The check images.yml runs, on the image pushed: a configuration directory with no
+      # forager.yaml leaves every setting its default.
+      - name: Check the agent image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/config
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "${AGENT_IMAGE}@${DIGEST}"
+          "$RUNNER_TEMP/qory" image check "${AGENT_IMAGE}@${DIGEST}"
+
+  agent-arm64:
+    name: Build and check the agent image for arm64
+    needs: image
+    runs-on: ubuntu-24.04-arm
+    permissions: *agent-permissions
+    env:
+      PLATFORM: linux/arm64
+    outputs: *agent-outputs
+    steps: *agent-steps
+
+  agent:
+    name: Publish the agent image
+    needs: [image, agent-amd64, agent-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One index of the two images checked, under every tag; an index that lists any
+      # other image, or not both, fails the run.
+      - name: Tag the agent image
+        env:
+          AMD64: ${{ needs.agent-amd64.outputs.digest }}
+          ARM64: ${{ needs.agent-arm64.outputs.digest }}
+          SHA: ${{ needs.image.outputs.sha }}
+          TAG: ${{ needs.image.outputs.tag }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "${AGENT_IMAGE}:${tag}"); done
+          docker buildx imagetools create "${tags[@]}" "${AGENT_IMAGE}@${AMD64}" "${AGENT_IMAGE}@${ARM64}"
+          docker buildx imagetools inspect --raw "${AGENT_IMAGE}:${TAG}" > index.json
+          listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
+          checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
+          [ "$listed" = "$checked" ] || {
+            echo "${AGENT_IMAGE}:${TAG} lists ${listed:-no image}, not the images checked, ${checked}" >&2; exit 1; }
+          docker buildx imagetools inspect "${AGENT_IMAGE}:${TAG}" | tee inspect.txt
+          digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ -n "$digest" ] || { echo "${AGENT_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          {
+            echo "## ${KIND} agent image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, and checked by qory image check for each. Run it by the index digest:"
+            echo
+            echo '```'
+            echo "${AGENT_IMAGE}@${digest}"
+            echo '```'
+            echo
+            echo "Tagged \`${AGENT_IMAGE}:${TAG}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${AGENT_IMAGE}:${TAG}, ${AGENT_IMAGE}@${digest}"
+
+  # One job per platform, as for the agent image, on the agent image that platform's job
+  # pushed. Each builds agent-docker and the prebuild image FROM it.
+  prebuild-amd64:
+    name: Build and check the agent-docker and prebuild images for amd64
+    needs: [image, agent-amd64]
+    runs-on: ubuntu-latest
+    permissions: &prebuild-permissions
+      contents: read
+      packages: write
+    env:
+      PLATFORM: linux/amd64
+      AGENT_DIGEST: ${{ needs.agent-amd64.outputs.digest }}
+    outputs: &prebuild-outputs
+      agent-docker: ${{ steps.agent-docker.outputs.digest }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps: &prebuild-steps
+      # images/agent-docker and images/prebuild are the builds' contexts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Take qory from the image
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          id="$(docker create --platform "$PLATFORM" "${IMAGE}@${DIGEST}")"
+          docker cp "$id:/qory/qory" "$RUNNER_TEMP/qory"
+          docker rm "$id" > /dev/null
+          "$RUNNER_TEMP/qory" version
+
+      # agent-docker FROM this platform's agent image by its digest, pushed by digest
+      # alone: no tag points to it until it is checked and joined with the other
+      # platform's.
+      - name: Build and push agent-docker by digest
+        id: agent-docker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/agent-docker
+          platforms: ${{ env.PLATFORM }}
+          outputs: type=image,name=${{ env.AGENT_DOCKER_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            BASE=${{ env.AGENT_IMAGE }}@${{ env.AGENT_DIGEST }}
+            FETCH_IMAGE=${{ env.FETCH_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+            ${{ env.VERSION_LABEL }}
+
+      # This platform's image, FROM the agent-docker image pushed above by its digest,
+      # pushed by digest alone, as agent-docker is.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/prebuild
+          platforms: ${{ env.PLATFORM }}
+          outputs: type=image,name=${{ env.PREBUILD_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            BASE=${{ env.AGENT_DOCKER_IMAGE }}@${{ steps.agent-docker.outputs.digest }}
+            FETCH_IMAGE=${{ env.FETCH_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+            ${{ env.VERSION_LABEL }}
+
+      # The check images.yml runs on agent-docker and prebuild, on the images pushed.
+      - name: Check the agent-docker and prebuild images
+        env:
+          AGENT_DOCKER_DIGEST: ${{ steps.agent-docker.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/config
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}"
+          docker pull --platform "$PLATFORM" "${PREBUILD_IMAGE}@${DIGEST}"
+          "$RUNNER_TEMP/qory" image check "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}" "${PREBUILD_IMAGE}@${DIGEST}"
+
+  prebuild-arm64:
+    name: Build and check the agent-docker and prebuild images for arm64
+    needs: [image, agent-arm64]
+    runs-on: ubuntu-24.04-arm
+    permissions: *prebuild-permissions
+    env:
+      PLATFORM: linux/arm64
+      AGENT_DIGEST: ${{ needs.agent-arm64.outputs.digest }}
+    outputs: *prebuild-outputs
+    steps: *prebuild-steps
+
+  prebuild:
+    name: Publish the agent-docker and prebuild images
+    needs: [image, prebuild-amd64, prebuild-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One index of the two images checked, under every tag, as for the agent image.
+      - name: Tag the agent-docker image
+        env:
+          AMD64: ${{ needs.prebuild-amd64.outputs.agent-docker }}
+          ARM64: ${{ needs.prebuild-arm64.outputs.agent-docker }}
+          SHA: ${{ needs.image.outputs.sha }}
+          TAG: ${{ needs.image.outputs.tag }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "${AGENT_DOCKER_IMAGE}:${tag}"); done
+          docker buildx imagetools create "${tags[@]}" "${AGENT_DOCKER_IMAGE}@${AMD64}" "${AGENT_DOCKER_IMAGE}@${ARM64}"
+          docker buildx imagetools inspect --raw "${AGENT_DOCKER_IMAGE}:${TAG}" > index.json
+          listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
+          checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
+          [ "$listed" = "$checked" ] || {
+            echo "${AGENT_DOCKER_IMAGE}:${TAG} lists ${listed:-no image}, not the images checked, ${checked}" >&2; exit 1; }
+          docker buildx imagetools inspect "${AGENT_DOCKER_IMAGE}:${TAG}" | tee inspect.txt
+          digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ -n "$digest" ] || { echo "${AGENT_DOCKER_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          {
+            echo "## ${KIND} agent-docker image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, and checked by qory image check for each. The prebuild image of this run is built FROM it. Run it by the index digest:"
+            echo
+            echo '```'
+            echo "${AGENT_DOCKER_IMAGE}@${digest}"
+            echo '```'
+            echo
+            echo "Tagged \`${AGENT_DOCKER_IMAGE}:${TAG}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${AGENT_DOCKER_IMAGE}:${TAG}, ${AGENT_DOCKER_IMAGE}@${digest}"
+
+      # One index of the two images checked, under every tag, as for the agent image.
+      - name: Tag the prebuild image
+        env:
+          AMD64: ${{ needs.prebuild-amd64.outputs.digest }}
+          ARM64: ${{ needs.prebuild-arm64.outputs.digest }}
+          SHA: ${{ needs.image.outputs.sha }}
+          TAG: ${{ needs.image.outputs.tag }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "${PREBUILD_IMAGE}:${tag}"); done
+          docker buildx imagetools create "${tags[@]}" "${PREBUILD_IMAGE}@${AMD64}" "${PREBUILD_IMAGE}@${ARM64}"
+          docker buildx imagetools inspect --raw "${PREBUILD_IMAGE}:${TAG}" > index.json
+          listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
+          checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
+          [ "$listed" = "$checked" ] || {
+            echo "${PREBUILD_IMAGE}:${TAG} lists ${listed:-no image}, not the images checked, ${checked}" >&2; exit 1; }
+          docker buildx imagetools inspect "${PREBUILD_IMAGE}:${TAG}" | tee inspect.txt
+          digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ -n "$digest" ] || { echo "${PREBUILD_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          {
+            echo "## ${KIND} prebuild image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, and checked by qory image check for each. Name it in wall.images by the index digest:"
+            echo
+            echo '```'
+            echo "${PREBUILD_IMAGE}@${digest}"
+            echo '```'
+            echo
+            echo "Tagged \`${PREBUILD_IMAGE}:${TAG}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${PREBUILD_IMAGE}:${TAG}, ${PREBUILD_IMAGE}@${digest}"
+
+  # One job per platform, as for the agent image, on the agent-docker image that platform's
+  # job pushed.
+  machine-amd64:
+    name: Build the machine image for amd64
+    needs: [image, prebuild-amd64]
+    runs-on: ubuntu-latest
+    permissions: &machine-permissions
+      contents: read
+      packages: write
+    env:
+      PLATFORM: linux/amd64
+      AGENT_DOCKER_DIGEST: ${{ needs.prebuild-amd64.outputs.agent-docker }}
+      PREBUILD_DIGEST: ${{ needs.prebuild-amd64.outputs.digest }}
+    outputs: &machine-outputs
+      digest: ${{ steps.build.outputs.digest }}
+    steps: &machine-steps
+      # images/machine is the build's context.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # Both images under the names that the machine's Docker has them by, in one archive.
+      # The archive is all the build needs of them, so they leave the runner's disk.
+      - name: Save the agent-docker and prebuild images
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}"
+          docker pull --platform "$PLATFORM" "${PREBUILD_IMAGE}@${PREBUILD_DIGEST}"
+          docker tag "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}" qory-agent-docker
+          docker tag "${PREBUILD_IMAGE}@${PREBUILD_DIGEST}" qory-prebuild
+          mkdir "$RUNNER_TEMP/images"
+          docker save --output "$RUNNER_TEMP/images/images.tar" qory-agent-docker qory-prebuild
+          docker image rm --force "$(docker image inspect --format '{{.Id}}' qory-agent-docker)" "$(docker image inspect --format '{{.Id}}' qory-prebuild)"
+
+      # This platform's image, pushed by digest alone, as the others are.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/machine
+          build-contexts: images=${{ runner.temp }}/images
+          platforms: ${{ env.PLATFORM }}
+          outputs: type=image,name=${{ env.MACHINE_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            QORY_IMAGE=${{ env.IMAGE }}@${{ needs.image.outputs.digest }}
+            BASE=${{ env.AGENT_DOCKER_IMAGE }}@${{ env.AGENT_DOCKER_DIGEST }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+            ${{ env.VERSION_LABEL }}
+
+  machine-arm64:
+    name: Build the machine image for arm64
+    needs: [image, prebuild-arm64]
+    runs-on: ubuntu-24.04-arm
+    permissions: *machine-permissions
+    env:
+      PLATFORM: linux/arm64
+      AGENT_DOCKER_DIGEST: ${{ needs.prebuild-arm64.outputs.agent-docker }}
+      PREBUILD_DIGEST: ${{ needs.prebuild-arm64.outputs.digest }}
+    outputs: *machine-outputs
+    steps: *machine-steps
+
+  machine:
+    name: Publish the machine image
+    needs: [image, machine-amd64, machine-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One index of the two images checked, under every tag, as for the agent image.
+      - name: Tag the machine image
+        env:
+          AMD64: ${{ needs.machine-amd64.outputs.digest }}
+          ARM64: ${{ needs.machine-arm64.outputs.digest }}
+          SHA: ${{ needs.image.outputs.sha }}
+          TAG: ${{ needs.image.outputs.tag }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "${MACHINE_IMAGE}:${tag}"); done
+          docker buildx imagetools create "${tags[@]}" "${MACHINE_IMAGE}@${AMD64}" "${MACHINE_IMAGE}@${ARM64}"
+          docker buildx imagetools inspect --raw "${MACHINE_IMAGE}:${TAG}" > index.json
+          listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
+          checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
+          [ "$listed" = "$checked" ] || {
+            echo "${MACHINE_IMAGE}:${TAG} lists ${listed:-no image}, not the images checked, ${checked}" >&2; exit 1; }
+          docker buildx imagetools inspect "${MACHINE_IMAGE}:${TAG}" | tee inspect.txt
+          digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ -n "$digest" ] || { echo "${MACHINE_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          {
+            echo "## ${KIND} machine image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, with the agent-docker and prebuild images of this run in it. Start a machine from it by the index digest:"
+            echo
+            echo '```'
+            echo "${MACHINE_IMAGE}@${digest}"
+            echo '```'
+            echo
+            echo "Tagged \`${MACHINE_IMAGE}:${TAG}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${MACHINE_IMAGE}:${TAG}, ${MACHINE_IMAGE}@${digest}"
+
+  gateway:
+    name: Build and publish the gateway image
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # images/gateway alone is the build's context, so one commit is enough.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # Both platforms in one image index, pushed by digest alone, FROM the qory image of
+      # this run by its digest. The build only copies files for the image's platform, so
+      # nothing runs under emulation.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/gateway
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.GATEWAY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            QORY_IMAGE=${{ env.IMAGE }}@${{ needs.image.outputs.digest }}
+            GO_IMAGE=${{ env.GO_IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+            ${{ env.VERSION_LABEL }}
+
+      # The image for this runner's platform, started as a consumer starts it: as the user
+      # 65532, with qory gateway as the entry point, whose help exits 0; qory version must
+      # print the pushed commit, not dirty; and HOME must be 65532's, mode 0700.
+      - name: Check the gateway image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA: ${{ needs.image.outputs.sha }}
+        run: |
+          set -euo pipefail
+          ref="${GATEWAY_IMAGE}@${DIGEST}"
+          docker pull --platform linux/amd64 "$ref"
+          user="$(docker image inspect --format '{{.Config.User}}' "$ref")"
+          [ "$user" = 65532:65532 ] || { echo "the gateway image runs as ${user:-root}, not 65532:65532" >&2; exit 1; }
+          entrypoint="$(docker image inspect --format '{{json .Config.Entrypoint}}' "$ref")"
+          [ "$entrypoint" = '["/qory/qory","gateway"]' ] || {
+            echo "the gateway image's entry point is ${entrypoint}, not [\"/qory/qory\",\"gateway\"]" >&2; exit 1; }
+          docker run --rm --network none "$ref" --help
+          stamp="$(docker run --rm --network none --entrypoint /qory/qory "$ref" version --json | jq -r '.commit + (if .dirty then " (dirty)" else "" end)')"
+          [ "$stamp" = "${SHA:0:12}" ] || { echo "qory version prints the commit ${stamp:-none}, not ${SHA:0:12}" >&2; exit 1; }
+          id="$(docker create --platform linux/amd64 "$ref")"
+          home="$(docker export "$id" | tar -tvf - --numeric-owner | awk '$6 == "home/gateway/" { print $1, $2 }')"
+          docker rm "$id" > /dev/null
+          [ "$home" = "drwx------ 65532/65532" ] || { echo "/home/gateway is ${home:-missing}, not drwx------ 65532/65532" >&2; exit 1; }
+
+      # Every tag points to the image index pushed above, under the same digest: one command
+      # sets them all, and a first tag that points to another digest fails the run.
+      - name: Tag the gateway image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA: ${{ needs.image.outputs.sha }}
+          TAG: ${{ needs.image.outputs.tag }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "${GATEWAY_IMAGE}:${tag}"); done
+          docker buildx imagetools create "${tags[@]}" "${GATEWAY_IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect "${GATEWAY_IMAGE}:${TAG}" | tee inspect.txt
+          tagged="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ "$tagged" = "$DIGEST" ] || {
+            echo "${GATEWAY_IMAGE}:${TAG} points to ${tagged:-no digest}, not the image pushed, ${DIGEST}" >&2; exit 1; }
+          {
+            echo "## ${KIND} gateway image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, with \`qory gateway\` as the entry point. Run it by the index digest:"
+            echo
+            echo '```'
+            echo "${GATEWAY_IMAGE}@${DIGEST}"
+            echo '```'
+            echo
+            echo "Tagged \`${GATEWAY_IMAGE}:${TAG}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${GATEWAY_IMAGE}:${TAG}, ${GATEWAY_IMAGE}@${DIGEST}"

@@ -860,7 +860,7 @@ wall](#an-access-key-needs-a-wall).
 Without a wall, the proxy sees only programs that honour it. A **wall** starts the agent
 in a container. The container's one route out is the proxy.
 
-A wall needs the `docker` command. It also needs an image that contains the agent. Qory
+A wall needs the `docker` command. It also needs an image for the agent to run in. Qory
 publishes none: build Qory's from a checkout of `qory` at the commit `qory version`
 prints. See [Qory's images](#qorys-images).
 
@@ -881,7 +881,7 @@ apiVersion: qory.dev/v1alpha1
 gateway:
   egress:
     mode: enforce
-    allow: [api.anthropic.com]
+    allow: [api.anthropic.com, registry.npmjs.org]
   credentials:
     model:
       env: CLAUDE_CODE_OAUTH_TOKEN
@@ -893,6 +893,8 @@ wall:
   image: qory-agent
 ```
 
+`registry.npmjs.org` is where `qory run` downloads Claude Code from.
+
 Then pass the run a policy that selects the model key. Keep the policy outside the
 checkout:
 
@@ -901,7 +903,7 @@ checkout:
 version: 1
 egress:
   mode: enforce
-  allow: [api.anthropic.com]
+  allow: [api.anthropic.com, registry.npmjs.org]
 credentials:
   - name: model
 ```

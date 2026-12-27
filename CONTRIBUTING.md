@@ -149,9 +149,10 @@ upgrading has to do stands under Upgrading in the section. The release workflow 
 section as the release body, above the commit list goreleaser writes, and refuses a tag
 whose version has no section; `scripts/changelog-section.sh 0.3.0` prints the section it
 takes. Pushing `vX.Y.Z` to the GitHub mirror runs `.github/workflows/release.yml`, which
-builds the archives for macOS and Linux with goreleaser, publishes them with their
-checksums, and updates the Homebrew cask when `HOMEBREW_TAP_TOKEN` is set. Check the
-configuration before tagging:
+runs the Go tests, then publishes the release's images. Only when all six are published does
+it build the archives for macOS and Linux with goreleaser, publish them with their
+checksums, and update the Homebrew cask when `HOMEBREW_TAP_TOKEN` is set and the version is
+not one such as `0.14.0-rc.1`. Check the configuration before tagging:
 
 ```sh
 goreleaser check
@@ -202,9 +203,9 @@ The same run publishes five more images of the pushed commit, each tagged
 Each platform's agent-docker and prebuild image is built on a runner of that platform and
 passes `qory image check`, with the qory of the same commit, before the tag.
 
-The six packages are public, so `docker pull` and `docker create` need no login or token.
-A new package starts private: after its first push, set it to public in its package
-settings on GitHub. Pull any by its index digest:
+The six pre-release packages are public, so `docker pull` and `docker create` need no
+login or token. A new package starts private: after its first push, set it to public in
+its package settings on GitHub. Pull any by its index digest:
 
 ```sh
 docker pull ghcr.io/qoryai/qory-agent-prerelease@sha256:<digest>
@@ -213,5 +214,12 @@ docker pull ghcr.io/qoryai/qory-agent-docker-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-prebuild-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-machine-prerelease@sha256:<digest>
 ```
+
+A release tag publishes the same six images from the tag's commit, to packages without the
+ending `-prerelease`: `ghcr.io/qoryai/qory`, `qory-agent`, `qory-gateway`,
+`qory-agent-docker`, `qory-prebuild` and `qory-machine`. The tag `v0.14.0` tags each image
+`0.14.0`, `0.14` and `latest`, and `v0.14.0-rc.1` tags it `0.14.0-rc.1` alone. In them,
+`qory version` reports the release's version. Both workflows call
+`.github/workflows/publish-images.yml`, so each pre-release runs the steps of a release.
 
 Commit messages state what changed and why it was needed, in the imperative.
