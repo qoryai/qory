@@ -20,9 +20,9 @@ import (
 // the join's error.
 func TestAFailedBuildJoinSaysWhatHappened(t *testing.T) {
 	const (
-		noAnswer = "build: take the work item in again in Qory Apiary: the start of the build got no response from the gateway, so qory cannot tell whether the build ran"
+		noAnswer = "build: The start of the build got no response from the gateway, so qory cannot tell whether the build ran"
 		notStart = "build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: "
-		returned = "build: take the work item in again in Qory Apiary: the gateway returned an error for the start of the build: "
+		returned = "build: The gateway returned an error for the start of the build: "
 	)
 	for name, c := range map[string]struct {
 		err  error

@@ -98,7 +98,7 @@ func TestCopyRefusesALinkOutOfTheModule(t *testing.T) {
 	write(t, filepath.Join(outside, "x"), "secret\n")
 	symlink(t, filepath.Join(outside, "x"), filepath.Join(m.Dir, "skills", "deploy", "run.sh"))
 	err = render.CopyEntry(m, filepath.Join(m.Dir, "skills", "deploy"), filepath.Join(t.TempDir(), "deploy"))
-	wantError(t, err, "module app: Remove the link skills/deploy/run.sh or point it inside the module. It links to "+filepath.Join(outside, "x")+", outside the module, and qory copies only the module's files into the home.")
+	wantError(t, err, "Remove the link skills/deploy/run.sh from module app or point it inside the module.\n  The link skills/deploy/run.sh of module app leads to "+filepath.Join(outside, "x")+", outside the module, and qory copies only the module's files into the home.")
 }
 
 // TestCopyFollowsALinkInsideTheModule is a skill whose script and whose directory of
@@ -134,7 +134,7 @@ func TestCopyRefusesALoop(t *testing.T) {
 	m := appModule(t)
 	symlink(t, "..", filepath.Join(m.Dir, "skills", "deploy", "loop"))
 	err := render.CopyEntry(m, filepath.Join(m.Dir, "skills", "deploy"), filepath.Join(t.TempDir(), "deploy"))
-	wantError(t, err, "module app: Remove skills/deploy/loop, or point it at a directory that is not above it. It leads to a directory above it, which qory cannot copy into the home.")
+	wantError(t, err, "Remove skills/deploy/loop from module app, or point it at a directory that is not above it.\n  skills/deploy/loop of module app leads to a directory above that path, which qory cannot copy into the home.")
 }
 
 // TestCopyRefusesAFIFO is a named pipe in a skill, which is no file, directory or link.
@@ -145,7 +145,7 @@ func TestCopyRefusesAFIFO(t *testing.T) {
 		t.Skipf("mkfifo: %v\n%s", err, out)
 	}
 	err := render.CopyEntry(m, filepath.Join(m.Dir, "skills", "deploy"), filepath.Join(t.TempDir(), "deploy"))
-	wantError(t, err, "module app: Remove skills/deploy/pipe from the module. It is not a file, a directory or a link, so qory cannot copy it into the home.")
+	wantError(t, err, "Remove skills/deploy/pipe from module app.\n  skills/deploy/pipe of module app is not a file, a directory or a link, so qory cannot copy that path into the home.")
 	// A link to the pipe leads to no file either.
 	if err := os.Remove(pipe); err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestCopyRefusesAFIFO(t *testing.T) {
 	}
 	symlink(t, "../../pipe", pipe)
 	err = render.CopyEntry(m, filepath.Join(m.Dir, "skills", "deploy"), filepath.Join(t.TempDir(), "deploy"))
-	wantError(t, err, "module app: Remove skills/deploy/pipe from the module. It is not a file, a directory or a link, so qory cannot copy it into the home.")
+	wantError(t, err, "Remove skills/deploy/pipe from module app.\n  skills/deploy/pipe of module app is not a file, a directory or a link, so qory cannot copy that path into the home.")
 }
 
 // TestCopyOfAModuleStopsAt10000Entries is a module of 10,001 files, directories and
@@ -169,7 +169,7 @@ func TestCopyOfAModuleStopsAt10000Entries(t *testing.T) {
 	fill(t, filepath.Join(m.Dir, "data"), 10_001-4)
 	write(t, filepath.Join(m.Dir, ".git", "HEAD"), "ref: refs/heads/main\n")
 	err := render.CopyModule(m, filepath.Join(t.TempDir(), "app"))
-	wantError(t, err, "module app: Move the module out of the checkout, or ship fewer files. It contains more than 10,000 files, directories and links, the most qory copies into the home.")
+	wantError(t, err, "Move module app out of the checkout, or ship fewer files.\n  Module app contains more than 10,000 files, directories and links, the most qory copies into the home.")
 	m.Walled = true
 	err = render.CopyModule(m, filepath.Join(t.TempDir(), "app"))
 	wantError(t, err, "Ship fewer files in module app.\n  Module app contains more than 10,000 files, directories and links, the most qory copies into the home.")
@@ -216,8 +216,8 @@ func TestPluginStopsAt10000Entries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wantError(t, render.CheckPluginSize(plugin, false), "Move a module out of the checkout, or ship fewer files. claude/plugin contains more than 10,000 files, directories and links, the most a walled Claude Code run takes.")
-	wantError(t, render.CheckPluginSize(plugin, true), "Ship fewer files in the modules. claude/plugin contains more than 10,000 files, directories and links, the most a Claude Code run behind a wall or with a hidden harness takes.")
+	wantError(t, render.CheckPluginSize(plugin, false), "Move a module out of the checkout, or ship fewer files.\n  claude/plugin contains more than 10,000 files, directories and links, the most a walled Claude Code run takes.")
+	wantError(t, render.CheckPluginSize(plugin, true), "Ship fewer files in the modules.\n  claude/plugin contains more than 10,000 files, directories and links, the most a Claude Code run behind a wall or with a hidden harness takes.")
 	if err := os.Remove(filepath.Join(plugin, "skills", "b", "f00000")); err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestPluginCountFollowsALink(t *testing.T) {
 	fill(t, filepath.Join(linked, "big"), 5_000)
 	fill(t, filepath.Join(linked, "small"), 3_000)
 	symlink(t, filepath.Join(linked, "big"), filepath.Join(plugin, "skills", "linked"))
-	wantError(t, render.CheckPluginSize(plugin, false), "Move a module out of the checkout, or ship fewer files. claude/plugin contains more than 10,000 files, directories and links, the most a walled Claude Code run takes.")
+	wantError(t, render.CheckPluginSize(plugin, false), "Move a module out of the checkout, or ship fewer files.\n  claude/plugin contains more than 10,000 files, directories and links, the most a walled Claude Code run takes.")
 
 	if err := os.Remove(filepath.Join(plugin, "skills", "linked")); err != nil {
 		t.Fatal(err)
@@ -415,7 +415,7 @@ func TestCopyOfAModuleSkipsALinkThatLeadsNowhere(t *testing.T) {
 	}
 
 	symlink(t, "../../nowhere-outside", filepath.Join(m.Dir, "scripts", "out"))
-	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "module app: Remove the link scripts/out or point it inside the module. It points out of the module, and qory copies only the module's files into the home.")
+	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "Remove the link scripts/out from module app or point it inside the module.\n  The link scripts/out of module app leads out of the module, and qory copies only the module's files into the home.")
 	if err := os.Remove(filepath.Join(m.Dir, "scripts", "out")); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestCopyOfAModuleLeavesOutANestedModule(t *testing.T) {
 		}
 	}
 	symlink(t, "..", filepath.Join(m.Dir, "plugins", "top"))
-	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "module app: Remove plugins/top, or point it at a directory that is not above it. It leads to a directory above it, which qory cannot copy into the home.")
+	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "Remove plugins/top from module app, or point it at a directory that is not above it.\n  plugins/top of module app leads to a directory above that path, which qory cannot copy into the home.")
 }
 
 // TestCopyOfAModuleKeepsTheProcessFileAsItIs is a factory module whose process.yaml has
@@ -505,7 +505,7 @@ func TestCopyOfAModuleLeavesOutQoryAtTheTop(t *testing.T) {
 // the copy of an entry are refused, and nothing is written.
 func TestCopyRefusesAModuleThatLeadsElsewhereSinceTheRead(t *testing.T) {
 	m := retargeted(t, "app", "harness")
-	const want = "module app: Compose again. ./harness leads to another directory than when qory read the module, so qory did not copy it into the home."
+	const want = "Compose again.\n  The source ./harness of module app leads to another directory than when qory read the module, so qory did not copy the module into the home."
 	dst := filepath.Join(t.TempDir(), "app")
 	wantError(t, render.CopyModule(m, dst), want)
 	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
@@ -518,7 +518,7 @@ func TestCopyRefusesAModuleThatLeadsElsewhereSinceTheRead(t *testing.T) {
 // whose name and source contain an access key secret: the phrase stands in for both.
 func TestCopyRefusalOfAModuleThatLeadsElsewhereHidesASecret(t *testing.T) {
 	m := retargeted(t, "qak_m", "qak_m")
-	const want = "module (a name that contains an access key secret): Compose again. ./(a name that contains an access key secret) leads to another directory than when qory read the module, so qory did not copy it into the home."
+	const want = "Compose again.\n  The source ./(a name that contains an access key secret) of module (a name that contains an access key secret) leads to another directory than when qory read the module, so qory did not copy the module into the home."
 	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), want)
 }
 
@@ -527,7 +527,7 @@ func TestCopyRefusalOfAModuleThatLeadsElsewhereHidesASecret(t *testing.T) {
 func TestCopyRefusesAModuleTheComposeDidNotOpen(t *testing.T) {
 	m := appModule(t)
 	m.Source, m.Root, m.DirInfo = "./harness", nil, nil
-	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "module app: Compose again. ./harness leads to another directory than when qory read the module, so qory did not copy it into the home.")
+	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "Compose again.\n  The source ./harness of module app leads to another directory than when qory read the module, so qory did not copy the module into the home.")
 }
 
 // sparse makes the file at path size bytes long without writing them.
@@ -555,7 +555,7 @@ func TestCopyRefusesAFileOver64MiB(t *testing.T) {
 	m := appModule(t)
 	sparse(t, filepath.Join(m.Dir, "scripts", "big.bin"), 64<<20+1)
 	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")),
-		"module app: Move the module out of the checkout, or ship scripts/big.bin under 64 MiB. It is larger than 64 MiB, the most qory copies into the home.")
+		"Move module app out of the checkout, or ship scripts/big.bin under 64 MiB.\n  scripts/big.bin of module app is larger than 64 MiB, the most qory copies into the home.")
 	m.Walled = true
 	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")),
 		"Ship scripts/big.bin of module app under 64 MiB.\n  scripts/big.bin of module app is larger than 64 MiB, the most qory copies into the home.")
@@ -563,11 +563,11 @@ func TestCopyRefusesAFileOver64MiB(t *testing.T) {
 	m = appModule(t)
 	sparse(t, filepath.Join(m.Dir, "skills", "deploy", "notes.md"), 64<<20+1)
 	wantError(t, render.CopyEntry(m, filepath.Join(m.Dir, "skills", "deploy"), filepath.Join(t.TempDir(), "deploy")),
-		"module app: Move the module out of the checkout, or ship skills/deploy/notes.md under 64 MiB. It is larger than 64 MiB, the most qory copies into the home.")
+		"Move module app out of the checkout, or ship skills/deploy/notes.md under 64 MiB.\n  skills/deploy/notes.md of module app is larger than 64 MiB, the most qory copies into the home.")
 	agent := filepath.Join(m.Dir, "agents", "big.md")
 	sparse(t, agent, 64<<20+1)
 	_, err := render.ReadEntry(m, agent)
-	wantError(t, err, "module app: Move the module out of the checkout, or ship agents/big.md under 64 MiB. It is larger than 64 MiB, the most qory copies into the home.")
+	wantError(t, err, "Move module app out of the checkout, or ship agents/big.md under 64 MiB.\n  agents/big.md of module app is larger than 64 MiB, the most qory copies into the home.")
 }
 
 // TestCopyOfAModuleCountsAsItReads is a module with a directory of 10,001 files: the
@@ -612,7 +612,7 @@ func writtenBytes(t *testing.T, dir string) int64 {
 // fix. A module of 900 KiB is copied.
 func TestCopyStopsAtTheModulesTotal(t *testing.T) {
 	render.SetMaxModuleBytes(t, 1<<20)
-	const want = "module app: Move the module out of the checkout, or ship fewer files. Its files add up to more than 1 GiB, the most qory copies into the home."
+	const want = "Move module app out of the checkout, or ship fewer files.\n  The files of module app add up to more than 1 GiB, the most qory copies into the home."
 	m := appModule(t)
 	for _, name := range []string{"a.bin", "b.bin"} {
 		write(t, filepath.Join(m.Dir, "skills", "deploy", name), strings.Repeat("x", 600<<10))

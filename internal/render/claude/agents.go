@@ -582,11 +582,20 @@ func checkFences(data []byte, src render.AgentSource, path, kind, name string) e
 	return nil
 }
 
+// reviewerError makes the error of a reviewer file from its cause and the edit, see
+// [reviewerFix].
+type reviewerError func(cause string, do ...string) error
+
 // reviewerFix returns the function that makes the error of a reviewer file at path, with
-// the cause on line 2 and the file on line 3, since a dispatched run shows no line 1.
-func reviewerFix(path string) func(string) error {
-	return func(cause string) error {
-		return fmt.Errorf("Fix the frontmatter of the %[1]s %[2]s, then run again\n  %[3]s.\n  The file is the %[1]s %[2]s.", render.ReviewerAgent, exports.HidePath(path), cause)
+// the cause on line 2 and the file on line 3, since a dispatched run shows no line 1. do
+// is the edit that line 1 has, none or "" for a cause that shows it.
+func reviewerFix(path string) reviewerError {
+	return func(cause string, do ...string) error {
+		edit := strings.Join(do, "")
+		if edit != "" {
+			edit = ": " + edit
+		}
+		return fmt.Errorf("Fix the frontmatter of the %[1]s %[2]s%[4]s, then run again\n  %[3]s.\n  The file is the %[1]s %[2]s.", render.ReviewerAgent, exports.HidePath(path), cause, edit)
 	}
 }
 
@@ -594,10 +603,10 @@ func reviewerFix(path string) func(string) error {
 // and a line break, or when the frontmatter, from line 1 to the line of its closing
 // fence, has a byte that is neither printable ASCII (0x20 to 0x7E) nor a line break: a
 // tab, a "\r", a byte order mark and every character beyond ASCII stop the build.
-func checkReviewerText(data []byte, fix func(string) error) error {
+func checkReviewerText(data []byte, fix reviewerError) error {
 	text := string(data)
 	if !strings.HasPrefix(text, "---\n") {
-		return fix("line 1 is not exactly ---; write --- alone on line 1, with nothing before or after it")
+		return fix("line 1 is not exactly ---", "write --- alone on line 1")
 	}
 	end := len(text)
 	for pos := len("---\n"); pos < len(text); {
@@ -617,7 +626,7 @@ func checkReviewerText(data []byte, fix func(string) error) error {
 		case b == '\n':
 			line++
 		case b < 0x20 || b > 0x7E:
-			return fix(fmt.Sprintf("line %d of the frontmatter has the byte 0x%02X; write the frontmatter in printable ASCII", line, b))
+			return fix(fmt.Sprintf("line %d of the frontmatter has the byte 0x%02X", line, b), "write the frontmatter in printable ASCII")
 		}
 	}
 	return nil
@@ -661,11 +670,11 @@ func readReviewerKeys(src render.AgentSource, path string, allowed []string) (re
 		return keys, nil
 	}
 	if strings.Contains(src.Front, "---") {
-		return keys, fix("the frontmatter contains ---, where Claude Code ends it; remove the ---")
+		return keys, fix("the frontmatter contains ---, where Claude Code ends it", "remove the ---")
 	}
 	for _, line := range strings.Split(src.Front, "\n") {
 		if endsDocument(line) {
-			return keys, fix("the frontmatter has a line that starts with ..., which ends a YAML document; remove it")
+			return keys, fix("the frontmatter has a line that starts with ..., which ends a YAML document", "remove that line")
 		}
 	}
 	var root yaml.Node
@@ -677,15 +686,15 @@ func readReviewerKeys(src render.AgentSource, path string, allowed []string) (re
 	}
 	m := root.Content[0]
 	if m.Kind != yaml.MappingNode || m.Style&(yaml.FlowStyle|yaml.TaggedStyle) != 0 || m.Anchor != "" {
-		return keys, fix("the frontmatter is not a block mapping; write one key per line as key: value")
+		return keys, fix("the frontmatter is not a block mapping", "write one key per line as key: value")
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
 		if k.Tag == "!!merge" || k.Value == "<<" {
-			return keys, fix("the frontmatter has a merge key <<; write the keys out")
+			return keys, fix("the frontmatter has a merge key <<", "write the keys out")
 		}
 		if k.Style&yaml.TaggedStyle != 0 {
-			return keys, fix("the key " + exports.Value(k.Value, true) + " has a tag; remove the tag")
+			return keys, fix("the key "+exports.Value(k.Value, true)+" has a tag", "remove the tag")
 		}
 		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || k.Anchor != "" || !keyName.MatchString(k.Value) {
 			return keys, fix("the key " + exports.Value(k.Value, true) + " is not a plain word of letters, digits, _ and -")
@@ -697,9 +706,9 @@ func readReviewerKeys(src render.AgentSource, path string, allowed []string) (re
 		switch k.Value {
 		case "name":
 		case "tools", "disallowedTools":
-			list, err := toolEntries(k.Value, v)
+			list, do, err := toolEntries(k.Value, v)
 			if err != nil {
-				return keys, fix(err.Error())
+				return keys, fix(err.Error(), do)
 			}
 			if k.Value == "tools" {
 				keys.tools, keys.hasTools = list, true
@@ -732,11 +741,12 @@ var toolName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\([!-'+\-.-~]*\))?$`)
 
 // toolEntries is the entries of a tools value: a string or a list of strings, each read
 // as Claude Code splits it by [claudeTools]. The error is the cause of a value that is
-// not one of them, that has a *, or that has an entry that is not a [toolName].
-func toolEntries(key string, v *yaml.Node) ([]string, error) {
+// not one of them, that has a *, or that has an entry that is not a [toolName], and do the
+// edit for the fix line, "" for none.
+func toolEntries(key string, v *yaml.Node) (entries []string, do string, err error) {
 	notList := errors.New("the value of " + key + " is not a string or a list of strings")
 	if v.Anchor != "" || v.Style&yaml.TaggedStyle != 0 {
-		return nil, notList
+		return nil, "", notList
 	}
 	var values []string
 	switch {
@@ -745,25 +755,25 @@ func toolEntries(key string, v *yaml.Node) ([]string, error) {
 	case v.Kind == yaml.SequenceNode:
 		for _, c := range v.Content {
 			if c.Kind != yaml.ScalarNode || c.Tag != "!!str" || c.Anchor != "" || c.Style&yaml.TaggedStyle != 0 {
-				return nil, notList
+				return nil, "", notList
 			}
 			values = append(values, c.Value)
 		}
 	default:
-		return nil, notList
+		return nil, "", notList
 	}
 	for _, s := range values {
 		if strings.Contains(s, "*") {
-			return nil, errors.New("the value of " + key + " has a *, which Claude Code reads as every tool; list each tool by name")
+			return nil, "list each tool by name", errors.New("the value of " + key + " has a *, which Claude Code reads as every tool")
 		}
 	}
 	out := claudeTools(values...)
 	for _, t := range out {
 		if !toolName.MatchString(t) {
-			return nil, errors.New("the " + key + " entry " + exports.Value(t, true) + " is not a tool name, or a name and one (rule) with no comma, space or parenthesis in it")
+			return nil, "", errors.New("the " + key + " entry " + exports.Value(t, true) + " is not a tool name, or a name and one (rule) with no comma, space or parenthesis in it")
 		}
 	}
-	return out, nil
+	return out, "", nil
 }
 
 // valueText writes the value of a key as text for a frontmatter: a scalar on the line of
@@ -865,7 +875,7 @@ func quoted(s string) (string, error) {
 }
 
 // writeReviewerFront writes the frontmatter of a reviewer, without its fences.
-func writeReviewerFront(keys reviewerKeys, name string, fix func(string) error) (string, error) {
+func writeReviewerFront(keys reviewerKeys, name string, fix reviewerError) (string, error) {
 	n, err := quoted(name)
 	if err != nil {
 		return "", fix("the entry name is not " + err.Error())
@@ -887,7 +897,7 @@ func writeReviewerFront(keys reviewerKeys, name string, fix func(string) error) 
 	if keys.hasTools {
 		kept := slices.DeleteFunc(slices.Clone(keys.tools), isBash)
 		if len(kept) == 0 {
-			return "", fix("tools has no entry left once Bash is removed; list a tool the reviewer needs, or remove tools")
+			return "", fix("tools has no entry left once Bash is removed", "list another tool, or remove tools")
 		}
 		list, err := blockList("tools", kept)
 		if err != nil {
@@ -908,7 +918,7 @@ func writeReviewerFront(keys reviewerKeys, name string, fix func(string) error) 
 	lines = append(lines, list)
 	front := strings.Join(lines, "\n")
 	if strings.Contains(front, "---") {
-		return "", fix("the written frontmatter would contain ---, where Claude Code ends it; remove the ---")
+		return "", fix("the written frontmatter would contain ---, where Claude Code ends it", "remove the ---")
 	}
 	return front, nil
 }
@@ -1050,7 +1060,7 @@ func denyList(v any, present bool) []string {
 // front, a tools entry is Bash or *, the deny list has no Bash or no Agent, or a key
 // other than the three has another value than in source. It is the backstop of the
 // checks before it.
-func checkWritten(out []byte, front, name string, source map[string]any, fix func(string) error) error {
+func checkWritten(out []byte, front, name string, source map[string]any, fix reviewerError) error {
 	taken, ok := claudeFrontOf(string(out))
 	if !ok || taken != front+"\n" {
 		return fix("Claude Code would read another frontmatter than the one qory wrote")

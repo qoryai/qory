@@ -264,8 +264,8 @@ const maxFolderFile = 1 << 20
 // Lines of a folder's qory.yaml or harness.yaml that qory does not read: the file's name, the
 // change request's ref and the cause; the folder, the commit and the cause.
 const (
-	textFolderFileRefused = "Make %s a regular file of at most 1 MiB in change request %s: %s"
-	textFolderFileUnread  = "Fix the cause: the read of %s at commit %s failed: %s"
+	textFolderFileRefused = "Make %[1]s a regular file of at most 1 MiB in change request %[2]s.\n  qory does not read %[1]s of change request %[2]s: %[3]s"
+	textFolderFileUnread  = "The read of %s at commit %s failed: %s"
 )
 
 // readFolderExtensions sets HarnessExtensions and Commands of each entry of c.changeRequests

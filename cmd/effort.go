@@ -50,7 +50,7 @@ func checkRunEffort(effort string, from effortSource, targets []render.Runtime) 
 			continue
 		}
 		if !slices.Contains(place.Values, effort) {
-			err := fmt.Errorf("set %s to one of %s for %s; %s is not one", from.key, strings.Join(place.Values, ", "), name, shownEffort(effort))
+			err := fmt.Errorf("Set %[1]s to one of %[2]s for %[3]s.\n  %[1]s is %[4]s, which is not an effort of %[3]s", from.key, strings.Join(place.Values, ", "), name, shownEffort(effort))
 			if from.file != "" {
 				err = fmt.Errorf("%s: %w", from.file, err)
 			}

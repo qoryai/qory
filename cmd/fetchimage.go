@@ -27,10 +27,8 @@ const textImageUserRoot = "set USER in the image to a user other than root that 
 // error after it.
 const textNoImage = "run again: the fetch of the run's image failed: %s"
 
-// textNoImageFromCode is [textNoImage] for a run from a run code. The code is used by
-// then, so the run starts again only from the new run code that taking the work item in
-// again makes.
-const textNoImageFromCode = "take the work item in again in Qory Apiary: the fetch of the run's image failed: %s" + codeUsed
+// textNoImageFromCode is [textNoImage] for a run from a run code: the cause alone.
+const textNoImageFromCode = "The fetch of the run's image failed: %s" + codeUsed
 
 // maxImageRefusalDetail is the most runes of Forager's detail that qory run prints in
 // the line of image_access_denied, image_rate_limited or image_registry_unreachable. The

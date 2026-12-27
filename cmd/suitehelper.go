@@ -38,7 +38,7 @@ const (
 	textSuiteStands  = "the verdict %s of the agent stands over the red full suite"
 	textSuitePosted  = "posted the verdict %s for the full suite"
 	textSuiteNoRoom  = "the verdict of the agent has 20 points already, so qory adds none for the full suite"
-	textSuiteNoPost  = "Take the work item in again in Qory Apiary: qory could not post the suite's verdict.\n  %s"
+	textSuiteNoPost  = "qory could not post the suite's verdict.\n  %s"
 	textSuiteNoClear = "Remove .git/qory-suite from the session's folder: qory could not remove it.\n  %s"
 	textSuiteNoFile  = "qory could not write the suite result file of the review.\n  %s"
 

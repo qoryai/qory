@@ -19,10 +19,10 @@ import (
 
 // The lines of the next-session request, which qory sends after each session of a run whose
 // documents set shared_run, see [askNextSession]. Each starts with its fix, except
-// [textNextRefused], which has the cause alone; qory run prints it after "qory run: ". Each
-// has the request as [requestName] writes it.
+// [textNextNoAnswer] and [textNextRefused], which have the cause alone; qory run prints it
+// after "qory run: ". Each has the request as [requestName] writes it.
 const (
-	textNextNoAnswer = "Check the gateway's connection to Qory Apiary, then take the work item in again.\n  %s had no successful response within %s.\n  %s"
+	textNextNoAnswer = "%s had no successful response within %s.\n  %s"
 	textNextRefused  = "%s failed.\n  %s"
 	textNextUnread   = "Update qory.\n  The answer to %s does not pass qory's checks.\n  %s."
 	textNextNoBody   = "Update qory: qory could not write %s.\n  %s"

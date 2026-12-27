@@ -32,7 +32,7 @@ const (
 	textPlaceNotQory       = "qory run: Ask the instance admin of Qory Apiary to fix %[1]s: branch %[2]s does not start with qory/."
 	textPlaceIsBase        = "qory run: Ask the instance admin of Qory Apiary to fix %[1]s: qory does not write to %[2]s, a branch that changes merge into."
 	textNoListedBranch     = "qory run: Push branch %[1]s of %[2]s again, or take change request %[3]s out of the run: the branch is gone."
-	textNoListedHead       = "qory run: Take the work item in again: qory could not read branch %[1]s of %[2]s: %[3]s"
+	textNoListedHead       = "qory run: qory could not read branch %[1]s of %[2]s: %[3]s"
 	textDifferentBases     = "qory run: no base merged into %[1]s: its change requests have different bases."
 	textKeptChangeRequests = "qory run: Remove .qory/change-requests from the repository: qory clones change requests there."
 )

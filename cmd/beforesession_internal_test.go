@@ -53,13 +53,13 @@ func TestABeforeSessionWorkflowNeedsAWallWithTheSetupOutside(t *testing.T) {
 		{"no wall", &runSpec{},
 			"Run again with --wall docker, or set wall.adapter to docker in forager.yaml.\n" +
 				"  The workflow verify has steps before its session, which need the docker wall, and this run has no wall.",
-			"Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n" +
-				"  wall.adapter is in forager.yaml on this machine. The workflow verify has steps before its session, which need the docker wall" + codeUsed},
+			"This run has no wall, and the steps before the session need the docker wall.\n" +
+				"  The workflow verify has steps before its session" + codeUsed},
 		{"setup inside", walled(config.SetupInside),
 			"Set wall.setup to outside in forager.yaml, or remove it, and run again.\n" +
 				"  The workflow verify has steps before its session, and they cannot run while wall.setup is inside.",
-			"Set wall.setup to outside, then take the work item in again in Qory Apiary.\n" +
-				"  wall.setup is in forager.yaml on this machine. The workflow verify has steps before its session, and they cannot run while wall.setup is inside" + codeUsed},
+			"The steps before the session cannot run while wall.setup is inside.\n" +
+				"  The workflow verify has steps before its session" + codeUsed},
 		{"setup outside", walled(config.SetupOutside), "", ""},
 		{"setup left out", walled(""), "", ""},
 	} {

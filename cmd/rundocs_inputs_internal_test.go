@@ -338,9 +338,10 @@ func TestTheInputsAreCheckedBeforeTheRunOpens(t *testing.T) {
 
 // TestACopyOfTheInputsOverAFileInTheHomeStops is a home that has inputs.json, or
 // outputs.json, when qory writes the copies of the run's inputs: the file stays as it was,
-// the other file is not in the home, and the error's first line, at most 100 characters,
-// is the fix that names the file, with the home's path and the file on the next line. Any
-// other failure of the write has a first line of at most 100 characters too.
+// the other file is not in the home, and the error's first line, at
+// most 100 characters, names the file, and the next line has the home's path. Any other
+// failure of the write has a first line of at most 100 characters too, and the path of the
+// file and the cause on the next line.
 func TestACopyOfTheInputsOverAFileInTheHomeStops(t *testing.T) {
 	for _, c := range []struct{ there, other string }{{inputsFile, outputsFile}, {outputsFile, inputsFile}} {
 		home := t.TempDir()
@@ -358,19 +359,17 @@ func TestACopyOfTheInputsOverAFileInTheHomeStops(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(home, c.other)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("with %s in the home, the copy left %s there: %v", c.there, c.other, err)
 		}
-		lines := strings.Split(inputsNotCopied(home, name, err).Error(), "\n")
-		want := "Remove " + c.there + " from the home or omit --home and harness.home, then take the work item in again."
-		if len(lines) != 2 || lines[0] != want || !strings.Contains(lines[1], home+" has "+c.there+",") || !strings.HasSuffix(lines[1], codeUsed) {
-			t.Errorf("the error's lines are %q, want %q, then a line with %s", lines, want, home)
-		}
-		other := strings.Split(inputsNotCopied(home, name, os.ErrPermission).Error(), "\n")
-		for _, first := range []string{lines[0], other[0]} {
-			if len(first) > 100 {
+		for cause, want := range map[error]string{
+			err:              "The run's home has " + c.there + ", where qory writes the run's files.\n  The home is " + home + codeUsed,
+			os.ErrPermission: "qory could not write the run's files to the run's home.\n  Writing " + path + " failed: permission denied" + codeUsed,
+		} {
+			got := inputsNotCopied(home, name, cause).Error()
+			if got != want {
+				t.Errorf("the error is %q, want %q", got, want)
+			}
+			if first, _, _ := strings.Cut(got, "\n"); len("qory run: "+first) > 100 {
 				t.Errorf("the first line %q has %d characters, want at most 100", first, len(first))
 			}
-		}
-		if len(other) != 2 || !strings.Contains(other[1], path) {
-			t.Errorf("the lines of another failure are %q, want a second line with %s", other, path)
 		}
 	}
 }

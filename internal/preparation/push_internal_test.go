@@ -204,12 +204,12 @@ func TestPushCause(t *testing.T) {
 func TestPushFailed(t *testing.T) {
 	b := &WorkBranch{Ref: testRef, system: "git.example.com"}
 	for output, want := range map[string]string{
-		" ! [remote rejected] a -> b (protected)":           "qory run: change the rule on git.example.com",
+		" ! [remote rejected] a -> b (protected)":           "qory run: The push to git.example.com failed.\n  Repository acme/shop, branch " + testRef + ".\n  Cause: ! [remote rejected] a -> b (protected)",
 		"error: RPC failed; HTTP 403 curl 22":               "qory run: The push was refused (403).",
 		"fatal: unable to access 'x': returned error: 403":  "qory run: The push was refused (403).",
-		"fatal: Authentication failed for 'https://x/'":     "qory run: give the run's credential for git.example.com write access to acme/shop",
-		"fatal: unable to access 'x': Could not resolve":    "qory run: Let the run's gateway reach git.example.com, then take the work item in again.",
-		"fatal: https://u:token-123@git.example.com/ fails": "qory run: Let the run's gateway reach git.example.com, then take the work item in again.",
+		"fatal: Authentication failed for 'https://x/'":     "qory run: The push to git.example.com failed.\n  Repository acme/shop, branch " + testRef + ".\n  Cause: fatal: Authentication failed",
+		"fatal: unable to access 'x': Could not resolve":    "qory run: The push to git.example.com failed.\n  Repository acme/shop, branch " + testRef + ".\n  Cause: fatal: ",
+		"fatal: https://u:token-123@git.example.com/ fails": "qory run: The push to git.example.com failed.\n  Repository acme/shop, branch " + testRef + ".\n  Cause: fatal: ",
 	} {
 		got := pushFailed(b, b.Ref, "acme/shop", &gitError{line: output, exit: 1, output: output}).Error()
 		if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "; the code is used") {
@@ -269,7 +269,7 @@ func TestPushFailureFirstLinesAreShort(t *testing.T) {
 	path := "acme/" + strings.Repeat("long-repository-name-", 4)
 	for output, want := range map[string]string{
 		"fatal: unable to access 'x': returned error: 403": "qory run: The push was refused (403).",
-		"fatal: unable to access 'x': Could not resolve":   "qory run: Let the run's gateway reach git.internal.example.com, then take the work item in again.",
+		"fatal: unable to access 'x': Could not resolve":   "qory run: The push to git.internal.example.com failed.",
 	} {
 		err := pushFailed(b, b.Ref, path, &gitError{line: output, exit: 1, output: output})
 		first, rest, _ := strings.Cut(err.Error(), "\n")
@@ -283,7 +283,7 @@ func TestPushFailureFirstLinesAreShort(t *testing.T) {
 			t.Errorf("pushFailed(%q): the cause is not on an indented line after line 1: %q", output, err)
 		}
 	}
-	if got := pushFailed(b, b.Ref, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': Could not resolve"}).Error(); !strings.Contains(got, "\n  The push of "+path+" through the run's push proxy failed: ") {
+	if got := pushFailed(b, b.Ref, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': Could not resolve"}).Error(); !strings.Contains(got, "\n  Repository "+path+", branch "+testRef+".\n  Cause: ") {
 		t.Errorf("the push-not-reached cause line is wrong: %q", got)
 	}
 }
@@ -415,7 +415,7 @@ func TestASetupThatAddsAFilterStopsBeforeGitStatus(t *testing.T) {
 	write(t, filepath.Join(dir, ".git", "info", "attributes"), "* filter=probe\n")
 	write(t, filepath.Join(dir, "README.md"), "the setup\n")
 	err := RecordSetup(context.Background(), dir, os.Environ(), b)
-	if err == nil || !strings.Contains(err.Error(), "after the setup, the check of repository acme/shop failed, so the agent did not start: ") {
+	if err == nil || !strings.Contains(err.Error(), "qory run: After the setup, the check of repository acme/shop failed, so the agent did not start: ") {
 		t.Fatalf("the error is %v", err)
 	}
 	if _, err := os.Stat(marker); err == nil {
@@ -940,12 +940,9 @@ func TestAnIndexLockFailsTheStepWhileTheStopIsNotProven(t *testing.T) {
 	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
 		write(t, indexLock(folder), "")
 		_, _, err := pushWith(dir, b, false)
-		want := "repository " + path + " has .git/index.lock and the stop of the agent is not proven"
-		if err == nil || !strings.Contains(err.Error(), want) {
+		want := "qory run: Repository " + path + " has .git/index.lock and the stop of the agent is not proven, so qory committed and pushed nothing; the code is used"
+		if err == nil || err.Error() != want {
 			t.Fatalf("the error is %v, want %q", err, want)
-		}
-		if !strings.HasPrefix(err.Error(), "qory run: take the work item in again in Qory Apiary: ") {
-			t.Errorf("the error starts with %q", err)
 		}
 		if _, err := os.Lstat(indexLock(folder)); err != nil {
 			t.Errorf("the lock is gone: %v", err)
@@ -995,7 +992,7 @@ func TestAnIndexLockThatIsALinkStaysAndFailsTheCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _, err := pushWith(dir, b, true)
-		if err == nil || !strings.Contains(err.Error(), "the check of repository") {
+		if err == nil || !strings.Contains(err.Error(), "The check of repository") {
 			t.Fatalf("the error is %v, want the safety check's", err)
 		}
 		if info, err := os.Lstat(indexLock(folder)); err != nil || info.Mode()&fs.ModeSymlink == 0 {
@@ -1013,7 +1010,7 @@ func TestAFailedCheckLeavesTheLock(t *testing.T) {
 	dir, b := onBranch(t, "acme/shop")
 	write(t, indexLock(dir), "")
 	run(t, dir, "config", "filter.x.clean", "false")
-	if _, _, err := pushWith(dir, b, true); err == nil || !strings.Contains(err.Error(), "the check of repository") {
+	if _, _, err := pushWith(dir, b, true); err == nil || !strings.Contains(err.Error(), "The check of repository") {
 		t.Fatalf("the error is %v, want the safety check's", err)
 	}
 	if _, err := os.Lstat(indexLock(dir)); err != nil {
@@ -1028,7 +1025,7 @@ func TestNoOtherLockIsRemoved(t *testing.T) {
 		other := filepath.Join(folder, ".git", "HEAD.lock")
 		write(t, other, "")
 		_, _, err := pushWith(dir, b, true)
-		if err == nil || !strings.Contains(err.Error(), "the commit of what the agent left") {
+		if err == nil || !strings.Contains(err.Error(), "The commit of what the agent left") {
 			t.Fatalf("the error is %v, want a failed commit", err)
 		}
 		if _, err := os.Lstat(other); err != nil {
@@ -1222,7 +1219,7 @@ func TestACheckThatFailedHasAFixAPersonCanCarryOut(t *testing.T) {
 				t.Errorf("%s: %q has %q", name, got, fix)
 			}
 		}
-		if !strings.HasPrefix(got, "qory run: take the work item in again in Qory Apiary: ") || !strings.HasSuffix(got, "; the code is used") {
+		if !strings.HasPrefix(got, "qory run: The check of repository acme/shop failed, so qory committed and pushed nothing: ") || !strings.HasSuffix(got, "; the code is used") {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
@@ -1235,7 +1232,7 @@ func TestAFailedHistoryCheckIsNotANonFastForward(t *testing.T) {
 	r := b.Repositories[0]
 	r.Commit = strings.Repeat("1", 40)
 	_, err := headPast(context.Background(), stepGit(noRemote, ""), dir, r)
-	if err == nil || !strings.Contains(err.Error(), "the check that HEAD of acme/shop descends from commit 111111111111 failed") {
+	if err == nil || !strings.Contains(err.Error(), "qory run: The check that HEAD of acme/shop descends from commit 111111111111 failed") {
 		t.Fatalf("the error is %v", err)
 	}
 }
@@ -1430,7 +1427,7 @@ func TestARefStorageOfAnotherValueStopsThePushStep(t *testing.T) {
 				t.Errorf("the check of the start: %v", err)
 			}
 			p, lines, err := pushOf(dir, b)
-			if err == nil || p != nil || !strings.Contains(err.Error(), "the check of repository acme/shop failed") || !strings.Contains(err.Error(), want) {
+			if err == nil || p != nil || !strings.Contains(err.Error(), "The check of repository acme/shop failed") || !strings.Contains(err.Error(), want) {
 				t.Errorf("pushed %+v, printed %q, error %v", p, lines, err)
 			}
 		})

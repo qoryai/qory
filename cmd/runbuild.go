@@ -52,10 +52,10 @@ const (
 	// line of its errors, from the run's record.
 	textBuildLastLine = "%s\n  the build's last line: %s"
 	// textSwitchFailed ends a run that built its image and could not switch to it.
-	textSwitchFailed = "take the work item in again in Qory Apiary: the run built its image, and could not start in it" + codeUsed
+	textSwitchFailed = "The run built its image, and could not start in that image" + codeUsed
 	// textSwitchKept ends a run that built its image and could not switch to it, with a
 	// container of the run that may still run.
-	textSwitchKept = "take the work item in again in Qory Apiary: the run built its image, and could not start in it; a container of the run may still run, so ask Qory Apiary's instance admin to remove it" + codeUsed
+	textSwitchKept = "The run built its image, and could not start in that image. A container of the run may still run" + codeUsed
 	// textBuildPushLimited is what the line of a build session past [prebuild.JoinLimit]
 	// says may take that limit.
 	textBuildPushLimited = "the build and its push"
@@ -75,7 +75,7 @@ const (
 	textEnvironmentOnDisk = "remove the .gitattributes rules, submodules and outward links that change .devcontainer/ or .devcontainer.json on checkout to share the environment image with other builds: the checked-out files differ from the commit, so this build shares none"
 	// textRefFailed ends a build whose environment_ref could not be read from the fetched
 	// commit, with git's error.
-	textRefFailed = "check that git on this machine can read the fetched repository, then take the work item in again in Qory Apiary: %s" + codeUsed
+	textRefFailed = "The read of the environment definition in the fetched repository failed: %s" + codeUsed
 )
 
 // switchFor is how long the switch to the built image is sent again while the gateway

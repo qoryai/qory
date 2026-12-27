@@ -261,6 +261,8 @@ func TestReviewerFrontmatterFormsStopTheBuild(t *testing.T) {
 			for _, want := range wants {
 				found = found || line == want
 			}
+			// A cause that does not show the edit has it on line 1.
+			found = found || strings.HasPrefix(line, "Fix the frontmatter of the reviewer agent "+path+": ") && strings.HasSuffix(line, ", then run again")
 			if !found {
 				t.Errorf("%s, %s: line 1 is %q, want a fix and the path %s", name, w.name, line, path)
 			}
@@ -675,14 +677,16 @@ func TestAReviewerGetsItsLineForTheStopsOfEveryAgent(t *testing.T) {
 		}
 	}
 	path := entry.Path
-	fix := "Fix the frontmatter of the reviewer agent " + path + ", then run again"
+	fix := func(edit string) string {
+		return "Fix the frontmatter of the reviewer agent " + path + ": " + edit + ", then run again"
+	}
 	for name, c := range map[string]struct{ entry, in, line1 string }{
 		"spaces after the fence": {"", "---\t\nname: code-reviewer\n---\n", "Remove the spaces after --- on line 1 of the reviewer agent " + path + ", then run again"},
 		"a no-break space":       {"", "--- \nname: code-reviewer\n---\n", "Remove the spaces after --- on line 1 of the reviewer agent " + path + ", then run again"},
-		"text after the fence":   {"", "---x\nname: code-reviewer\n---\n", fix},
-		"a --- in a value":       {"", "---\nname: code-reviewer\ndescription: a --- b\n---\n", fix},
-		"a --- in the entry":     {"o---x", "---\ndescription: d\n---\n", fix},
-		"a merge key":            {"", "---\n<<: {tools: Read}\n---\n", fix},
+		"text after the fence":   {"", "---x\nname: code-reviewer\n---\n", fix("write --- alone on line 1")},
+		"a --- in a value":       {"", "---\nname: code-reviewer\ndescription: a --- b\n---\n", fix("remove the ---")},
+		"a --- in the entry":     {"o---x", "---\ndescription: d\n---\n", fix("remove the ---")},
+		"a merge key":            {"", "---\n<<: {tools: Read}\n---\n", fix("write the keys out")},
 		"a << in a value":        {"", "---\nname: code-reviewer\ndescription: \"a << b\"\n---\n", "Remove the << from the frontmatter of the reviewer agent " + path + ", then run again"},
 		"an indented name line":  {"", "---\nname: code-reviewer\ndescription: |\n  name: other\n---\n", "Set line 4 to name: code-reviewer, or remove it, in the reviewer agent " + path + ", then run again"},
 		"no top name line":       {"", "---\n? name\n: code-reviewer\n---\n", "Write name: code-reviewer once, not indented, in the reviewer agent " + path + ", then run again"},

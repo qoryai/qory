@@ -22,8 +22,8 @@ func TestALaterCodexHomeStopQuotesTheRemovalError(t *testing.T) {
 	const home = "/runs/r1/codex-home"
 	inner := &fs.PathError{Op: "unlinkat", Path: home + "/odd\n\x1b[31mname", Err: syscall.EACCES}
 	err := laterHomeStop(codexPreparer(t), 2, home, fmt.Errorf("check that you can read and write %s: %w", home, inner))
-	want := "Remove the Codex home of session 1 by hand, then take the work item in again.\n" +
-		"  qory could not remove " + home + " before session 2: " +
+	want := "qory could not remove the Codex home of session 1 before session 2.\n" +
+		"  The removal of " + home + " failed: " +
 		strconv.Quote("check that you can read and write "+home+": unlinkat "+home+"/odd\n\x1b[31mname: permission denied") + codeUsed
 	if err.Error() != want {
 		t.Errorf("got %q\nwant %q", err, want)

@@ -437,7 +437,7 @@ func TestTheCriteriaComeFromTheSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, _, err = readStepManifest(t.Context(), api.client, empty, nil, nil, "verify", lockBefore, time.Hour)
-	if err == nil || !strings.HasPrefix(err.Error(), "Approve a version of the artifact this workflow needs") {
+	if err == nil || !strings.HasPrefix(err.Error(), "The work item has no approved version of an artifact that the workflow needs.\n  The workflow verify needs an approved version of ") {
 		t.Errorf("%v, want the stop of no approved version", err)
 	}
 	var reason *reasonError

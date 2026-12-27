@@ -298,17 +298,16 @@ func (p *reviewJoinPlan) sayNoSuite(out io.Writer, l listedReview) {
 }
 
 // listedLinkStop is the stop of a review on a link on the way from the working folder cwd to
-// folder, the folder of a change request of the repository path, nil for none. Line 1 starts
-// with the fix, as the push step's line for the same cause does. The check holds for the
-// read that follows it while no session and no setup container of the run can write cwd, so
-// each step that reads the folder runs it again.
+// folder, the folder of a change request of the repository path, nil for none. The check
+// holds for the read that follows it while no session and no setup container of the run
+// can write cwd, so each step that reads the folder runs it again.
 func listedLinkStop(cwd, folder, path string) error {
 	err := preparation.NoLinkTo(cwd, folder)
 	if err == nil {
 		return nil
 	}
 	cause := err.Error()
-	return reviewStop("Take the work item in again in Qory Apiary: the check of repository "+preparation.ShownPath(path)+" failed, so the review did not start",
+	return reviewStop("The check of repository "+preparation.ShownPath(path)+" failed, so the review did not start",
 		strings.ToUpper(cause[:1])+cause[1:])
 }
 
@@ -550,7 +549,7 @@ func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun, stderr io
 
 // textNoBaseHistory is line 1 of the stop of a review whose read of the history of the
 // stored base and the cut failed, see [reviewJoinPlan.fetchBase].
-const textNoBaseHistory = "Run it again. If it stops again, take the work item in again: qory could not read the history between the two base commits of the review."
+const textNoBaseHistory = "qory could not read the history between the two base commits, so the review did not start"
 
 // reviewTarget is the pushed head, the base and the git folder of the target repository of
 // the run: the repository of branch whose folder is the working folder cwd. The commit is

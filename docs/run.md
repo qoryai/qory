@@ -359,9 +359,10 @@ A run that you start on a machine with `gateway.server.via` prints the fix too, 
 `check that <url> has the branch, tag or commit <ref> and that …` or `run again: the run's
 stack proxy, through which qory fetches the run's harness, did not open: <error>`.
 
-A run from a run code has used its one-use code by the time it fetches. In such a run, each
-line of a failed fetch of the run's repositories has `then take the work item in again in
-Qory Apiary` in place of `then run again`, and ends with `; the code is used`.
+A run from a run code has used its one-use code by the time it fetches. In such a run, the
+line of a failed fetch of the run's repositories has the cause alone, `The fetch of <path>
+from <system> through the run's gateway failed: <git's line>`, and ends with `; the code
+is used`.
 
 A starter gives the run an empty folder or an empty git working tree that git init made.
 In an empty folder, qory runs `git init` with no template. The run stops with exit 1 before
@@ -392,8 +393,8 @@ if:
 
 Start the run in a new empty folder or a new empty git working tree. In a run from a run
 code, the lines for the git configuration, for the files under `.git`, and for a hard link
-under `.qory` start with `take the work item in again in Qory Apiary, and start its run in
-a new empty git working tree`, and end with `; the code is used`.
+under `.qory` have the cause alone, such as `The working folder has the hard link <path>,
+and a write to that link would change another file`, and end with `; the code is used`.
 
 A source that breaks a rule stops the run with exit 2 before the agent starts. A stack
 given to `-f` from outside the checkout is not a file in the checkout: its paths resolve
@@ -426,8 +427,8 @@ the home refuses a walled run.
 A walled run from a run code with push checks, whose home `--home` or `harness.home` sets
 outside `qory` in your cache directory, stops at the compose, before the home is written,
 with exit 2, when its `wall.mounts` or `--mount` has a read-write mount at or inside the
-home: `Mount <path> read-only, or move it out of the harness home, for a walled run with
-push checks. The agent could change the push checks through it; the code is used`. Any
+home: `The mount <path> is writable and lies in the harness home, so the agent could change
+the push checks; the code is used`. Any
 other walled run stops on such a mount before the run opens: a run from a run code whose
 home is under `qory` in your cache directory with `remove <path> from --mount: …`, see
 [What `qory run` does](#what-qory-run-does), and a run with no run code, unless the mount
@@ -452,67 +453,66 @@ run's image. The container runs under the `runtime` of the `wall.images` entry t
 selects, such as `runsc`, when that entry has one, so a check never runs under a weaker
 runtime than the run's container. Otherwise it runs under the `runtime` of the default
 image's entry, or the engine's default for an entry with none and for a default that is a
-reference. A run from a run code with neither stops there with exit 2: `Set wall.image
-in forager.yaml, then take the work item in again in Qory Apiary.`, and on the next line
-`Push checks run in the wall's default image; the code is used`. The run stops there with
-exit 2 too when the engine does not have the wall's default image: `Pull the wall's
-default image onto this machine, and run again.`, and on the next line `Push checks run
-in it, and the engine does not have the image <image>.` The run stops there with exit 2
-when the engine's `docker info` does not list the runtime that the checks' container runs
-under, such as `runsc`: `Install the container runtime on the engine, and run again.`, and
-on the next line `The push checks' container runs under the runtime <runtime>, and the
-engine does not have it.` An engine whose `docker info` fails, or does not list runtimes
-as Docker does, lets the run go on, and so does a runtime name that Docker starts as a
-containerd shim although its list omits it: a name with a `.`, a part before the first
-`.`, and no `/`, such as `io.containerd.runsc.v1`. A runtime name with a `/` stops the run
-there with exit 2 when the engine's list omits it: `Fix the runtime name in wall.images, and run
-again.`, and on the next line `The push checks' container runs under the runtime <runtime>,
-and Docker accepts no runtime name with a "/".` It stops there with exit 2 before
-any command of the engine gets the image when the image is not a reference, such as a
-value that starts with `-`: `Set wall.image or --image to an image reference, and run
-again.`, and on the next line `Push checks cannot start from <value>. A reference starts
-with a letter or a digit and has only letters, digits, and . _ / : @ -.` When Forager
-cannot turn on the check of the POSTs from behind the wall, the run stops there with
-exit 1: `Run again.`, and on the next line `Turning on the push checks for the POSTs from
-behind the wall failed, so the run stopped before the setup: <cause>.` A walled run from a
-run code whose documents set `shared_run`, or whose workflow has `judges: false` (see
-[The verdict of a session that does not
-judge](#the-verdict-of-a-session-that-does-not-judge)), through a gateway that sends the
-run API address, turns the check on before session 1 also when its home has no push
-checks: the check passes every POST that is no verdict, except that it also stops an
-`/artifacts` POST that cannot be read.
-It passes the other POSTs until a later session's home has push checks (see [A run of
-several sessions](#a-run-of-several-sessions)). A walled run through a gateway that sends
-the run API address also turns the check on before session 1 when a type of its composed
-`process.yaml` has a member with `x-qory-fill`, see [A push that sets a member that qory
-fills](#a-push-that-sets-a-member-that-qory-fills). Any other run whose home has no push
-checks, and a run not from Qory Apiary, start with no check turned on.
+reference. A run from a run code with neither stops there with exit 2: `This run has no
+default image for the push checks.`, and on the next line `Push checks run in the wall's
+default image; the code is used`. The run stops there with exit 2 too when the engine does
+not have the wall's default image: `Pull the wall's default image onto this machine, and
+run again.`, and on the next line `Push checks run in it, and the engine does not have the
+image <image>.` The run stops there with exit 2 when the engine's `docker info` does not
+list the runtime that the checks' container runs under, such as `runsc`: `Install the
+container runtime on the engine, and run again.`, and on the next line `The push checks'
+container runs under the runtime <runtime>, and the engine does not have it.` An engine
+whose `docker info` fails, or does not list runtimes as Docker does, lets the run go on,
+and so does a runtime name that Docker starts as a containerd shim although its list omits
+it: a name with a `.`, a part before the first `.`, and no `/`, such as
+`io.containerd.runsc.v1`. A runtime name with a `/` stops the run there with exit 2 when
+the engine's list omits it: `Fix the runtime name in wall.images, and run again.`, and on
+the next line `The push checks' container runs under the runtime <runtime>, and Docker
+accepts no runtime name with a "/".` It stops there with exit 2 before any command of the
+engine gets the image when the image is not a reference, such as a value that starts with
+`-`: `Set wall.image or --image to an image reference, and run again.`, and on the next
+line `Push checks cannot start from <value>. A reference starts with a letter or a digit
+and has only letters, digits, and . _ / : @ -.` When Forager cannot turn on the check of
+the POSTs from behind the wall, the run stops there with exit 1: `Run again.`, and on the
+next line `Turning on the push checks for the POSTs from behind the wall failed, so the
+run stopped before the setup: <cause>.` A walled run from a run code whose documents set
+`shared_run`, or whose workflow has `judges: false` (see [The verdict of a session that
+does not judge](#the-verdict-of-a-session-that-does-not-judge)), through a gateway that
+sends the run API address, turns the check on before session 1 also when its home has no
+push checks: the check passes every POST that is no verdict, except that it also stops an
+`/artifacts` POST that cannot be read. It passes the other POSTs until a later session's
+home has push checks (see [A run of several sessions](#a-run-of-several-sessions)). A
+walled run through a gateway that sends the run API address also turns the check on before
+session 1 when a type of its composed `process.yaml` has a member with `x-qory-fill`, see
+[A push that sets a member that qory fills](#a-push-that-sets-a-member-that-qory-fills).
+Any other run whose home has no push checks, and a run not from Qory Apiary, start with no
+check turned on.
 
 A run from a run code stops at the same points of the push-check load and set with the same
-exit status. The code is used by then, so the fix in each line is to take the work item in
-again:
+exit status, and its line has the cause alone:
 
 ```text
-Take the work item in again in Qory Apiary, so that the new run composes the harness again.
-  The push checks in <path> could not be read: <cause>; the code is used
-Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
+The push checks in <path> could not be read: <cause>; the code is used
+The push checks and the run's containers are not on the same engine.
   The push checks would run on the engine <id>, and the run's containers are on the engine <id>; the code is used
-Take the work item in again in Qory Apiary, through a gateway that sends the run API address.
-  The push checks read the artifacts through the run API, which failed: <cause>; the code is used
-Update the run's gateway, then take the work item in again in Qory Apiary.
-  The run API address that the gateway sent is not one the push checks can use: <cause>; the code is used
-Set wall.image in forager.yaml, then take the work item in again in Qory Apiary.
+The push checks read the artifacts through the run API, which failed: <cause>; the code is used
+The push checks need the docker wall, and this run has no docker wall.
+  The push checks of <home> run in containers of the docker wall alone; the code is used
+The push checks cannot use the run API address that the gateway sent.
+  Cause: <cause>; the code is used
+qory could not make the folder of the push checks' files.
+  Making <folder> failed: <cause>; the code is used
+This run has no default image for the push checks.
   Push checks run in the wall's default image; the code is used
-Pull the wall's default image, then take the work item in again in Qory Apiary.
-  Push checks run in it, and the engine does not have the image <image>; the code is used
-Install the container runtime, then take the work item in again in Qory Apiary.
-  The push checks' container runs under the runtime <runtime>, and the engine does not have it; the code is used
-Fix the runtime name in wall.images, then take the work item in again in Qory Apiary.
-  The push checks' container runs under the runtime <runtime>, and Docker accepts no runtime name with a "/"; the code is used
-Set wall.image or --image to an image reference, then take the work item in again in Qory Apiary.
-  Push checks cannot start from <value>; the code is used
-Take the work item in again in Qory Apiary.
-  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: <cause>; the code is used
+The engine does not have the wall's default image, which push checks run in.
+  The image is <image>; the code is used
+The engine does not have the runtime of the push checks' container.
+  The runtime is <runtime>; the code is used
+Docker accepts no runtime name with a "/".
+  The push checks' container runs under the runtime <runtime>; the code is used
+Push checks cannot start from <value>, which is not an image reference; the code is used
+qory could not turn on the push checks, so the run stopped before the setup.
+  Turning on the push checks for the POSTs from behind the wall failed: <cause>; the code is used
 ```
 
 When the run ends, qory says how, and its exit status goes with it:
@@ -826,7 +826,7 @@ For a run from a run code, the code is used by then. The lines of `image_missing
 start the stage again from the work item in Qory Apiary`. Any other failure says:
 
 ```
-qory run: take the work item in again in Qory Apiary: the fetch of the run's image failed: <Forager's error>; the code is used
+qory run: The fetch of the run's image failed: <Forager's error>; the code is used
 ```
 
 `qory run resend` sends a finished run's record to the server again: after a Forager process
@@ -2722,12 +2722,12 @@ kind. Then a run of the step `workflow`:
   In a home from `--home` or `harness.home`, and in an unwalled run's `.qory/harness`, qory
   removes those files when the run ends, also after a failure or a stop; a home for that
   run alone goes as a whole. A `key-shapes.json` already in a home from `--home` or
-  `harness.home` stops the run before the session, as an `inputs.json` there does: `Remove
-  key-shapes.json from the home or omit --home and harness.home, then take the work item in
-  again.`, and for a person's run `Remove key-shapes.json from the harness home, then run
-  the command again.` While a person's run without a wall, or one with `--home` or
-  `harness.home`, is open, `qory harness compose --check` reports `inputs.json extra` and
-  `outputs.json extra`, and `key-shapes.json extra` when the run wrote that file, and exits
+  `harness.home` stops the run before the session, as an `inputs.json` there does: `The
+  run's home has key-shapes.json, where qory writes the run's files.`, and for a person's
+  run `Remove key-shapes.json from the harness home, then run the command again.` While a
+  person's run without a wall, or one with `--home` or `harness.home`, is open, `qory
+  harness compose --check` reports `inputs.json extra` and `outputs.json extra`, and
+  `key-shapes.json extra` when the run wrote that file, and exits
   6. It passes again when the run ends. After a run that was killed, it reports the files
   until the next `qory harness compose` or `qory harness remove`. A run with a run key and
   no run code gets the same
@@ -3067,9 +3067,8 @@ Each of these lines stops the run, exit 1. `<c>` is a commit's first 12 characte
 - `git cannot check out commit <c> of <ref>, where the run starts, so the run did not
   start; the code is used`, then a line indented by two spaces: `The
   checkout in <path> failed: <git line>`
-- `Take the work item in again: the fetch of the history of repository <path> failed.`,
-  then a line indented by two spaces: `git fetch below commit <c> from <system> failed:
-  <git line>; the code is used`
+- `The fetch of the history of repository <path> failed.`, then a line indented by two
+  spaces: `git fetch below commit <c> from <system> failed: <git line>; the code is used`
 
 An instance without the feature `workflow_model` returns 404 with no error code to the run
 API. The run then works on `target_version` with no branch.
@@ -3097,14 +3096,13 @@ run as failed with no session. `<commit>` is the commit's first 12 characters:
   documents set the target version <version>, and qory fetches a target at a version
   only when the version is a commit id of 40 or 64 hex digits; the code is used`, before
   any fetch
-- `take the work item in again in Qory Apiary: the commit <commit> that the run's
-  documents set is not on <path> on <host>. The fetch through the run's gateway failed:
-  <git's line>; the code is used`
-- `let <host> serve a fetch of a commit by its id, such as with git's
-  uploadpack.allowReachableSHA1InWant, then take the work item in again in Qory Apiary:
-  <host> does not serve the commit <commit> of <path> by its id, or does not have it. …`,
+- `The commit <commit> that the run's documents set is not on <path> on <host>. The fetch
+  through the run's gateway failed: <git's line>; the code is used`
+- `<host> does not serve the commit <commit> of <path> by its id, or does not have that
+  commit. The fetch through the run's gateway failed: <git's line>; the code is used`,
   from a server that git reaches over git's protocol version 0 or 1 and that does not
-  allow a fetch of a commit it does not list. Over protocol version 2, which git uses by
+  allow a fetch of a commit it does not list, which git's
+  `uploadpack.allowReachableSHA1InWant` allows. Over protocol version 2, which git uses by
   default, git's server needs no such setting.
 
 Each of these errors stops the run before the code is sent, exit 2:
@@ -3262,9 +3260,8 @@ the built image.
    repository qory can check, so the build shares no environment image, with no line.
 
    When git cannot read the environment_ref of the fetched commit, the run closes
-   `failed` with `target_fetch_failed` and `check that git on this machine can read the
-   fetched repository, then take the work item in again in Qory Apiary: git ls-tree:
-   <cause>; the code is used`.
+   `failed` with `target_fetch_failed` and `The read of the environment definition in the
+   fetched repository failed: git ls-tree: <cause>; the code is used`.
 4. After the compose, Forager's `build join` step runs `qory run prebuild-step` behind
    the wall, in that folder. The build gets none of the run's variables: none of the
    server's, of `--env` or of `wall.env`. It gets the proxy, without its password, and
@@ -3273,12 +3270,11 @@ the built image.
    the built image, `<build.image_destination>@<digest>`. While the gateway answers that
    it may take the switch later, such as with 503, qory sends the same image again,
    waiting longer each time, for up to 2 minutes. A switch still refused ends the run
-   `failed` with `build_platform_failed` and `take the work item in again in Qory
-   Apiary: the run built its image, and could not start in it; the code is used`. When a container
-   of the run may still run after the failed switch, the line is `take the work item in
-   again in Qory Apiary: the run built its image, and could not start in it; a container
-   of the run may still run, so ask Qory Apiary's instance admin to remove it; the code
-   is used`. A switch to an image outside `wall.images_allow` ends it with
+   `failed` with `build_platform_failed` and `The run built its image, and could not start
+   in that image; the code is used`. When a container of the run may still run after the
+   failed switch, the line is `The run built its image, and could not start in that image.
+   A container of the run may still run; the code is used`. Ask the instance admin to
+   remove that container. A switch to an image outside `wall.images_allow` ends it with
    `machine_setup_invalid` and the line of step 1.
 6. The run then goes on as any run, in the built image: the image's fetch, the hooks, the
    setup and the sessions.
@@ -3335,17 +3331,16 @@ registry: docker push exited 1`. When the build wrote no error to its result, th
 line after it, `the build's last line: <line>`, quotes the last line the build wrote.
 qory reads the result only when it is a regular file of at most 1 MiB. A build join
 the gateway returned an error for ends the run `failed` with `build_platform_failed`
-and `build: take the work item in again in Qory Apiary: the gateway returned an error for
-the start of the build: <error>`; one that got no response, with `build: take the work
-item in again in Qory Apiary: the start of the build got no response from the gateway,
-so qory cannot tell whether the build ran`; one whose gateway did not prove the key
-that the run key names, with `build: ask Qory Apiary's instance admin to check the
-run's gateway: <cause>, so qory cannot tell whether the build ran`. A run stopped
-during the fetch or the build ends as any run stopped before its session. A run that
-Qory Apiary closes during the build, or ends before the build join or the switch,
-ends as one it closes during a session, with Qory Apiary's reason and `and the
-build was stopped`. The build's lines go to stderr and the step's log as the build
-wrote them, with no `qory run: ` before them, and never to the status descriptor.
+and `build: The gateway returned an error for the start of the build: <error>`; one that
+got no response, with `build: The start of the build got no response from the gateway, so
+qory cannot tell whether the build ran`; one whose gateway did not prove the key that the
+run key names, with `build: ask Qory Apiary's instance admin to check the run's gateway:
+<cause>, so qory cannot tell whether the build ran`. A run stopped during the fetch or the
+build ends as any run stopped before its session. A run that Qory Apiary closes during the
+build, or ends before the build join or the switch, ends as one it closes during a
+session, with Qory Apiary's reason and `and the build was stopped`. The build's lines go
+to stderr and the step's log as the build wrote them, with no `qory run: ` before them,
+and never to the status descriptor.
 
 The build fetches the target's repository from the host of the run's repositories,
 `QORY_RUN_SYSTEM`. A fetch for the build that fails ends the run `failed` with
@@ -3673,8 +3668,8 @@ every module from another repository through the run's stack proxy too. The run'
 proxy, with the run's credentials, fetches only the run's repositories. When the checkout
 has neither file, the run stops with exit 1, before anything is fetched:
 
-- `take the work item in again in Qory Apiary: the run's documents contain no harness and
-  the checkout has no qory.yaml or harness.yaml; the code is used`
+- `The run's documents contain no harness and the checkout has no qory.yaml or
+  harness.yaml; the code is used`
 
 These stop a run whose documents contain a harness after the redemption, exit 2, before
 the run opens and before anything is fetched. `<source>` is `extends`, `the module
@@ -3734,8 +3729,8 @@ hidden:
 - `The run's stack proxy, through which qory fetches <harness>, did not open: <error>; the
   code is used`, exit 1, where `<harness>` is `the workspace's harness` or `the checkout's
   harness`
-- `check the run's folder <folder>: qory run could not write the workspace's harness
-  there: <error>; the code is used`, exit 1
+- `qory run could not write the workspace's harness in the run's folder <folder>: <error>;
+  the code is used`, exit 1
 
 The stack file of a git base, the `qory.yaml` of the base's repository, and the
 `qory.yaml` of a repository that lists the exports a source selects may be links that
@@ -3826,13 +3821,15 @@ The copy follows these rules:
 
 - A link inside a module is copied as the file or directory it leads to.
 - A link that leads out of the module stops the run, exit 1, before the session starts,
-  with one of these errors, each with `; the code is used` as its end:
-  - `module <name>: Remove the link <path> or point it inside the module. It links to
-    <target>, outside the module, and qory copies only the module's files into the
-    home`, for a link to a file or directory outside the module;
-  - `module <name>: Remove the link <path> or point it inside the module. It points out
-    of the module, and qory copies only the module's files into the home`, for a link
-    out of the module that leads to nothing.
+  with one of these errors. In a run that Qory Apiary started, the text has no fix. In a
+  run from a run code, `; the code is used` is its end:
+  - `Remove the link <path> from module <name> or point it inside the module.`, then `The
+    link <path> of module <name> leads to <target>, outside the module, and qory copies
+    only the module's files into the home`, for a link to a file or directory outside the
+    module;
+  - the same line 1, then `The link <path> of module <name> leads out of the module, and
+    qory copies only the module's files into the home`, for a link out of the module that
+    leads to nothing.
 - Without a wall, the copy contains the files that the stack's `only` or `exclude`
   leave out, as a link to the module shows them. Behind a wall, the copy leaves them
   out.
@@ -3944,15 +3941,14 @@ processes stopped: the run has a wall, and no container of the run is kept. A wa
 proves it before the next-session request, and a write run also removes the setup container
 then, so no process of the session pushes after Qory Apiary hears that it ended. Without that
 proof the run closes `failed` before the request, a run without a push step too, with a line
-that ends `so session <n> does not start; the code is used`. A removal that fails closes it
-`failed` too, with `Take the work item in again in Qory Apiary.`, then `Session <n> could not
-start: <cause>.` A read
-run with no wall has no such proof, so it ends after session 1 when Qory Apiary starts a
-session 2. A push
-between two sessions needs the same proof, and so does every push of a run with a change
-request; without it the push step fails with `qory run: Take the work item in again in Qory
-Apiary.`, then `A container of the session may still run and write the working folder, so
-qory pushed nothing`.
+that ends `session <n> does not start; the code is used`. A removal that fails closes it
+`failed` too, with `Session <n> could not start.`, and on the next line `The removal of
+the setup container failed: <cause>.` A read run with no wall has no such proof, so it
+ends after session 1 when Qory Apiary starts a session 2. A push between two sessions
+needs the same proof, and so does every push of a run with a change request; without it
+the push step fails with `qory run: A container of the session may still run and write the
+working folder.`, and on the next line `Because of that container, qory pushed nothing;
+the code is used`.
 
 qory sends the next-session request again after no response, a refusal of the gateway's, a
 status of 500 or above or 429 with no refusal, any refusal of Qory Apiary's with a status of
@@ -3995,22 +3991,20 @@ that long, and doubles a wait only when a refusal has none. Then:
   the step's line, and the session does not join. For the access, the reason is
   `run_documents_invalid`, and the line `Workflow <workflow> needs <access> access; the run
   has <access>; the code is used`. A Codex home of the session before that
-  qory cannot remove ends the run so, with `qory run: Remove the Codex home of session <n-1>
-  by hand, then take the work item in again.`, then `qory could not remove <folder> before
-  session <n>: <error>`.
+  qory cannot remove ends the run so, with `qory run: qory could not remove the Codex home
+  of session <n-1> before session <n>.`, then `The removal of <folder> failed: <error>`.
 - A harness that is the checkout's file ends the run so too when the session cannot
   compose it at `target_version`:
-  - with no `target_version` that the fetch used: `qory run: Set the workspace's harness in
-    Qory Apiary, then take the work item in again.`, then `Session <n> needs the commit that
-    session 1 used, and this run has none; the code is used`;
+  - with no `target_version` that the fetch used: `qory run: The run's documents set no
+    commit, so a later session cannot read the harness file.`, then `Session <n> needs the
+    commit that session 1 used; the code is used`;
   - when the copy of the target or of a read target failed, at the fetch or before the
-    session: `qory run: Take the work item in again in Qory Apiary.`, then `Later sessions
-    need a copy of <repository> as this run fetched it.` and `qory could not make the copy;
-    the code is used`. A repository path too long for its line is shortened there, and the
-    line after it has the full name. The step in which the copy failed, the fetch or the
-    compose, has the cause as one more line, in a run whose documents set `shared_run` and in
-    a walled Codex run from a run code: `qory run: the copy of <repository> for later
-    sessions failed: <cause>`;
+    session: `qory run: Later sessions need a copy of <repository> as this run fetched
+    it.`, then `qory could not make the copy; the code is used`. A repository path too
+    long for its line is shortened there, and the line after it has the full name. The
+    step in which the copy failed, the fetch or the compose, has the cause as one more
+    line, in a run whose documents set `shared_run` and in a walled Codex run from a run
+    code: `qory run: the copy of <repository> for later sessions failed: <cause>`;
   - when an absolute link or path of the commit points into the checkout, which session 1
     read and a later session does not: `qory run: Change an absolute link or path of the
     harness to a relative one inside the repository.`, then `Later sessions read the harness
@@ -4295,8 +4289,7 @@ folder other than the working folder. These stop the run before the first sessio
   command with it before this check.
 - `qory run: Push branch <branch> of <path> again, or take change request <ref> out of the
   run: the branch is gone.`: qory never creates a person's branch.
-- `qory run: Take the work item in again: qory could not read branch <branch> of <path>:
-  <error>`
+- `qory run: qory could not read branch <branch> of <path>: <error>`
 - `qory run: Remove .qory/change-requests from the repository: qory clones change requests
   there.`
 
@@ -4304,16 +4297,14 @@ qory keeps the files of the run in `.qory`, and composed the harness from the `.
 target version. The `.qory` of the working folder's branch must be the same:
 
 - A branch that changed `.qory` since it was cut from its base stops the run before the
-  checkout: `qory run: Undo the changes to .qory on branch <branch>, then take the work item
-  in again; the code is used`, then `  The branch changed .qory after commit <c>. qory keeps
-  the files of the run in .qory.`
+  checkout: `qory run: Branch <branch> changed .qory after commit <c>; the code is used`,
+  then `qory keeps the files of the run in .qory.` indented by two spaces.
 - A branch that did not, and is only behind its base, is checked out. The merge of the base
   before the first session brings the newer `.qory`, and qory then compares it with the
   target version's. When they still differ, the run stops before qory pushes the merge and
-  before the first session: `qory run: Make .qory on branch <branch> the same as at commit
-  <c>, then take the work item in again; the code is used`, then `  After the merge of
-  <base>, the branch has another .qory. qory keeps the files of the run in .qory.` `<c>` is
-  the target version.
+  before the first session: `qory run: After the merge of <base>, branch <branch> has
+  another .qory than commit <c>; the code is used`, then `qory keeps the files of the run
+  in .qory.` indented by two spaces. `<c>` is the target version.
 - A run that merges no base before its first session stops such a branch at the checkout,
   with `Commit <c> of <ref> has a .qory folder that differs from the one at target version
   <c>, so the run did not start; the code is used`: a run that does not set `shared_run`, one
@@ -4378,10 +4369,9 @@ are on <branch>.`:
 - `qory run: Merge <branch> by hand: it has new commits.`, then `  The run's commits before the
   refused one are on <branch>.`: the check for keys refused a commit, so qory merges nothing.
   This line is in the step's log, and the run ends `push_key_found`.
-- `qory run: Undo the changes to .qory on branch <branch>, then take the work item in again;
-  the code is used`, then `  The branch changed .qory after commit <c>. qory keeps the files
-  of the run in .qory.`: the new commits on the working folder's branch change `.qory`, and
-  qory does not merge them.
+- `qory run: Branch <branch> changed .qory after commit <c>; the code is used`, then `qory
+  keeps the files of the run in .qory.` indented by two spaces: the new commits on the
+  working folder's branch change `.qory`, and qory does not merge them.
 - `qory run: Push branch <branch> again, then merge this run's commits into it: the branch is
   gone.`
 
@@ -4393,15 +4383,14 @@ would take git outside the working folder. The step then stops with the cause `i
 link <path>, and git would read and write through that link`, and qory pushes nothing from
 any folder:
 
-- The push step: `qory run: take the work item in again in Qory Apiary: after the agent
-  exited, the check of repository <path> failed, so qory committed and pushed nothing:
-  <cause>; the code is used`. The run closes `failed` with no reason.
+- The push step: `qory run: The check of repository <path> failed, so qory committed and
+  pushed nothing: <cause>; the code is used`. The run closes `failed` with no reason.
 - The merge of a base: its line for a check that failed, and the run closes `failed` with the
   reason `repository_check_failed`.
-- A review: `qory run: Take the work item in again in Qory Apiary: the check of repository
-  <path> failed,`, then `  so the review did not start`, then `  It has the link <path>, and
-  git would read and write through that link; the code is used`. The review checks the way
-  again before it fetches a folder's base and before it copies a folder's commit.
+- A review: `qory run: The check of repository <path> failed, so the review did not
+  start`, then `It has the link <path>, and git would read and write through that link;
+  the code is used` indented by two spaces. The review checks the way again before it
+  fetches a folder's base and before it copies a folder's commit.
 
 The version that the step stores covers the working folder. The record of pushed commits
 lists each place that the step pushed. A later run of a person's branch starts at its head
@@ -4628,10 +4617,9 @@ deleted branch had.
 On a run that can push, each of these lines stops the run after the setup, before the
 agent starts, and closes it `failed` with `no_session`:
 
-- `take the work item in again in Qory Apiary: after the setup, the check of repository
-  <path> failed, so the agent did not start: <cause>; the code is used`
-- `take the work item in again in Qory Apiary: the record of what the setup changed in
-  <path> failed: <error>; the code is used`
+- `After the setup, the check of repository <path> failed, so the agent did not start:
+  <cause>; the code is used`
+- `The record of what the setup changed in <path> failed: <error>; the code is used`
 
 When a push fails, the step's log has each `remote:` line of the forge as `qory run:
 remote: <line>`, and each commit that did not reach the branch as `qory run: not pushed
@@ -4640,17 +4628,14 @@ left out`. A URL's login and password and the run's secret values are hidden.
 
 Each of these lines fails the step. `<commit>` is the commit's first 12 characters:
 
-- `take the work item in again in Qory Apiary: after the agent exited, the check of
-  repository <path> failed, so qory committed and pushed nothing: <cause>; the code is
-  used`, before any commit
-- `take the work item in again in Qory Apiary: the commit of what the agent left in <path>
-  failed: <error>; the code is used`
-- `take the work item in again in Qory Apiary: the check that HEAD of <path> descends from
-  commit <commit> failed: <error>; the code is used`
-- `take the work item in again in Qory Apiary, and keep the run's commits on top of commit
-  <commit>: HEAD of <path> is at <commit>, which does not descend from it, so a push would
-  not be a fast-forward; the code is used`, when the agent replaced the commit the run
-  started at
+- `The check of repository <path> failed, so qory committed and pushed nothing: <cause>;
+  the code is used`, before any commit
+- `The commit of what the agent left in <path> failed: <error>; the code is used`
+- `The check that HEAD of <path> descends from commit <commit> failed: <error>; the code
+  is used`
+- `HEAD of <path> is at <commit>, which does not descend from commit <commit>, so a push
+  would not be a fast-forward; the code is used`, when the agent replaced the commit the
+  run started at
 - `Set the branch to the expected commit or delete it; its head is not that commit.`, then a
   line indented by two spaces: `Branch <write_place.ref>. Repository <system>/<path>. Head:
   <head>. Expected: <commit>, <the start commit or this run's last push>. qory did not push.`
@@ -4678,15 +4663,18 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
 - `Start the run again: the list of the run's commits failed.`, then `Listing the commits of
   <path> from commit <start> to <head> failed: <error>. qory pushed nothing. The run code is
   used up.` indented by two spaces
-- `Take the work item in again in Qory Apiary: the run's host proxy could not read the head.`,
-  then three lines indented by two spaces: `qory could not read the head of the branch, so it
-  pushed nothing.`, `Repository <system>/<path>.` and `Cause: <error>; the code is used`
-- `Take the work item in again in Qory Apiary: the run's host proxy did not open.`, then two
-  lines indented by two spaces: `qory could not read the head of the branch, so it pushed
-  nothing.` and `Cause: <error>; the code is used`
-- `change the rule on <system> that stops a push to <write_place.ref> of <path>, then take
-  the work item in again: the push failed: <error>; the code is used`, when a rule or a
-  hook on the system stops the update
+- `qory could not read the head of the branch, so qory pushed nothing.`, then three lines
+  indented by two spaces: `The read through the run's host proxy failed.`, `Repository
+  <system>/<path>.` and `Cause: <error>; the code is used`
+- `The read of the paths of commit <commit> of <path> failed, so qory pushed nothing:
+  <error>; the code is used`
+- `The run's host proxy did not open, so qory pushed nothing.`, then two lines indented by
+  two spaces: `qory reads the head of the branch through the host proxy.` and `Cause:
+  <error>; the code is used`
+- `The push to <system> failed.`, then two lines indented by two spaces: `Repository
+  <path>, branch <branch>.` and `Cause: <error>; the code is used`. The error is git's,
+  such as `! [remote rejected]` when a rule or a hook on the system stops the update, a
+  failed authentication, or a system that the run's gateway does not reach
 - `The push was refused (403).`, then lines indented by two spaces:
   `One of these most likely stopped it:`, the three causes, and a last line with the error.
   The causes are `1. The run's push proxy refuses a push that is not a plain push to the
@@ -4699,31 +4687,22 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
   `The push of <path> to <system> returned 403: <error>; the code is used`
 
   A run whose push got this 403 closes `failed` with the reason `push_refused`.
-- `give the run's credential for <system> write access to <path>, then take the work item in
-  again: the push through the run's gateway failed: <error>; the code is used`
-- `Let the run's gateway reach <system>, then take the work item in again.`, then a line
-  indented by two spaces: `The push of <path> through the run's push proxy failed:
+- `The run's push proxy, through which qory pushes the run's commits, did not open:
   <error>; the code is used`
-- `take the work item in again in Qory Apiary: the run's push proxy, through which qory
-  pushes the run's commits, did not open: <error>; the code is used`
-- `take the work item in again in Qory Apiary: the run API is not reachable; the code is
-  used`, then `<error>` indented by two spaces, before any push
+- `The run API is not reachable; the code is used`, then `<error>` indented by two spaces,
+  before any push
 - `Define <type> in the workspace's Artifact types, then run the round again.`, when the
   workspace has no artifact type of an output. After a push, a line indented by two spaces
   follows: `Before the round, delete branch <write_place.ref> of <path> on <system>.`
-- `delete the pushed branch, then take the work item in again:`, then a line indented by
-  two spaces: `delete branch <write_place.ref> of <path> on <system>; qory pushed
-  <branch>, and the version of the artifact <type> was not stored: <error>; the code is
-  used`. With no push, the text is `take the work item in again: output <type> was not
-  stored; the code is used`, then `<error>` indented by two spaces
-- `check the artifact <type> of the work item in Qory Apiary;`, then a line indented by two
-  spaces: `with no version of this run, delete branch <write_place.ref> of <path> on
-  <system>; then take the work item in again: qory pushed <branch>, and the request that
-  stores its version ended with no response, so the version may or may not be stored:
-  <error>; the code is used`. With no
-  push, the text is `check output <type> in Qory Apiary: it may or may not be stored.`,
-  then a line indented by two spaces: `With no version of this run, take the work item in
-  again. The store had no response: <error>; the code is used`
+- `The version of the artifact <type> was not stored.`, then two lines indented by two
+  spaces: `qory pushed branch <write_place.ref> of <path> on <system>.` and `Cause:
+  <error>; the code is used`. With no push, the text is `The output <type> was not stored;
+  the code is used`, then `<error>` indented by two spaces
+- `The version of the artifact <type> may or may not be stored.`, then a line indented by
+  two spaces: `qory pushed branch <write_place.ref> of <path> on <system>, and the request
+  that stores the version ended with no response: <error>; the code is used`. With no
+  push, the text is `The output <type> may or may not be stored.`, then a line indented by
+  two spaces: `The store had no response: <error>; the code is used`
 - the lines of [The outputs of a session](#the-outputs-of-a-session), when an output of the
   outbox cannot be read, filled or checked
 
@@ -4768,8 +4747,8 @@ credential alone. The result is one of these:
 
 A push that the forge rejects with the status `[rejected]`, such as a lease that no longer
 matches, also fails the step with that line, with the head read again. When the read of a
-head fails, the step fails with the line `Take the work item in again in Qory Apiary: the run's host proxy could not
-read the head.`, also in the list above.
+head fails, the step fails with the line `qory could not read the head of the branch, so
+qory pushed nothing.`, also in the list above.
 
 A head check that fails because the branch moved closes the run `failed` with the end code
 `push_head_changed`, after a session that succeeded, failed or timed out; after a session that
@@ -4959,8 +4938,8 @@ type:
   target and the members that qory fills, <file> has <n> bytes.` indented by two spaces
 - `Fix the <type> output so that qory can read it.`, then the cause indented by two spaces,
   such as `the output has more than <n> bytes`
-- `take the work item in again: the outbox keeps <type>; the code is used`, then `qory stored
-  the output and could not remove the file: <error>` indented by two spaces
+- `The outbox still has the output <type>; the code is used`, then `qory stored the output
+  and could not remove the file: <error>` indented by two spaces
 
 A module manifest can declare `submit_program`, a command of the module: a file in the
 module, then its arguments (see `contracts/harness/v1/README.md`). A composed harness has at
@@ -5367,22 +5346,19 @@ Apiary's 401 does not pass the gateway, and its 410 arrives as 502
 A removal of the setup container that failed runs no step: qory commits nothing and pushes
 nothing, and the run ends as a failed step ends it, with this line:
 
-- `take the work item in again in Qory Apiary: the setup container of this run was not
-  removed, so a process in it could write the working folder, and qory pushed nothing:
-  <error>; the code is used`
+- `The setup container of this run was not removed, so a process in the container could
+  write the working folder, and qory pushed nothing: <error>; the code is used`
 
 A step that the time limit or a signal stopped prints one of these, where `<cause>` is `qory
 run got a second signal`, `qory run got <signal>, and the step reached its limit of 15s`,
 `the step reached its limit of 2 minutes`, or `the run reached its time limit of <limit>`:
 
-- `take the work item in again in Qory Apiary: <cause> during the push step, and the run's
-  commits may not have reached the branch; the code is used`
-- `check the artifacts of the work item in Qory Apiary; with no version of this run,
-  delete branch <write_place.ref> of <path> on <system>; then take the work item in
-  again: qory pushed <branch>, and <cause>, so the versions may or may not be stored; the
-  code is used`
-- after a fault of the harness, when the push landed: `take the work item in again in Qory
-  Apiary: qory pushed <path>, and the push step was cut: <cause>; the code is used`
+- `The push step was cut: <cause>, and the run's commits may not have reached the branch;
+  the code is used`
+- `qory pushed branch <write_place.ref> of <path> on <system>, and the push step was cut:
+  <cause>. The versions of the outputs may or may not be stored; the code is used`
+- after a fault of the harness, when the push landed: `qory pushed <path>, and the
+  push step was cut: <cause>; the code is used`
 
 ### Runs of a node pool
 
@@ -8980,10 +8956,9 @@ prints the line `qory run: a download failed; trying again for up to 2 minutes`.
   `Close findings of the work item in Qory Apiary, then start the stage again` and line 2
   is `open-findings.json would have <n> bytes, over the 64 MiB that a session reads, so
   the session did not start`. A finding that a person closed is not in that file. For
-  `previous_findings`, which has the closed findings too, line 1 is `Take the work item
-  in again in Qory Apiary` and line 2 is `previous_findings would have <n> bytes, over
-  the 64 MiB that a session reads, so the review did not start`. A new take in starts
-  with no finding.
+  `previous_findings`, which has the closed findings too, the line is `previous_findings
+  would have <n> bytes, over the 64 MiB that a session reads, so the review did not
+  start`. When the work item is taken in again, it starts with no finding.
 - A GET lists at most 500 findings. When it lists 500, the work item may have more, so qory
   stops the run with `The GET of the findings lists 500, its limit, so <what qory did not
   do>` on line 1, before it writes `open-findings.json` or `previous_findings`, decides to
@@ -9147,11 +9122,10 @@ where the branch was cut, for example after a cancelled run and a move of the de
 branch, the diff has no commits of the default branch. A merge of the target into the
 branch moves `qory.branch_base` to the merged commit, so the merged commits are not in the
 diff either. qory reads the history of the commits through the run's host proxy, into a
-separate folder, before the copy step. A failed read stops the run with `Run it again.
-If it stops again, take the work item in again: qory could not read the history between
-the two base commits of the review.` on line 1. A second run helps when the read failed for
-a passing reason, such as the network. When the forge no longer has the stored base, taking
-the work item in again stores a new base.
+separate folder, before the copy step. A failed read stops the run with `qory could not
+read the history between the two base commits, so the review did not start` on line 1. A
+second run helps when the read failed for a passing reason, such as the network. When the
+forge no longer has the stored base, taking the work item in again stores a new base.
 
 When a check or a demo scenario fails before session 1 and the workflow's entry in the
 process has a `return`, the work item returns with no session and no review, see **A failed
@@ -9799,16 +9773,15 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    its head commit alone.
 
    A commit that is not among the 2000 commits below the head stops the run before the
-   setup. For the run's repository, the line is `Run the workflow <pushed_by> again on the
-   work item's branch, then take the work item in again.`, then `Version <n> of <artifact>
-   was written at commit <id> of <path>. That commit is not among the 2000 commits below
-   commit <head>, which this run checks out`. For a further repository, it is `Run the
-   workflow <pushed_by> again, then take the work item in again.`, then the same sentences
-   with `the head of the default branch of <path>` in place of `which this run checks
-   out`. The base commit of the lock's time is the merge base of the branch's base commit and
-   each of these commits; qory fetches more history when the checkout does not reach it. A
-   fetch that fails stops the run with `Take the work item in again: the fetch of
-   the history of repository <path> failed.` and git's line. A forge that speaks only git
+   setup. For the run's repository, line 1 is `The commit of a version of an artifact is
+   not in the history that qory fetched.`, and line 2 is `Version <n> of <artifact>, which
+   the workflow <pushed_by> pushed, was written at commit <id> of <path>. That commit is
+   not among the 2000 commits below commit <head>, which this run checks out`. For a
+   further repository, the text has `the head of the default branch of <path>` in place of
+   `which this run checks out`. The base commit of the lock's time is the merge base of
+   the branch's base commit and each of these commits; qory fetches more history when the
+   checkout does not reach it. A fetch that fails stops the run with `The fetch of the
+   history of repository <path> failed.` and git's line. A forge that speaks only git
    protocol version 0, and serves a commit by its id only at a branch tip, refuses the
    fetch of a head that is no longer a tip: when a further repository's default branch
    moved after the run fetched it, the run stops with that line, and git's line is `Server
@@ -10081,7 +10054,9 @@ the launch snapshot with `machine_setup_invalid`, and the others with `no_sessio
   `Reading the versions of <artifact> failed, so the steps of <name> did not run.`
   with `Cause: ` and the cause on line 2.
 - A run with no repository:
-  `Give the work item a repository to work on, then take the work item in again.`
+  `The steps before the session need a repository, and this run fetches no repository.`
+  with `The workflow <name> runs steps before its session in copies of the run's
+  repositories` on line 2.
 - A host proxy that does not open:
   `The run's host proxy, through which qory fetches the run's repositories, did not open: <error>`.
 - A private git source that qory cannot make: `Fetch the repository again: the private
@@ -10093,9 +10068,9 @@ the launch snapshot with `machine_setup_invalid`, and the others with `no_sessio
   repository of the run, in any case of letters, stops with the same line 1 and `<value> is
   the name of a change request folder and the path of a repository of the run.` on line 2.
 - A folder of the steps that a mount of the run holds:
-  `Bind no folder that holds <folder>, then take the work item in again.`
-  with `The steps before the session run in that folder, outside every folder of the
-  session, and the run binds <path>, which is, contains or lies inside it` on line 2.
+  `A folder that the run binds overlaps the folder of the steps before the session.` with
+  `The steps before the session run in <folder>, outside every folder of the session, and
+  the run binds <path>, which is, contains or lies inside that folder` on line 2.
 
 #### A work item that needs no locked check
 

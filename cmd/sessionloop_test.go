@@ -532,7 +532,7 @@ func TestAFailedNextSessionRequestClosesWithItsEndCode(t *testing.T) {
 		}, reason: "next_session_failed", line: "qory run: The next-session request after session 1 failed.\n  Qory Apiary returned 404: Example text.\n"},
 		"no answer": {send: func(context.Context, []byte) ([]byte, error) {
 			return nil, errors.New("dial tcp: connection refused")
-		}, reason: "next_session_failed", line: "qory run: Check the gateway's connection to Qory Apiary, then take the work item in again.\n  The next-session request after session 1 had no successful response within 300ms.\n"},
+		}, reason: "next_session_failed", line: "qory run: The next-session request after session 1 had no successful response within 300ms.\n"},
 		"unread answer": {send: func(context.Context, []byte) ([]byte, error) {
 			return []byte(`{"next":"example"}`), nil
 		}, line: "qory run: Update qory.\n  The answer to the next-session request after session 1 does not pass qory's checks.\n"},
@@ -767,7 +767,7 @@ func TestALaterSessionNeedsProofThatTheSessionBeforeStopped(t *testing.T) {
 	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed {
 		t.Errorf("the run closed with %+v, want failed", r.closes)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so session 2 does not start; the code is used\n")
+	wants(t, r.out, "qory run: A container of the session may still run and write the working folder.\n  Because of that container, session 2 does not start; the code is used\n")
 }
 
 // TestACodexHomeThatStaysEndsTheRunBeforeTheNextSession is a run of two Codex sessions
@@ -800,7 +800,7 @@ func TestACodexHomeThatStaysEndsTheRunBeforeTheNextSession(t *testing.T) {
 	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed {
 		t.Errorf("the run closed with %+v, want failed", r.closes)
 	}
-	wants(t, r.out, "qory run: Remove the Codex home of session 1 by hand, then take the work item in again.\n  qory could not remove ", " before session 2: ", "; the code is used\n")
+	wants(t, r.out, "qory run: qory could not remove the Codex home of session 1 before session 2.\n  The removal of ", " failed: ", "; the code is used\n")
 }
 
 // TestALaterSessionComposesTheBaseOfTheHarnessFromTheRunsCache is a run whose harness
@@ -1571,7 +1571,7 @@ func TestAKeyedCodexRunKeepsItsCopyWhenTheNextSessionCannotStart(t *testing.T) {
 		t.Fatalf("%v (exit %d), %d joins and %d git sessions, want exit 1, 1 join and none\n%s", err, cmd.ExitCode(err), len(specs), gits, out)
 	}
 	wants(t, out, "qory run: the engine is gone\n", "qory run: read the run's files in "+specs[0].Dir+", run no git there")
-	lacks(t, out, "Take the work item in again", "could not start")
+	lacks(t, out, "could not start")
 	if len(closes) != 1 || closes[0].State != event.StateFailed {
 		t.Errorf("the run closed with %+v, want failed", closes)
 	}

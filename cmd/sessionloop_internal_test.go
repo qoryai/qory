@@ -269,11 +269,11 @@ func TestAPushBetweenSessionsNeedsProofThatTheAgentStopped(t *testing.T) {
 	}{
 		{false, false, "Run the stage behind a wall.\n  Without one, "},
 		{false, true, "Run the stage behind a wall.\n  Without one, "},
-		{true, true, "Take the work item in again in Qory Apiary.\n  A container of the session may still run"},
+		{true, true, "A container of the session may still run and write the working folder.\n  Because of that container, "},
 	} {
 		err := agentStopProof(c.walled, c.kept, "qory pushed nothing")
 		var line *runLineError
-		if !errors.As(err, &line) || !strings.HasPrefix(err.Error(), c.want) || !strings.HasSuffix(err.Error(), ", so qory pushed nothing"+codeUsed) {
+		if !errors.As(err, &line) || !strings.HasPrefix(err.Error(), c.want) || !strings.HasSuffix(err.Error(), "qory pushed nothing"+codeUsed) {
 			t.Errorf("walled %v, kept %v: %v, want a line that starts %q", c.walled, c.kept, err, c.want)
 		}
 	}

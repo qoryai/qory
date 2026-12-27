@@ -286,15 +286,13 @@ func TestFindingsFileHasALimit(t *testing.T) {
 		t.Fatalf("a file over the limit: %v", err)
 	}
 	stop := findingsFileStop(err, "previous_findings", "the review did not start").Error()
-	first, second, _ := strings.Cut(stop, "\n")
-	if first != "Take the work item in again in Qory Apiary" ||
-		!strings.Contains(second, fmt.Sprintf("previous_findings would have %d bytes, over the 64 MiB that a session reads, so the review did not start", len(data))) {
+	if want := fmt.Sprintf("previous_findings would have %d bytes, over the 64 MiB that a session reads,\n  so the review did not start", len(data)) + codeUsed; stop != want {
 		t.Errorf("the stop is %q", stop)
 	}
 	// open-findings.json has no finding that a run closed, so closing findings makes it
 	// smaller.
 	stop = findingsFileStop(err, openFindingsFile, "the session did not start").Error()
-	first, second, _ = strings.Cut(stop, "\n")
+	first, second, _ := strings.Cut(stop, "\n")
 	if first != "Close findings of the work item in Qory Apiary, then start the stage again" ||
 		!strings.Contains(second, fmt.Sprintf("%s would have %d bytes, over the 64 MiB that a session reads, so the session did not start", openFindingsFile, len(data))) {
 		t.Errorf("the stop is %q", stop)

@@ -59,7 +59,7 @@ func extendsInCheckout(doc, base *stack.Stack, root string, checkouts bool) (boo
 		return docIn, linkOut(root, realRoot, linked, dirAt)
 	}
 	if !in {
-		return docIn, &outsideError{what: "the path that " + file + " extends", at: dirAt, err: fmt.Errorf("move the stack that %s extends into the checkout %s, or extend a git source. A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and %s is outside it", file, exports.Value(root, false), hostgit.Shown(exports.Value(dirAt, false)))}
+		return docIn, &outsideError{what: "the path that " + file + " extends", at: dirAt, err: fmt.Errorf("Move the stack that %[1]s extends into the checkout %[2]s, or extend a git source.\n  A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and %[1]s extends %[3]s, which is outside the checkout", file, exports.Value(root, false), hostgit.Shown(exports.Value(dirAt, false)))}
 	}
 	return docIn, nil
 }
@@ -112,7 +112,7 @@ func modulesInCheckout(p, doc, base *stack.Stack, root string, docIn bool) error
 		}
 		if !ok {
 			name := accesskey.ShownName(l.Name, false)
-			return &outsideError{what: "the path of module " + name, at: dirAt, err: fmt.Errorf("move module %s into the checkout %s, or give it a git source in %s. A run given a run key reads a module that a file of the checkout lists only from inside the checkout, and %s is outside it", name, exports.Value(root, false), exports.Value(file, false), hostgit.Shown(exports.Value(dirAt, false)))}
+			return &outsideError{what: "the path of module " + name, at: dirAt, err: fmt.Errorf("Move module %[1]s into the checkout %[2]s, or give it a git source in %[3]s.\n  A run given a run key reads a module that a file of the checkout lists only from inside the checkout, and module %[1]s of %[3]s is at %[4]s, outside the checkout", name, exports.Value(root, false), exports.Value(file, false), hostgit.Shown(exports.Value(dirAt, false)))}
 		}
 		if err := linksInside(root, realRoot, dirAt); err != nil {
 			return err
@@ -150,7 +150,7 @@ func configInCheckout(root string) error {
 	}
 	shown := exports.Value(filepath.Base(file), false)
 	if hasStack {
-		return &outsideError{what: "the link " + shown, at: at, err: fmt.Errorf("replace the link %s with a file inside the checkout %s. A run given a run key reads the configuration of the checkout only from inside the checkout, and %s links to %s, which is outside it", shown, exports.Value(root, false), shown, hostgit.Shown(exports.Value(at, false)))}
+		return &outsideError{what: "the link " + shown, at: at, err: fmt.Errorf("Replace the link %s with a file inside the checkout %s.\n  A run given a run key reads the configuration of the checkout only from inside the checkout, and %s links to %s, which is outside the checkout", shown, exports.Value(root, false), shown, hostgit.Shown(exports.Value(at, false)))}
 	}
 	return documentOut(root, shown, at)
 }
@@ -158,7 +158,7 @@ func configInCheckout(root string) error {
 // documentOut is the error for the checkout's document, shown, a link in the checkout at
 // root that resolves to at, outside the checkout.
 func documentOut(root, shown, at string) error {
-	return &outsideError{what: "the link " + shown, at: at, err: fmt.Errorf("replace the link %s with a file inside the checkout %s. A run given a run key reads the document of the checkout only from inside the checkout, and %s links to %s, which is outside it", shown, exports.Value(root, false), shown, hostgit.Shown(exports.Value(at, false)))}
+	return &outsideError{what: "the link " + shown, at: at, err: fmt.Errorf("Replace the link %s with a file inside the checkout %s.\n  A run given a run key reads the document of the checkout only from inside the checkout, and %s links to %s, which is outside the checkout", shown, exports.Value(root, false), shown, hostgit.Shown(exports.Value(at, false)))}
 }
 
 // outsideError is an error of the rule of [extendsInCheckout] for what, a link or a path
@@ -213,7 +213,7 @@ func linkOut(root, realRoot, path, at string) error {
 		shown = ui.Short(path, root)
 	}
 	shown = exports.Value(shown, false)
-	return &outsideError{what: "the link " + shown, at: at, err: fmt.Errorf("replace the link %s with a file inside the checkout %s. A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and %s links to %s, which is outside it", shown, exports.Value(root, false), shown, hostgit.Shown(exports.Value(at, false)))}
+	return &outsideError{what: "the link " + shown, at: at, err: fmt.Errorf("Replace the link %s with a file inside the checkout %s.\n  A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and %s links to %s, which is outside the checkout", shown, exports.Value(root, false), shown, hostgit.Shown(exports.Value(at, false)))}
 }
 
 // linksInside returns [linkOut] for the first link under dir, a directory inside

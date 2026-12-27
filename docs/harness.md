@@ -417,12 +417,12 @@ reviewer or not. qory checks the text of the frontmatter, line by line, so that 
 reader reads the entry's name. A line in the body stops nothing.
 
 The checks of a reviewer run before the stops of every agent. A reviewer whose line 1 is
-not exactly `---`, whose frontmatter or entry name has a `---`, or whose frontmatter has a
-merge key `<<` gets `Fix the frontmatter of the reviewer agent <path>, then run again` in
-place of `Write --- alone on line 1 of the agent <path>`, `Remove the --- from the
-frontmatter of the agent <path>` or `Rename the agent <path> to a name with no ---`. The
-stops for spaces after `---` on line 1, for a `<<` in a value and for the `name` lines
-keep their line, with `reviewer agent` in place of `agent`.
+not exactly `---`, whose frontmatter or entry name has a `---`, or whose frontmatter has
+a merge key `<<` gets `Fix the frontmatter of the reviewer agent <path>: <what to do>,
+then run again` in place of `Write --- alone on line 1 of the agent <path>`, `Remove the
+--- from the frontmatter of the agent <path>` or `Rename the agent <path> to a name with
+no ---`. The stops for spaces after `---` on line 1, for a `<<` in a value and for the
+`name` lines keep their line, with `reviewer agent` in place of `agent`.
 
 In a stack with a `review_group`, the `permissionMode` of every agent on Claude Code is
 missing, `default`, `dontAsk` or `plan`, because a review session can start any agent. Any

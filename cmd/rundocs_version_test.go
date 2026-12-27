@@ -210,24 +210,24 @@ func TestARunCodeAtItsBranchHeadComposesTheHead(t *testing.T) {
 
 // TestARunCodeAtACommitTheServerLacksStops is a run from a run code whose documents set
 // a commit the run's repository does not have: the run stops before the compose, exit
-// 1, with the line that starts with taking the work item in again, and no password.
+// 1, with the cause, and no password.
 func TestARunCodeAtACommitTheServerLacksStops(t *testing.T) {
 	h, _, _, _ := versionRepository(t)
 	out, err, n, _ := runAtVersion(t, h, "", "0123456789abcdef0123456789abcdef01234567")
 	if cmd.ExitCode(err) != 1 || !n.stoppedBeforeJoin() {
 		t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", err, cmd.ExitCode(err), out)
 	}
-	wants(t, out, "\nqory run: take the work item in again in Qory Apiary: the commit 0123456789ab that the run's documents set is not on acme/site on git.test. The fetch through the run's gateway failed: ", "; the code is used\n")
+	wants(t, out, "\nqory run: The commit 0123456789ab that the run's documents set is not on acme/site on git.test. The fetch through the run's gateway failed: ", "; the code is used\n")
 	lacks(t, out, "qory run: composed ")
 	h.noPassword(t, out)
 }
 
-// TestARunCodeWhoseFetchFailsSendsThePersonToANewTakeIn is a run from a run code whose
+// TestARunCodeWhoseFetchFailsHasTheCauseAlone is a run from a run code whose
 // read target is not on the server, at a commit of the target and with no target_version:
-// the run stops before the compose, exit 1, and the fix of the whole line is a new take-in,
-// since the code is used.
-func TestARunCodeWhoseFetchFailsSendsThePersonToANewTakeIn(t *testing.T) {
-	const head = "\nqory run: add a credential for git.test that reads acme/missing to the run configuration, then take the work item in again in Qory Apiary: the fetch of acme/missing through the run's gateway failed: "
+// the run stops before the compose, exit 1, and the line has the cause
+// with no fix.
+func TestARunCodeWhoseFetchFailsHasTheCauseAlone(t *testing.T) {
+	const head = "\nqory run: The fetch of acme/missing from git.test through the run's gateway failed: "
 	for name, version := range map[string]func(first string) string{
 		"at a commit": func(first string) string { return first },
 		"no version":  func(string) string { return "" },

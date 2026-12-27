@@ -715,7 +715,7 @@ func TestAMissingDefaultImageStopsARunWithPushChecks(t *testing.T) {
 	if setUp || joined || slices.Contains(r.calls, "set run API check") {
 		t.Errorf("the run went on: %v, set up %v, joined %v", r.calls, setUp, joined)
 	}
-	wants(t, r.out, "qory run: Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image example.com/agent:1; the code is used\n")
+	wants(t, r.out, "qory run: The engine does not have the wall's default image, which push checks run in.\n  The image is example.com/agent:1; the code is used\n")
 	if got := checkLog(t, log); got != "" {
 		t.Errorf("a check's container ran:\n%s", got)
 	}
@@ -835,7 +835,7 @@ func TestACheckThatCannotBeSetStopsTheRun(t *testing.T) {
 	if slices.Contains(r.calls, "setup") || joined {
 		t.Errorf("the run went on after the failed set: %v, joined %v", r.calls, joined)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started; the code is used\n")
+	wants(t, r.out, "qory run: qory could not turn on the push checks, so the run stopped before the setup.\n  Turning on the push checks for the POSTs from behind the wall failed: Call SetRunAPICheck before Setup: the setup started; the code is used\n")
 }
 
 // TestThePushStepChecksItsVersion is a walled run whose harness declares a check for
@@ -858,7 +858,7 @@ func TestThePushStepChecksItsVersion(t *testing.T) {
 		t.Errorf("the push step ended %s, want failed\n%s", state, r.out)
 	}
 	wants(t, r.log(),
-		"qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: the version did not pass the check for pull-request\n"+
+		notStored+"the version did not pass the check for pull-request\n"+
 			"qory run: The check for pull-request failed:\nqory run: pull-request.json: the title is not the work item's\n")
 	if strings.Contains(r.log(), "push again") || strings.Count(r.out, "The check for pull-request failed:") != 1 {
 		t.Errorf("the step's lines have \"push again\", or the check's line not once:\n%s", r.out)
@@ -931,7 +931,7 @@ func TestAHomeWhosePushChecksDoNotReadStopsTheRun(t *testing.T) {
 	if setUp || joined {
 		t.Errorf("the setup ran %v, the agent ran %v, want neither", setUp, joined)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary, so that the new run composes the harness again.\n  The push checks in "+file+" could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input; the code is used\n")
+	wants(t, r.out, "qory run: The push checks in "+file+" could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input; the code is used\n")
 	if got := checkLog(t, log); got != "" {
 		t.Errorf("a check's container ran:\n%s", got)
 	}
@@ -1046,7 +1046,7 @@ func TestARunAPIThatFailsStopsARunWithPushChecks(t *testing.T) {
 	if joined || slices.Contains(r.calls, "setup") || slices.Contains(r.calls, "set run API check") {
 		t.Errorf("the run went on: %v, joined %v", r.calls, joined)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used\n")
+	wants(t, r.out, "qory run: The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used\n")
 }
 
 // TestAWritableMountInTheHomeStopsARunCodeWithPushChecks is a walled run from a run code
@@ -1075,7 +1075,7 @@ func TestAWritableMountInTheHomeStopsARunCodeWithPushChecks(t *testing.T) {
 		if joined || slices.Contains(r.calls, "setup") {
 			t.Errorf("--mount %s: the run went on: %v, joined %v", mount, r.calls, joined)
 		}
-		want := "Mount " + mount + " read-only, or move it out of the harness home, for a walled run with push checks. The agent could change the push checks through it; the code is used"
+		want := "The mount " + mount + " is writable and lies in the harness home, so the agent could change the push checks; the code is used"
 		if r.err == nil || r.err.Error() != want {
 			t.Errorf("--mount %s: %v, want %q\n%s", mount, r.err, want, r.out)
 		}

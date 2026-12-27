@@ -166,10 +166,10 @@ func TestTheNextSessionRequestWaitsDoublingAndStopsAfterItsLimit(t *testing.T) {
 		t.Errorf("%d sends after %d waits", link.sends(), len(*waits))
 	}
 	first, _, _ := strings.Cut(err.Error(), "\n")
-	if first != "Check the gateway's connection to Qory Apiary, then take the work item in again." || len(first) > 100 {
+	if first != "The next-session request after session 2 had no successful response within 400ms." || len(first) > 100 {
 		t.Errorf("the first line is %q", first)
 	}
-	if !strings.Contains(err.Error(), "after session 2 had no successful response within 400ms") || !strings.Contains(err.Error(), "The gateway returned 503") {
+	if !strings.Contains(err.Error(), "The gateway returned 503") {
 		t.Errorf("the error is %q", err)
 	}
 }

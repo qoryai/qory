@@ -240,14 +240,13 @@ func (e *findingsTooLarge) Error() string {
 func findingsFileStop(err error, file, tail string) error {
 	var large *findingsTooLarge
 	if errors.As(err, &large) {
-		// previous_findings has the closed findings too, so only a new take in, which
-		// starts with no finding, makes it smaller.
-		fix := "Close findings of the work item in Qory Apiary, then start the stage again"
+		// previous_findings has the closed findings too, so closing findings makes it no
+		// smaller, and its stop is the cause alone.
+		cause := fmt.Sprintf("%s would have %d bytes, over the 64 MiB that a session reads, so %s", file, large.bytes, tail)
 		if file == "previous_findings" {
-			fix = "Take the work item in again in Qory Apiary"
+			return reviewStop(cause, "")
 		}
-		return reviewStop(fix,
-			fmt.Sprintf("%s would have %d bytes, over the 64 MiB that a session reads, so %s", file, large.bytes, tail))
+		return reviewStop("Close findings of the work item in Qory Apiary, then start the stage again", cause)
 	}
 	return reviewStop("The findings of the work item do not pass qory's checks, so "+tail, shownError(err))
 }

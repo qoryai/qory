@@ -86,7 +86,7 @@ func TestAWalledHomeIsTheRenderers(t *testing.T) {
 		t.Errorf("the run's folder has %d entries (%v)", len(entries), err)
 	}
 	stop := laterHomeStop(p, 2, "/r/example-home", errors.New("busy")).Error()
-	if want := "Remove the example home of session 1 by hand, then take the work item in again.\n  qory could not remove /r/example-home before session 2: busy" + codeUsed; stop != want {
+	if want := "qory could not remove the example home of session 1 before session 2.\n  The removal of /r/example-home failed: busy" + codeUsed; stop != want {
 		t.Errorf("got %q\nwant %q", stop, want)
 	}
 }

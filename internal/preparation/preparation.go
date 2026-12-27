@@ -65,32 +65,28 @@ const (
 const ForgeGitHub = "github.com"
 
 // The lines of a run from a run code for the fetch's lines that contain "run again". The code
-// is redeemed before the fetch, so the next run needs a new take-in. The steps on this
-// machine are for the person with a shell on it.
+// is redeemed before the fetch, and each line is the cause alone, since each member reads it on
+// the run page.
 const (
-	textNotFetchedFromCode    = "qory run: add a credential for %s that reads %s to the run configuration, then take the work item in again in Qory Apiary: the fetch of %s through the run's gateway failed: %s; the code is used"
-	textNotReachedFromCode    = "qory run: check that the run's policy allows %[1]s and that %[1]s is reachable, then take the work item in again in Qory Apiary: the fetch of %[2]s through the run's gateway failed: %[3]s; the code is used"
-	textNoBranchFromCode      = "qory run: give %s on %s a default branch with a commit, then take the work item in again in Qory Apiary: the fetch through the run's gateway failed: %s; the code is used"
-	textTreeFailedFromCode    = "qory run: check git on this machine, the working folder's .git, and each repository and .git above it, then take the work item in again in Qory Apiary: git failed: %s; the code is used"
-	textAboveFailedFromCode   = "qory run: check git on this machine, the working folder, and each repository and .git above it, then take the work item in again in Qory Apiary: git failed: %s; the code is used"
-	textGitFailedFromCode     = "qory run: check that git on this machine can read the working folder, then take the work item in again in Qory Apiary: git failed: %s; the code is used"
-	textLocalFromCode         = "qory run: check that this machine can read and write the working folder, then take the work item in again in Qory Apiary: the step failed: %s; the code is used"
-	textConfigKeyFromCode     = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree, or remove %s from %s first: qory fetches only into a repository whose configuration has only the keys git init writes, since git on this machine would use any other key, such as a filter, a proxy or http.sslVerify; the code is used"
-	textConfigNotFileFromCode = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree: the working folder's %s is not a regular file, and qory fetches only into a repository whose configuration it can read; the code is used"
-	textAlternatesFromCode    = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree: the working folder's .git has %s, which makes git read objects from outside the working folder; the code is used"
-	textGitLinkFromCode       = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree, or remove the link %s first: git would read and write through that link; the code is used"
-	textHardLinkFromCode      = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree, or remove the hard link %s first: a write to it would change another file; the code is used"
-	textGraftsFromCode        = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree: the working folder's .git has info/grafts, which gives commits other parents; the code is used"
-	textCommonDirFromCode     = "qory run: take the work item in again in Qory Apiary, and start its run in a new empty git working tree: the working folder's .git has a commondir file, which can point git at another repository; the code is used"
+	textNotFetchedFromCode    = "qory run: The fetch of %s from %s through the run's gateway failed: %s; the code is used"
+	textGitFailedFromCode     = "qory run: A git command in the run's working folder failed: %s; the code is used"
+	textLocalFromCode         = "qory run: A file operation of the run on the machine failed: %s; the code is used"
+	textConfigKeyFromCode     = "qory run: The working folder's repository has %s in %s, and qory fetches only into a repository whose configuration has only the keys git init writes; the code is used"
+	textConfigNotFileFromCode = "qory run: The working folder's %s is not a regular file, and qory fetches only into a repository whose configuration it can read; the code is used"
+	textAlternatesFromCode    = "qory run: The working folder's .git has %s, which makes git read objects from outside the working folder; the code is used"
+	textGitLinkFromCode       = "qory run: The working folder has the link %s, and git would read and write through that link; the code is used"
+	textHardLinkFromCode      = "qory run: The working folder has the hard link %s, and a write to that link would change another file; the code is used"
+	textGraftsFromCode        = "qory run: The working folder's .git has info/grafts, which gives commits other parents; the code is used"
+	textCommonDirFromCode     = "qory run: The working folder's .git has a commondir file, which can point git at another repository; the code is used"
 )
 
 // fromCodeLines is the line of a run from a run code for each line of a run from none.
 var fromCodeLines = map[string]string{
 	textNotFetched:    textNotFetchedFromCode,
-	textNotReached:    textNotReachedFromCode,
-	textNoBranch:      textNoBranchFromCode,
-	textTreeFailed:    textTreeFailedFromCode,
-	textAboveFailed:   textAboveFailedFromCode,
+	textNotReached:    textNotFetchedFromCode,
+	textNoBranch:      textNotFetchedFromCode,
+	textTreeFailed:    textGitFailedFromCode,
+	textAboveFailed:   textGitFailedFromCode,
 	textGitFailed:     textGitFailedFromCode,
 	textLocal:         textLocalFromCode,
 	textConfigKey:     textConfigKeyFromCode,
@@ -119,8 +115,8 @@ const (
 	// textSetupTooLong is the stop of [Prepare] on a list over its bound, which qory sets
 	// from the documents of a run code: the cause alone.
 	textSetupTooLong   = "qory run: The run's repository list is longer than %d bytes, so the setup did not start"
-	textNotFetched     = "qory run: add a credential for %s that reads %s to the run configuration, then run again. The fetch of %s through the run's gateway failed: %s"
-	textNotReached     = "qory run: check that the run's policy allows %[1]s and that %[1]s is reachable, then run again. The fetch of %[2]s through the run's gateway failed: %[3]s"
+	textNotFetched     = "qory run: add a credential for %[2]s that reads %[1]s to the run configuration, then run again. The fetch of %[1]s through the run's gateway failed: %[3]s"
+	textNotReached     = "qory run: check that the run's policy allows %[2]s and that %[2]s is reachable, then run again. The fetch of %[1]s through the run's gateway failed: %[3]s"
 	textNoBranch       = "qory run: give %s on %s a default branch with a commit, then run again. The fetch through the run's gateway failed: %s"
 	textKept           = "qory run: remove .qory/repositories from the working folder of %s: qory clones the further repositories there, and nothing is cloned over it"
 	textQoryNotDir     = "qory run: remove .qory from the working folder of %s: it is a file or a link, where qory clones the further repositories into a folder, and nothing is cloned over it"
@@ -162,8 +158,8 @@ const (
 	textFetchedReads    = "qory run: fetched %d read-only repositories in %s"
 	textFetchedAndRead  = "qory run: fetched %s at %s and 1 read-only repository in %s"
 	textFetchedAndReads = "qory run: fetched %s at %s and %d read-only repositories in %s"
-	textNoCommit        = "qory run: take the work item in again in Qory Apiary: the commit %[1]s that the run's documents set is not on %[2]s on %[3]s. The fetch through the run's gateway failed: %[4]s; the code is used"
-	textNoFetchByID     = "qory run: let %[3]s serve a fetch of a commit by its id, such as with git's uploadpack.allowReachableSHA1InWant, then take the work item in again in Qory Apiary: %[3]s does not serve the commit %[1]s of %[2]s by its id, or does not have it. The fetch through the run's gateway failed: %[4]s; the code is used"
+	textNoCommit        = "qory run: The commit %[1]s that the run's documents set is not on %[2]s on %[3]s. The fetch through the run's gateway failed: %[4]s; the code is used"
+	textNoFetchByID     = "qory run: %[3]s does not serve the commit %[1]s of %[2]s by its id, or does not have that commit. The fetch through the run's gateway failed: %[4]s; the code is used"
 	textNotCommitID     = "qory run: ask Qory Apiary's instance admin to check the adapter of the target: the run's documents set the target version %s, and qory fetches a target at a version only when the version is a commit id of 40 or 64 hex digits; the code is used"
 	// The lines of a list of a run from a run code that [Target.Repositories] stops on: the
 	// cause alone, since the run is a dispatched one. The first %s of textListNotPath and
@@ -1232,9 +1228,9 @@ func notFetched(path, system string, err error) error {
 	case !errors.As(err, &ge):
 		return lineOf(textNoBranch, shown, host, cause)
 	case proxygit.NoAccess.MatchString(ge.line):
-		return lineOf(textNotFetched, host, shown, shown, cause)
+		return lineOf(textNotFetched, shown, host, cause)
 	}
-	return lineOf(textNotReached, host, shown, cause)
+	return lineOf(textNotReached, shown, host, cause)
 }
 
 // notAtCommit is the line for a fetch of commit of path on system that failed with err:

@@ -247,7 +247,7 @@ func TestComposeRefusesAnEffortCodexAgentsDoNotTake(t *testing.T) {
 	root := tierCheckout(t)
 	tierModule(t, root, "codex", tierAgents, "tiers: {balanced: {model: example-model, effort: minimal}}")
 	_, err := run(t, "harness", "compose")
-	want := "set tier balanced's effort to one of none, low, medium, high, xhigh, max, ultra\nminimal is not one for codex agents (from qory.yaml)"
+	want := "Set tier balanced's effort to one of none, low, medium, high, xhigh, max, ultra.\n  Tier balanced's effort is minimal, which is not an effort of codex agents (from qory.yaml)"
 	if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
@@ -322,7 +322,7 @@ func TestComposeRefusesAnEffortCopilotAgentsDoNotTake(t *testing.T) {
 	root := tierCheckout(t)
 	tierModule(t, root, "copilot", tierAgents, "tiers: {thinking: {model: example-model, effort: ultra}}")
 	_, err := run(t, "harness", "compose")
-	want := "set tier thinking's effort to one of minimal, low, medium, high, xhigh, max\nultra is not one for copilot agents (from qory.yaml)"
+	want := "Set tier thinking's effort to one of minimal, low, medium, high, xhigh, max.\n  Tier thinking's effort is ultra, which is not an effort of copilot agents (from qory.yaml)"
 	if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
@@ -337,7 +337,7 @@ func TestComposeRefusesAnEffortClaudeAgentsDoNotTake(t *testing.T) {
 	root := tierCheckout(t)
 	tierModule(t, root, "claude", tierAgents, "tiers: {thinking: {model: claude-opus-5-5, effort: ultra}}")
 	_, err := run(t, "harness", "compose")
-	want := "set tier thinking's effort to one of low, medium, high, xhigh, max\nultra is not one for claude agents (from qory.yaml)"
+	want := "Set tier thinking's effort to one of low, medium, high, xhigh, max.\n  Tier thinking's effort is ultra, which is not an effort of claude agents (from qory.yaml)"
 	if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}

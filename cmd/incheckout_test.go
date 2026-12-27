@@ -50,9 +50,9 @@ func (k keyRun) stoppedOnHarness() bool {
 }
 
 // moduleRefusal is the line a run given a run key stops with for module name, listed in
-// the file at root by a path that resolves to dir, outside root.
-func moduleRefusal(name, root, file, dir string) string {
-	return "move module " + name + " into the checkout " + root + ", or give it a git source in " + file + ". A run given a run key reads a module that a file of the checkout lists only from inside the checkout, and " + dir + " is outside it"
+// the file by a path that resolves to dir, outside the checkout.
+func moduleRefusal(name, file, dir string) string {
+	return "A run given a run key reads a module that a file of the checkout lists only from inside the checkout, and module " + name + " of " + file + " is at " + dir + ", outside the checkout"
 }
 
 // TestARunKeyReadsModulesOnlyInsideTheCheckout is a checkout whose qory.yaml lists a
@@ -61,10 +61,6 @@ func moduleRefusal(name, root, file, dir string) string {
 // before the join, with exit 2.
 func TestARunKeyReadsModulesOnlyInsideTheCheckout(t *testing.T) {
 	root := newCheckout(t)
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	writeManifest(t, filepath.Join(root, "modules", "core"), "core")
 	outside := filepath.Join(tempDir(t), "extra")
 	writeManifest(t, outside, "extra")
@@ -78,7 +74,7 @@ func TestARunKeyReadsModulesOnlyInsideTheCheckout(t *testing.T) {
 	clearRuns(t, root)
 
 	out, err, n := inCheckoutRun(t, "claude")
-	if want := moduleRefusal("extra", realRoot, "qory.yaml", outside); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := moduleRefusal("extra", "qory.yaml", outside); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("a path outside: %v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
 	if !n.stoppedOnHarness() {
@@ -90,7 +86,7 @@ func TestARunKeyReadsModulesOnlyInsideTheCheckout(t *testing.T) {
 	}
 	writeOwnStack(t, root, stack+"modules/extra}\n")
 	out, err, n = inCheckoutRun(t, "claude")
-	if want := moduleRefusal("extra", realRoot, "qory.yaml", outside); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := moduleRefusal("extra", "qory.yaml", outside); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("a link that resolves outside: %v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
 	if !n.stoppedOnHarness() {
@@ -103,15 +99,11 @@ func TestARunKeyReadsModulesOnlyInsideTheCheckout(t *testing.T) {
 // reads the stack.
 func TestARunKeyReadsAnExtendedStackOnlyInsideTheCheckout(t *testing.T) {
 	root := newCheckout(t)
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := tempDir(t)
 	fakeLaunch(t, fakeRuntime(t))
 	writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\nextends: {path: "+base+"}\ntarget:\n  runtime: claude\n")
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "move the stack that qory.yaml extends into the checkout " + realRoot + ", or extend a git source. A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and " + base + " is outside it"
+	want := "A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and qory.yaml extends " + base + ", which is outside the checkout"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
@@ -146,10 +138,6 @@ func TestARunKeyReadsTheModulesOfAStackOutsideTheCheckout(t *testing.T) {
 // module.
 func TestARunKeyReadsAnExportOnlyInsideTheCheckout(t *testing.T) {
 	root := newCheckout(t)
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	outside := tempDir(t)
 	writeManifest(t, filepath.Join(outside, "x"), "x")
 	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
@@ -165,7 +153,7 @@ func TestARunKeyReadsAnExportOnlyInsideTheCheckout(t *testing.T) {
 	clearRuns(t, root)
 
 	out, err, n := inCheckoutRun(t, "claude")
-	if want := moduleRefusal("x", realRoot, "qory.yaml", filepath.Join(outside, "x")); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := moduleRefusal("x", "qory.yaml", filepath.Join(outside, "x")); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
 	if !n.stoppedOnHarness() {
@@ -178,10 +166,6 @@ func TestARunKeyReadsAnExportOnlyInsideTheCheckout(t *testing.T) {
 // a run key stops before it reads the stack.
 func TestARunKeyReadsAnExportedStackOnlyInsideTheCheckout(t *testing.T) {
 	root := newCheckout(t)
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	outside := tempDir(t)
 	writeFile(t, filepath.Join(outside, "web", "qory-stack.yaml"), "apiVersion: qory.dev/v1alpha1\nname: web\nextending:\n  kinds: [skills]\nmodules:\n  - name: core\n    source: {path: core}\n")
 	writeManifest(t, filepath.Join(outside, "web", "core"), "core")
@@ -198,7 +182,7 @@ func TestARunKeyReadsAnExportedStackOnlyInsideTheCheckout(t *testing.T) {
 	clearRuns(t, root)
 
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "move the stack that qory.yaml extends into the checkout " + realRoot + ", or extend a git source. A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and " + filepath.Join(outside, "web") + " is outside it"
+	want := "A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and qory.yaml extends " + filepath.Join(outside, "web") + ", which is outside the checkout"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
@@ -345,7 +329,7 @@ func TestARunKeyReadsTheCheckoutsDocumentOnlyInsideTheCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "replace the link qory.yaml with a file inside the checkout " + realRoot + ". A run given a run key reads the document of the checkout only from inside the checkout, and qory.yaml links to " + doc + ", which is outside it"
+	want := "Replace the link qory.yaml with a file inside the checkout " + realRoot + ".\n  A run given a run key reads the document of the checkout only from inside the checkout, and qory.yaml links to " + doc + ", which is outside the checkout"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
@@ -472,10 +456,6 @@ func TestARunKeyReadsTheFilesOfAModuleOnlyInsideTheCheckout(t *testing.T) {
 		{"a directory", "skills", filepath.Join(outside, "skills")},
 	} {
 		root := newCheckout(t)
-		realRoot, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			t.Fatal(err)
-		}
 		fakeLaunch(t, fakeRuntime(t))
 		core := filepath.Join(root, "modules", "core")
 		if c.link != "qory-module.yaml" {
@@ -490,7 +470,7 @@ func TestARunKeyReadsTheFilesOfAModuleOnlyInsideTheCheckout(t *testing.T) {
 		writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: core\n")
 		out, err, n := inCheckoutRun(t, "claude")
 		link := filepath.Join("modules", "core", c.link)
-		want := "replace the link " + link + " with a file inside the checkout " + realRoot + ". A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and " + link + " links to " + c.target + ", which is outside it"
+		want := "A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and " + link + " links to " + c.target + ", which is outside the checkout"
 		if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 			t.Errorf("%s: %v (exit %d), want %q\n%s", c.name, err, cmd.ExitCode(err), want, out)
 		}
@@ -513,10 +493,6 @@ func TestARunKeyNamesTheLinkThatLeadsOutside(t *testing.T) {
 		{"a stack file", "extends: {path: lib}\ntarget:\n  runtime: claude\n", filepath.Join("lib", "qory-stack.yaml"), filepath.Join(outside, "qory-stack.yaml")},
 	} {
 		root := newCheckout(t)
-		realRoot, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			t.Fatal(err)
-		}
 		fakeLaunch(t, fakeRuntime(t))
 		writeManifest(t, filepath.Join(root, "lib", "modules", "x"), "x")
 		if err := os.Symlink(c.target, filepath.Join(root, c.link)); err != nil {
@@ -524,7 +500,7 @@ func TestARunKeyNamesTheLinkThatLeadsOutside(t *testing.T) {
 		}
 		writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\n"+c.stack)
 		out, err, n := inCheckoutRun(t, "claude")
-		want := "replace the link " + c.link + " with a file inside the checkout " + realRoot + ". A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and " + c.link + " links to " + c.target + ", which is outside it"
+		want := "A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and " + c.link + " links to " + c.target + ", which is outside the checkout"
 		if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 			t.Errorf("%s: %v (exit %d), want %q\n%s", c.name, err, cmd.ExitCode(err), want, out)
 		}
@@ -569,7 +545,7 @@ func TestARunKeyReadsNoConfigurationThroughALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "replace the link qory.yaml with a file inside the checkout " + realRoot + ". A run given a run key reads the configuration of the checkout only from inside the checkout, and qory.yaml links to " + elsewhere + ", which is outside it"
+	want := "Replace the link qory.yaml with a file inside the checkout " + realRoot + ".\n  A run given a run key reads the configuration of the checkout only from inside the checkout, and qory.yaml links to " + elsewhere + ", which is outside the checkout"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
@@ -598,7 +574,7 @@ func TestARunKeyReadsNoStackThroughALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "replace the link qory-stack.yaml with a file inside the checkout " + realRoot + ". A run given a run key reads the document of the checkout only from inside the checkout, and qory-stack.yaml links to " + elsewhere + ", which is outside it"
+	want := "Replace the link qory-stack.yaml with a file inside the checkout " + realRoot + ".\n  A run given a run key reads the document of the checkout only from inside the checkout, and qory-stack.yaml links to " + elsewhere + ", which is outside the checkout"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
@@ -630,9 +606,10 @@ func yamlPath(path string) string {
 // TestARunKeyQuotesAPlaceOutsideTheCheckout is a checkout whose qory.yaml extends a stack,
 // or lists a module, by a path outside the checkout, and one whose qory.yaml is a link to a
 // file outside it, beside a qory-stack.yaml and alone, each place with a newline and an
-// escape byte in its name: a run given a run key stops with the place quoted, on one line.
+// escape byte in its name: a run given a run key stops with the place quoted. The check of a
+// link of the checkout comes before the run opens, so its stop has the fix too.
 func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
-	const ownLink = "replace the link qory.yaml with a file inside the checkout "
+	const ownLink = "Replace the link qory.yaml with a file inside the checkout "
 	for _, c := range []struct {
 		name  string
 		setup func(t *testing.T, root, odd string)
@@ -644,13 +621,13 @@ func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
 			}
 			writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\nextends: {path: "+yamlPath(odd)+"}\ntarget:\n  runtime: claude\n")
 		}, func(realRoot, odd string) string {
-			return "move the stack that qory.yaml extends into the checkout " + realRoot + ", or extend a git source. A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and " + strconv.Quote(odd) + " is outside it"
+			return "A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and qory.yaml extends " + strconv.Quote(odd) + ", which is outside the checkout"
 		}},
 		{"a module", func(t *testing.T, root, odd string) {
 			writeManifest(t, odd, "extra")
 			writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: extra\n    source: {path: "+yamlPath(odd)+"}\n")
 		}, func(realRoot, odd string) string {
-			return moduleRefusal("extra", realRoot, "qory.yaml", strconv.Quote(odd))
+			return moduleRefusal("extra", "qory.yaml", strconv.Quote(odd))
 		}},
 		{"a configuration link", func(t *testing.T, root, odd string) {
 			writeFile(t, filepath.Join(root, "qory-stack.yaml"), "apiVersion: qory.dev/v1alpha1\nname: app\nextending:\n  kinds: [skills]\n")
@@ -659,7 +636,7 @@ func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, func(realRoot, odd string) string {
-			return ownLink + realRoot + ". A run given a run key reads the configuration of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside it"
+			return ownLink + realRoot + ".\n  A run given a run key reads the configuration of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside the checkout"
 		}},
 		{"a document link", func(t *testing.T, root, odd string) {
 			writeFile(t, odd, ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\n"))
@@ -667,7 +644,7 @@ func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, func(realRoot, odd string) string {
-			return ownLink + realRoot + ". A run given a run key reads the document of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside it"
+			return ownLink + realRoot + ".\n  A run given a run key reads the document of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside the checkout"
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -683,8 +660,8 @@ func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
 			if want := c.want(realRoot, odd); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 				t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 			}
-			if err != nil && (strings.Contains(err.Error(), "\n") || strings.ContainsRune(err.Error(), '\x1b')) {
-				t.Errorf("the stop %q is not one line with no escape byte", err)
+			if err != nil && strings.ContainsRune(err.Error(), '\x1b') {
+				t.Errorf("the stop %q has an escape byte", err)
 			}
 		})
 	}

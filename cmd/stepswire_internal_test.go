@@ -130,11 +130,11 @@ func TestStepFoldersOutsideEveryBoundFolder(t *testing.T) {
 		spec.Dir = t.TempDir()
 		bound(sc, spec)
 		_, err := runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(string) {})
-		if err == nil || !strings.HasPrefix(err.Error(), "Bind no folder that holds ") || len(sc.run.specs) != 0 {
+		if err == nil || !strings.HasPrefix(err.Error(), "A folder that the run binds overlaps the folder of the steps before the session.\n  The steps before the session run in ") || len(sc.run.specs) != 0 {
 			t.Errorf("%s: %v after %d steps, want the stop before any", name, err, len(sc.run.specs))
 			continue
 		}
-		if !strings.HasSuffix(err.Error(), ", which contains it; the code is used") {
+		if !strings.HasSuffix(err.Error(), ", which contains that folder; the code is used") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -190,7 +190,7 @@ func TestStepClonesInAFolderWithASpace(t *testing.T) {
 	spec.Dir = t.TempDir()
 	spec.Mounts = []wall.Mount{{Path: filepath.Dir(sc.s.clonesDir), ReadOnly: true}}
 	_, err = runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(string) {})
-	if err == nil || !strings.HasPrefix(err.Error(), "Bind no folder that holds \""+sc.s.clonesDir+"\"") || len(sc.run.specs) != 0 {
+	if err == nil || !strings.HasPrefix(err.Error(), "A folder that the run binds overlaps the folder of the steps before the session.\n  The steps before the session run in \""+sc.s.clonesDir+"\", outside every folder of the session, and the run binds ") || len(sc.run.specs) != 0 {
 		t.Errorf("a mount above the clones: %v after %d steps, want the stop before any", err, len(sc.run.specs))
 	}
 }

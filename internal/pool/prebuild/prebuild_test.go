@@ -1038,8 +1038,7 @@ func TestTheFetchRunsNoGitFromTheRunsFolder(t *testing.T) {
 	if err == nil || len(e.built) != 0 {
 		t.Fatalf("%v: want the fetch through the closed proxy port to fail", err)
 	}
-	// The run code of the run is used, so its work item is taken in again.
-	if !strings.Contains(err.Error(), ", then take the work item in again in Qory Apiary: the fetch of ") || !strings.HasSuffix(err.Error(), "; the code is used") {
+	if !strings.Contains(err.Error(), "The fetch of ") || !strings.HasSuffix(err.Error(), "; the code is used") {
 		t.Errorf("the line is %q", err)
 	}
 	if !strings.Contains(err.Error(), "acme/shop") {

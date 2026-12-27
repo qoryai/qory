@@ -141,7 +141,7 @@ func TestASessionThatKeepsNoWorkEndsItsContainersBeforeTheNextSessionRequest(t *
 		if requests != 0 {
 			t.Errorf("%d next-session requests, want none", requests)
 		}
-		wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  Session 2 could not start: the engine is gone.\n")
+		wants(t, r.out, "qory run: Session 2 could not start.\n  The removal of the setup container failed: the engine is gone.\n")
 	})
 	t.Run("container kept", func(t *testing.T) {
 		r, _, requests := run(t, true, nil)
@@ -149,7 +149,7 @@ func TestASessionThatKeepsNoWorkEndsItsContainersBeforeTheNextSessionRequest(t *
 		if requests != 0 {
 			t.Errorf("%d next-session requests, want none", requests)
 		}
-		wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so session 2 does not start; the code is used\n")
+		wants(t, r.out, "qory run: A container of the session may still run and write the working folder.\n  Because of that container, session 2 does not start; the code is used\n")
 	})
 }
 

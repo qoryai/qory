@@ -99,11 +99,9 @@ func TestTheKeyShapesStopsAreTheInputsStops(t *testing.T) {
 		want string
 	}{
 		"Qory Apiary, a file in the home": {inputsNotCopied(home, keyShapesFile, os.ErrExist),
-			"Remove key-shapes.json from the home or omit --home and harness.home, then take the work item in again.\n" +
-				"The home " + home + " has key-shapes.json, where qory writes the run's files. With no --home or harness.home, a run gets a home for that run alone" + codeUsed},
+			"The run's home has key-shapes.json, where qory writes the run's files.\n  The home is " + home + codeUsed},
 		"Qory Apiary, the write failed": {inputsNotCopied(home, keyShapesFile, os.ErrPermission),
-			"Make the run's home writable for qory, then take the work item in again in Qory Apiary.\n" +
-				"Writing the run's files to " + path + " failed: permission denied" + codeUsed},
+			"qory could not write the run's files to the run's home.\n  Writing " + path + " failed: permission denied" + codeUsed},
 		"a person's run, a file in the home": {personsInputsNotCopied(home, keyShapesFile, os.ErrExist),
 			"Remove key-shapes.json from the harness home, then run the command again.\n" +
 				"The home " + home + " has key-shapes.json, where qory writes the run's files."},

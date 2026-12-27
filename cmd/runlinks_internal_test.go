@@ -68,10 +68,9 @@ func findsExcludeWithGit(gits []string) bool {
 
 // TestARunsLinkStepRefusesAForeignPathWithNoTrackedRead is a run whose module link goes
 // where the repository has a file, a folder or a link that it committed, unchanged, with
-// force off and on: the compose stops with the line that starts with its fix and says what
-// stands there, the path stays, and the verb with force would replace each of them. A
-// link's target with a newline and an escape byte is quoted, and a run with a run key and
-// no run code is not told to take a work item in again. No run with a run key reaches this
+// force off and on: the compose stops with the line that says what
+// stands there, after its fix for a run with a run key alone, the path stays, and the verb with force would replace each of them. A
+// link's target with a newline and an escape byte is quoted. No run with a run key reaches this
 // step today, see [composeOptions.inCheckout]'s guard; the test reaches it with places that
 // locateRun never returns. It pins that no git that reads what git tracks at the path, git
 // ls-files or git status --ignored, runs in the checkout, that with force on the link step
@@ -90,13 +89,13 @@ func TestARunsLinkStepRefusesAForeignPathWithNoTrackedRead(t *testing.T) {
 		want     string
 	}{
 		{"a file", map[string]string{"harness": "mine\n"}, nil, runLinkConfig, true,
-			textForeignInRunCode + "\n  harness is a file" + end + codeUsed},
+			"harness is a file" + end + codeUsed},
 		{"a folder", map[string]string{"harness/own.txt": "mine\n"}, nil, runLinkConfig, true,
-			textForeignInRunCode + "\n  harness is a folder" + end + codeUsed},
+			"harness is a folder" + end + codeUsed},
 		{"a link", nil, map[string]string{"harness": "elsewhere"}, runLinkConfig, true,
-			textForeignInRunCode + "\n  harness is a link to elsewhere" + end + codeUsed},
+			"harness is a link to elsewhere" + end + codeUsed},
 		{"a link to an odd target", nil, map[string]string{"harness": odd}, runLinkConfig, true,
-			textForeignInRunCode + "\n  harness is a link to " + strconv.Quote(odd) + end + codeUsed},
+			"harness is a link to " + strconv.Quote(odd) + end + codeUsed},
 		{"a link with a run key alone", nil, map[string]string{"harness": "elsewhere"}, runLinkConfig, false,
 			textForeignInRunKey + "\n  harness is a link to elsewhere" + end},
 	} {
@@ -233,11 +232,12 @@ func TestARunsLinkStepUnderForceRunsNoGit(t *testing.T) {
 		name     string
 		fromCode bool
 		fromFile bool // force from the user's qory.yaml, not from the option
-		fix      string
-		used     string
+		want     func(cause, at string) string
 	}{
-		{"a .git that is a file, from a run code", true, false, textGitFolderInRunCode, codeUsed},
-		{"a .git that is a file, with a run key alone and force from a file", false, true, textGitFolderInRunKey, ""},
+		{"a .git that is a file, from a run code", true, false, func(cause, _ string) string { return cause + codeUsed }},
+		{"a .git that is a file, with a run key alone and force from a file", false, true, func(cause, at string) string {
+			return textGitFolderInRunKey + "\n  " + cause + "\n  harness.force is in " + at + "."
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			checkout := realPath(t.TempDir())
@@ -256,14 +256,14 @@ func TestARunsLinkStepUnderForceRunsNoGit(t *testing.T) {
 			if c.fromFile {
 				file := filepath.Join(configHome, "qory", "qory.yaml")
 				hookFile(t, configHome, "qory/qory.yaml", "apiVersion: qory.dev/v1alpha1\nharness:\n  force: true\n")
-				at = "\n  harness.force is in " + exports.HidePath(ui.Short(file, checkout)) + "."
+				at = exports.HidePath(ui.Short(file, checkout))
 			} else {
 				on := true
 				force = &on
 			}
 			log := gitLog(t)
 			err := linkCompose(t, checkout, filepath.Join(t.TempDir(), "home"), keyedRun(force, c.fromCode))
-			want := c.fix + "\n  .git is not a folder, and under force a run writes to .git only when it is the plain folder of a clone" + c.used + at
+			want := c.want(".git is not a folder, and under force a run writes to .git only when .git is the plain folder of a clone", at)
 			if err == nil || err.Error() != want {
 				t.Fatalf("got %v\nwant %q", err, want)
 			}
@@ -287,7 +287,7 @@ func TestARunsLinkStepUnderForceRunsNoGit(t *testing.T) {
 
 // TestARunsLinkRefusalSaysWhatItCanTell is the run's refusal of its link step for a path
 // that the step finds under a folder that is a link, for a path outside the checkout, and
-// for a path that is gone: each gets the run's line, with the fix first, and a path with a
+// for a path that is gone: each gets the run's line, the cause alone, and a path with a
 // newline and an escape byte is quoted.
 func TestARunsLinkRefusalSaysWhatItCanTell(t *testing.T) {
 	root := realPath(t.TempDir())
@@ -298,15 +298,15 @@ func TestARunsLinkRefusalSaysWhatItCanTell(t *testing.T) {
 		want    string
 	}{
 		{"under a linked folder", render.ForeignPathError{Path: filepath.Join(root, ".claude", "skills"), Above: true},
-			"  .claude/skills is under a folder that is a link"},
+			".claude/skills is under a folder that is a link"},
 		{"outside the checkout", render.ForeignPathError{Path: "/elsewhere/skills"},
-			"  /elsewhere/skills is in the way"},
+			"/elsewhere/skills is in the way"},
 		{"an odd path that is gone", render.ForeignPathError{Path: filepath.Join(root, "x\n\x1b[31m")},
-			"  " + strconv.Quote("x\n\x1b[31m") + " is in the way"},
+			strconv.Quote("x\n\x1b[31m") + " is in the way"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := foreignInRun(&c.foreign, root, codeUsed)
-			if want := textForeignInRunCode + "\n" + c.want + end + codeUsed; err.Error() != want {
+			if want := c.want + end + codeUsed; err.Error() != want {
 				t.Errorf("got %q\nwant %q", err, want)
 			}
 		})

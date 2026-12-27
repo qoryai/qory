@@ -15,24 +15,24 @@ import (
 )
 
 // The stops of a workflow that declares before_session, see [stack.BeforeSession]. Each
-// starts with its fix. The FromCode texts are those of a run from a run code, which ends
-// with [codeUsed]: the run starts again only from the new run code that taking the work
-// item in again makes. The three stops of a later session, see [beforeSessionLater], and
-// textBeforeSessionPinWritten end with [codeUsed] too: only a run from a run code has a
-// later session or a stage that writes types.
+// starts with its fix, except the FromCode texts, those of a run from a run code: the cause
+// alone, since each member reads it on the run page, with the end [codeUsed]. The three
+// stops of a later session, see [beforeSessionLater], and textBeforeSessionPinWritten end
+// with [codeUsed] too: only a run from a run code has a later session or a stage that
+// writes types.
 const (
 	textBeforeSessionNoWall                 = "Run again with --wall docker, or set wall.adapter to docker in forager.yaml.\n  The workflow %s has steps before its session, which need the docker wall, and this run has no wall."
-	textBeforeSessionNoWallFromCode         = "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  wall.adapter is in forager.yaml on this machine. The workflow %s has steps before its session, which need the docker wall" + codeUsed
+	textBeforeSessionNoWallFromCode         = "This run has no wall, and the steps before the session need the docker wall.\n  The workflow %s has steps before its session" + codeUsed
 	textBeforeSessionSetupInside            = "Set wall.setup to outside in forager.yaml, or remove it, and run again.\n  The workflow %s has steps before its session, and they cannot run while wall.setup is inside."
-	textBeforeSessionSetupInsideFromCode    = "Set wall.setup to outside, then take the work item in again in Qory Apiary.\n  wall.setup is in forager.yaml on this machine. The workflow %s has steps before its session, and they cannot run while wall.setup is inside" + codeUsed
+	textBeforeSessionSetupInsideFromCode    = "The steps before the session cannot run while wall.setup is inside.\n  The workflow %s has steps before its session" + codeUsed
 	textBeforeSessionLater                  = "Declare this workflow's before_session on the workflow of session 1 too.\n  The workflow %s has steps before its session and starts as session %d, and the steps run before session 1 only, where this run ran none" + codeUsed
 	textBeforeSessionOther                  = "Declare the same before_session on this workflow as on the workflow of session 1.\n  The workflow %s starts as session %d and reads the results of the steps before session 1, which ran from another before_session" + codeUsed
 	textBeforeSessionCommit                 = "Start the stage again from the work item in Qory Apiary.\n  The steps before session 1 ran on commit %s of %s, and session %d starts on commit %s, so the workflow %s would read results of another commit" + codeUsed
 	textBeforeSessionPinWritten             = "Remove the type of before_session.pinned_by from this stage's outputs in the process.\n  The workflow %s needs the approved version of %s, and this stage writes %s, so the workflow would read its newest version" + codeUsed
 	textBeforeSessionPinNotApproved         = "Approve a version of the artifact that this workflow needs, then run again.\n  The workflow %s needs an approved version of %s, and the work item has none."
-	textBeforeSessionPinNotApprovedFromCode = "Approve a version of the artifact this workflow needs, then take the work item in again.\n  The workflow %s needs an approved version of %s in Qory Apiary, and the work item has none" + codeUsed
+	textBeforeSessionPinNotApprovedFromCode = "The work item has no approved version of an artifact that the workflow needs.\n  The workflow %s needs an approved version of %s in Qory Apiary" + codeUsed
 	textBeforeSessionPinSeveral             = "Withdraw all but one of the artifacts that this workflow needs, or approve one named main.\n  The workflow %s needs one approved version of %s, and the work item has approved versions of %d such artifacts, none named main."
-	textBeforeSessionPinSeveralFromCode     = "Withdraw all but one of the artifacts that this workflow needs, or approve one named main.\n  Then take the work item in again in Qory Apiary. The workflow %s needs one approved version of %s, and the work item has approved versions of %d such artifacts, none named main" + codeUsed
+	textBeforeSessionPinSeveralFromCode     = "The work item has several approved artifacts where the workflow needs one.\n  The workflow %s needs one approved version of %s, and the work item has approved versions of %d such artifacts, none named main" + codeUsed
 )
 
 // beforeSessionWall stops a run of the workflow name whose entry in workflows, the

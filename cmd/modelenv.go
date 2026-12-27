@@ -20,9 +20,9 @@ import (
 	"github.com/qoryai/qory/internal/ui"
 )
 
-// modelVariablesError is the refusal of the model variables a compose found: one line per
-// variable and place, then the [render.ModelCheck.Why] of each runtime checked that has
-// one.
+// modelVariablesError is the refusal of the model variables a compose found: a fix line
+// and a cause line per variable and place, then the [render.ModelCheck.Why] of each
+// runtime checked that has one.
 type modelVariablesError struct{ lines []string }
 
 func (e *modelVariablesError) Error() string { return strings.Join(e.lines, "\n") }
@@ -55,7 +55,7 @@ func checkModelVariables(res *compose.Result, conf config.Config, runtimes []ren
 	}
 	var lines []string
 	add := func(key, place string) {
-		lines = append(lines, "Remove "+key+" from "+place+".")
+		lines = append(lines, "Remove "+key+" from "+place+".\n  "+place+" sets "+key+", a model variable.")
 	}
 	for _, rt := range checked {
 		s, ok := rt.(render.EnvSetter)
@@ -75,7 +75,7 @@ func checkModelVariables(res *compose.Result, conf config.Config, runtimes []ren
 	// The configuration's env line has the variable alone; the other lines have the key
 	// under env.
 	for _, name := range modelNames(shared, conf.Env) {
-		lines = append(lines, "Remove "+name+" from env in "+ui.Short(conf.Origin("env."+name), at.root)+".")
+		add(name, "env in "+ui.Short(conf.Origin("env."+name), at.root))
 	}
 	for _, rt := range checked {
 		if l, ok := conf.Launch[rt.Name()]; ok {
@@ -132,7 +132,8 @@ func checkModelVariables(res *compose.Result, conf config.Config, runtimes []ren
 			// value.
 			if f.place != f.shown || f.path == userSettings(mc, name) {
 				if u, inside := insideAny(steps, under); inside {
-					replace = append(replace, "Replace "+modulepkg.Escape(exports.Value(f.shown, false))+", a link into "+modulepkg.Escape(exports.Value(ui.Short(u, at.root), false))+", with a file. qory checks that file for model variables before the compose writes where the link points.")
+					link, into := modulepkg.Escape(exports.Value(f.shown, false)), modulepkg.Escape(exports.Value(ui.Short(u, at.root), false))
+					replace = append(replace, "Replace the link "+link+" with a file.\n  "+link+" is a link into "+into+", and qory checks "+link+" for model variables before the compose writes where the link points.")
 					continue
 				}
 			}
@@ -177,19 +178,21 @@ func checkConfigDir(res *compose.Result, conf config.Config, runtimes []render.R
 	}
 	configDir := c.ModelCheck().ConfigDir
 	title := runtimeTitle(rt)
-	module := " A module does not choose where " + title + " reads its user settings, because qory checks those settings for model variables."
 	var lines []string
+	remove := func(key, place string) {
+		lines = append(lines, "Remove "+key+" from "+place+".\n  "+place+" sets "+key+", and a module does not choose where "+title+" reads its user settings, because qory checks those settings for model variables.")
+	}
 	file, path := c.EnvAt()
 	fragment := "settings/" + rt.Name() + "/" + file
 	key := strings.Join(path, ".")
 	if _, ok := envIn(res.Settings[rt.Name()][file], path)[configDir]; ok {
-		lines = append(lines, "Remove "+key+"."+configDir+" from "+fragment+" in module "+accesskey.ShownName(res.SetBy(fragment+"/"+key+"."+configDir), false)+"."+module)
+		remove(key+"."+configDir, fragment+" in module "+accesskey.ShownName(res.SetBy(fragment+"/"+key+"."+configDir), false))
 	}
 	if m, ok := res.Exported[configDir]; ok {
-		lines = append(lines, "Remove env."+configDir+" from "+modulepkg.ManifestName+" in module "+accesskey.ShownName(m, false)+"."+module)
+		remove("env."+configDir, modulepkg.ManifestName+" in module "+accesskey.ShownName(m, false))
 	}
 	cannot := func(where, value string) {
-		lines = append(lines, "Set "+configDir+" in "+where+" to an absolute path outside the harness home. qory checks the "+title+" settings there for model variables, and cannot check "+modulepkg.Escape(exports.Value(value, false))+".")
+		lines = append(lines, "Set "+configDir+" in "+where+" to an absolute path outside the harness home.\n  "+configDir+" in "+where+" is "+modulepkg.Escape(exports.Value(value, false))+", and qory cannot check the "+title+" settings there for model variables.")
 	}
 	under := written(res, runtimes, at)
 	dir := filepath.Join(at.home, rt.Name())

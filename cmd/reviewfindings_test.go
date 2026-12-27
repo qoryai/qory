@@ -772,7 +772,7 @@ func TestAReviewJoinStopsWhenTheHistoryOfTheBasesIsNotRead(t *testing.T) {
 		t.Fatalf("%d joins, want session 1 alone\n%s", len(joins), r.out)
 	}
 	r.wantsClose(t, event.StateFailed, 1)
-	const want = "Run it again. If it stops again, take the work item in again: qory could not read the history between the two base commits of the review."
+	const want = "qory could not read the history between the two base commits, so the review did not start\n  "
 	if r.err == nil || !strings.HasPrefix(r.err.Error(), want) {
 		t.Errorf("the error is %v, want it to start with %q\n%s", r.err, want, r.out)
 	}

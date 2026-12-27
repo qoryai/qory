@@ -765,7 +765,8 @@ func TestSeveralRecordedHeadsOfCancelledRuns(t *testing.T) {
 }
 
 // TestTheTextsOfTheHeadCheckStartWithTheFix is line 1 of each refusal of the head check: at most
-// 100 characters with the prefix "qory run: ", and the fix first, as an instruction. Line 1 has no
+// 100 characters with the prefix "qory run: ", and the fix first, as an instruction, except the
+// read of the head, which has the cause alone. Line 1 has no
 // value of the run, so the branch with the longest name that the contract allows (qory/wi_ and 64
 // characters) does not change its length.
 func TestTheTextsOfTheHeadCheckStartWithTheFix(t *testing.T) {
@@ -774,7 +775,7 @@ func TestTheTextsOfTheHeadCheckStartWithTheFix(t *testing.T) {
 		"textHeadChanged":  {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40), Deletable: true}).Error(), "qory run: Set "},
 		"textHeadSet":      {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40)}).Error(), "qory run: Set "},
 		"textHeadMissing":  {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Expected: strings.Repeat("b", 40)}).Error(), "qory run: Create "},
-		"textHeadNoRead":   {fmt.Sprintf(textHeadNoRead, "acme/shop", "git.example.com", "cause"), "qory run: Take "},
+		"textHeadNoRead":   {fmt.Sprintf(textHeadNoRead, "acme/shop", "git.example.com", "cause"), "qory run: qory could not read the head of the branch, "},
 		"textOutboxCommit": {fmt.Sprintf(textOutboxCommitted, "git.example.com/acme/shop", strings.Repeat("a", 40), ".qory/outbox/pull-request/pull-request.json"), "qory run: Keep "},
 		"textListFailed":   {listFailed(false, WorkRepository{Path: "acme/shop"}, strings.Repeat("a", 40), strings.Repeat("b", 40), errors.New("cause")).Error(), "qory run: Start "},
 		"textListFromCode": {listFailed(true, WorkRepository{Path: "acme/shop"}, strings.Repeat("a", 40), strings.Repeat("b", 40), errors.New("cause")).Error(), "qory run: Start "},
@@ -789,14 +790,14 @@ func TestTheTextsOfTheHeadCheckStartWithTheFix(t *testing.T) {
 	}
 }
 
-// TestAnUnreadableHeadStopsThePushWithTheFixFirst is a read of the branch head that fails: the
-// check returns the whole text, with the fix on line 1, and the cause on the last line.
-func TestAnUnreadableHeadStopsThePushWithTheFixFirst(t *testing.T) {
+// TestAnUnreadableHeadStopsThePush is a read of the branch head that fails: the check returns
+// the whole text, with no fix, and the cause on the last line.
+func TestAnUnreadableHeadStopsThePush(t *testing.T) {
 	_, b := onBranch(t, "acme/shop")
 	read := func(context.Context, string, ...string) (string, error) { return "", errors.New("network down") }
 	_, err := checkHead(context.Background(), read, t.TempDir(), b, b.Repositories[0])
-	want := "qory run: Take the work item in again in Qory Apiary: the run's host proxy could not read the head.\n" +
-		"  qory could not read the head of the branch, so it pushed nothing.\n" +
+	want := "qory run: qory could not read the head of the branch, so qory pushed nothing.\n" +
+		"  The read through the run's host proxy failed.\n" +
 		"  Repository git.example.com/acme/shop.\n" +
 		"  Cause: network down; the code is used"
 	if err == nil || err.Error() != want {

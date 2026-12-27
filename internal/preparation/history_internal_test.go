@@ -232,7 +232,7 @@ func TestFetchHistoryStopsOnAFailedFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := fetchHistory(dir, b, b.Repositories[0], 2, 2000, added["acme/shop"][0])
-	want := "Take the work item in again: the fetch of the history of repository acme/shop failed.\n" +
+	want := "The fetch of the history of repository acme/shop failed.\n" +
 		"  git fetch below commit " + b.Repositories[0].Commit[:12] + " from git.example.com failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("got %v\nwant the prefix %s", err, want)
@@ -249,7 +249,7 @@ func TestAFailedFetchOfTheBranchHistoryStopsTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := fetchBranchHistory(context.Background(), dir, os.Environ(), b, testProxy)
-	want := "Take the work item in again: the fetch of the history of repository acme/shop failed.\n" +
+	want := "The fetch of the history of repository acme/shop failed.\n" +
 		"  git fetch below commit " + shop[3][:12] + " from git.example.com failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; the code is used") {
 		t.Errorf("got %v\nwant the prefix %s and the end ; the code is used", err, want)
@@ -350,7 +350,7 @@ func TestFetchHistoryStopsWhenAFurtherHeadMovedOnProtocolZero(t *testing.T) {
 	t.Cleanup(func() { protocols = old })
 	lib := b.Repositories[1]
 	missing, err := fetchHistory(dir, b, lib, 2, 2000, added["acme/lib"][0])
-	want := "Take the work item in again: the fetch of the history of repository acme/lib failed.\n" +
+	want := "The fetch of the history of repository acme/lib failed.\n" +
 		"  git fetch below commit " + lib.Commit[:12] + " from git.example.com failed: "
 	if missing != "" || err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "unadvertised object") {
 		t.Errorf("got %q, %v\nwant the prefix %s and git's line on an unadvertised object", missing, err, want)
