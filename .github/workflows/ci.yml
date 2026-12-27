@@ -11,6 +11,52 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Each test that skips without Docker, by name: the Docker tests job runs these alone,
+  # and fails when one of them does not pass. The Go tests job fails when a test skips
+  # for want of Docker and neither list has its name, or when a listed name skips no
+  # longer. It finds the tests by the text of their skip, so a new Docker test must keep
+  # one of the texts that the job's check looks for, such as "QORY_TEST_DOCKER=1 runs it".
+  DOCKER_TESTS: >-
+    TestACodexWithoutAWallRunsTheTrustedHooks
+    TestAHookRunsInARealContainer
+    TestARealContinuedReviewResumesInAnotherWorkingFolder
+    TestARealReadRunRemovesTheSetupContainerBeforeTheAgentStarts
+    TestARealRunKeepsTheAgentOutOfItsStartArtifacts
+    TestARealSetupRepositoryWithAFilterKeepsNoCopy
+    TestARealWallShowsAReviewerNoBashAndALockedCopy
+    TestARealWalledCodexContinuationResumesInItsFreshHome
+    TestARealWalledCodexReadRunHasItsHomeBound
+    TestARealWalledCodexRunReachesTheModelThroughTheGateway
+    TestARealWalledCodexRunStopsOnALinkAtEtcCodex
+    TestARealWalledCodexRunsAHookOfEtcCodexTurnedOff
+    TestARealWalledCodexRunsTheGuardHook
+    TestARealWalledWriteSessionCannotChangeItsHarnessHome
+    TestARealWriteRunInACopyBringsTheWorkBack
+    TestARealWriteRunRemovesTheSetupContainerBeforeThePush
+    TestARealWriteRunRunsNoFilterPlantedInASubmodule
+    TestAStepReachesTheAppOnLocalhostInARealContainer
+    TestAnAppThatEndsDuringACheckStopsTheStepsLeftInARealContainer
+    TestRunBehindARealWall
+    TestAWallImageWithoutNodeIsChecked
+    TestARealCheckRunsInTheEngine
+    TestARealScopeCheckCannotWriteItsInputsFile
+    TestARealScopeCheckWritesOnlyTheClone
+    TestBuildAddsTheToolsWithDocker
+    TestBuildWithDocker
+    TestToolsStepWithDocker
+    TestTrustBaseReadsTheAuthoritiesOfARealImage
+  # The Docker tests that the Docker tests job does not run. The job "Build behind a proxy
+  # that ends TLS" runs the first. The others also need a harness checkout, which the Docker
+  # tests job does not have.
+  OTHER_DOCKER_TESTS: >-
+    TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy
+    TestARealWalledCodexRunsTheReportsGuardOfTheHarness
+    TestTheHarnessScanFindsAKeyOfAShapeThatTheMachineAdds
+    TestTheHarnessScopeCheckOfAFolderReadsThatFoldersFiles
+    TestTheHarnessScopeCheckProvesAFastTrackKindOnAFreshClone
+    TestTheHarnessScopeCheckRunsOnAFreshClone
+
 jobs:
   test:
     # A pull request from this repository's next is skipped: each push to next runs
@@ -94,8 +140,33 @@ jobs:
       - name: Test
         # Every test runs on every push: many run git, and go's test cache does not see it.
         # The cmd package took 686 s on a developer machine, past go's default limit of 600 s
-        # per package.
-        run: go test -count=1 -timeout 30m ./...
+        # per package. The next step reads the skips from test.log; the job's log leaves out
+        # the lines of -v that only say a test started or passed.
+        shell: bash
+        run: |
+          go test -count=1 -v -timeout 30m ./... 2>&1 | tee "$RUNNER_TEMP/test.log" \
+            | grep -vE '^ *(=== (RUN|PAUSE|CONT|NAME)|--- PASS:) '
+
+      - name: Check that the lists have every Docker test
+        # A test that skips here for want of Docker runs nowhere unless DOCKER_TESTS or
+        # OTHER_DOCKER_TESTS has its name. The line of -v before a skip's text shows which
+        # test it is of.
+        shell: bash
+        run: |
+          awk 'match($0, /=== (RUN|CONT|NAME) +[^ ]+/) { split(substr($0, RSTART, RLENGTH), a, / +/); sub(/\/.*/, "", a[3]); test = a[3] }
+            /: (QORY_TEST_DOCKER=1 (runs it|and )|QORY_WALL_HELPER names no Linux build|no docker on the PATH)/ { print test }' \
+            "$RUNNER_TEMP/test.log" | sort -u > "$RUNNER_TEMP/skipped"
+          printf '%s\n' $DOCKER_TESTS $OTHER_DOCKER_TESTS | sort -u > "$RUNNER_TEMP/listed"
+          status=0
+          for name in $(comm -23 "$RUNNER_TEMP/skipped" "$RUNNER_TEMP/listed"); do
+            echo "::error::Add $name to DOCKER_TESTS in .github/workflows/ci.yml: it skips without Docker, and no job runs it"
+            status=1
+          done
+          for name in $(comm -13 "$RUNNER_TEMP/skipped" "$RUNNER_TEMP/listed"); do
+            echo "::error::Remove $name from the lists of Docker tests in .github/workflows/ci.yml: no test of that name skips without Docker"
+            status=1
+          done
+          exit $status
 
       - name: Build
         run: go build ./...
@@ -164,3 +235,104 @@ jobs:
           set -o pipefail
           go test -count=1 -v -timeout 30m -run '^TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy$' ./internal/prebuild/ | tee "$RUNNER_TEMP/proxy.log"
           grep -q '^--- PASS: TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy ' "$RUNNER_TEMP/proxy.log"
+
+  docker:
+    # The tests that start containers on a real engine: real walls, Codex in an image,
+    # the scope and push checks, the prebuild. The Go tests' container has no docker
+    # command and sets neither QORY_TEST_DOCKER nor QORY_WALL_HELPER, so they skip there.
+    # A pull request runs them; a push to main or next does not.
+    name: Docker tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # A pull request saves no cache.
+          cache: false
+
+      - name: Free disk for the images
+        # TestToolsStepWithDocker pulls Microsoft's universal image, 14 GiB, and builds on
+        # it. No step uses the folders removed here.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Make the test user, uid 1000, and its folder
+        # The tests run as uid 1000, the wall's user that they set: on Linux the engine
+        # does not map a bind's owner, so a run whose agent's uid differs from the
+        # checkout's owner cannot write its home or checkout. The checkout, go's caches
+        # and the tools are under /srv/qory, which that user owns.
+        run: |
+          # getent exits 2 when no user has uid 1000.
+          user=$(getent passwd 1000 | cut -d: -f1 || true)
+          if [ -z "$user" ]; then
+            sudo useradd --uid 1000 --user-group --no-create-home --home-dir /srv/qory qory-test
+            user=qory-test
+          fi
+          sudo usermod --append --groups docker "$user"
+          sudo mkdir -p /srv/qory
+          sudo cp -a "$GITHUB_WORKSPACE" /srv/qory/src
+          sudo chown -R "$user:" /srv/qory
+          echo "TEST_USER=$user" >> "$GITHUB_ENV"
+
+      - name: Pull and build the images the tests look for
+        # A test skips when the engine does not have one of these images. The tests build FROM
+        # alpine under its name at public.ecr.aws, and a build takes a tag that this engine
+        # has from here: Amazon's registry limits what a runner's address may pull. The other
+        # images come with the tests, by digest: Debian, Node and busybox from qoryai's public
+        # package, alpine from Docker Hub, and the development containers from
+        # mcr.microsoft.com. No pull needs a login.
+        run: |
+          alpine=alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+          python=python@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
+          docker pull --quiet "$alpine"
+          docker tag "$alpine" public.ecr.aws/docker/library/alpine:3.22
+          docker pull --quiet "$python"
+          docker tag "$python" python:3.13-slim
+          printf 'FROM %s\nRUN apk add --no-cache git\n' "$alpine" | docker build --tag qory-test-git -
+
+      - name: Install the devcontainer command
+        # The version and sum of images/prebuild/Dockerfile. The package has no
+        # dependencies.
+        run: |
+          version=$(sed -n 's/^ARG DEVCONTAINER_CLI_VERSION=//p' images/prebuild/Dockerfile)
+          sum=$(sed -n 's/^ARG DEVCONTAINER_CLI_SHA512=//p' images/prebuild/Dockerfile)
+          curl -fsSL -o /tmp/devcontainers-cli.tgz "https://registry.npmjs.org/@devcontainers/cli/-/cli-${version}.tgz"
+          echo "${sum}  /tmp/devcontainers-cli.tgz" | sha512sum -c -
+          sudo -u "$TEST_USER" env PATH="$PATH" HOME=/srv/qory \
+            npm install --global --prefix /srv/qory/devcontainer --offline --ignore-scripts --no-fund --no-audit --no-update-notifier /tmp/devcontainers-cli.tgz
+
+      - name: Test
+        # The helper is qory for Linux, static, as the wall mounts it into an image that
+        # may hold no loader. go's folders are set, as the tests build with another HOME. In
+        # place of the agent image, the one test that reads it here gets a Debian image that
+        # another test pulls. A skipped test passes too, so the step looks for each test's
+        # PASS line.
+        working-directory: /srv/qory/src
+        shell: bash
+        run: |
+          as_user() {
+            sudo -u "$TEST_USER" env PATH="/srv/qory/devcontainer/bin:$PATH" HOME=/srv/qory \
+              GOPATH=/srv/qory/go GOCACHE=/srv/qory/cache \
+              QORY_TEST_DOCKER=1 QORY_WALL_HELPER=/srv/qory/qory-linux \
+              QORY_TEST_GIT_IMAGE=qory-test-git \
+              QORY_TEST_AGENT_IMAGE=mcr.microsoft.com/devcontainers/base@sha256:38f9e6c291f054e3c868d95a5477cbfcf76c0fa7c218dda65dc6aa3fbfe06871 "$@"
+          }
+          as_user CGO_ENABLED=0 go build -o /srv/qory/qory-linux .
+          as_user go test -count=1 -v -timeout 50m ./cmd ./internal/... -run "^(${DOCKER_TESTS// /|})\$" 2>&1 | tee "$RUNNER_TEMP/docker-tests.log"
+          status=0
+          for name in $DOCKER_TESTS; do
+            grep -q "^--- PASS: $name " "$RUNNER_TEMP/docker-tests.log" || { echo "::error::$name did not run"; status=1; }
+          done
+          if grep -E '^ +--- SKIP: ' "$RUNNER_TEMP/docker-tests.log"; then
+            echo "::error::a subtest skipped"; status=1
+          fi
+          exit $status

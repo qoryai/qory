@@ -490,9 +490,9 @@ func OpenNowhere() (outcomes func() []session.Outcome, restore func()) {
 // AtGateway runs under a policy that selects it, and a run with no gateway resolves it
 // against the open's images, as that gateway does. Image returns what the gateway
 // answered, and OnImage, when not nil, gets each value Image returns. With Real set,
-// which needs AtGateway, the run's Setup, RemoveSetup and Join are those of the run at
-// that gateway, so they use a real wall, RunAPI refuses when that run refuses, and every
-// other call is the fake's.
+// which needs AtGateway, the run's Dir, Setup, RemoveSetup and Join are those of the
+// run at that gateway, so they use a real wall, RunAPI refuses when that run refuses, and
+// every other call is the fake's.
 type Nowhere struct {
 	System, Repositories string
 	// SessionSecrets are the names SessionSecrets returns, as the run configuration's
@@ -629,10 +629,10 @@ type StepEvent struct {
 	Step, ExitCode                int
 }
 
-// OpenNowhereWith is [OpenNowhere] for runs that have what n says. Each run's directory
-// is n.Dir, or a new temporary folder, which restore removes. Besides the outcomes, it
-// returns the calls the runs got, in order: "host proxy" for each HostProxy, "host
-// proxy closed" for each close of one, "push proxy" and "push proxy closed" for each
+// OpenNowhereWith is [OpenNowhere] for runs that have what n says. Without Real, each
+// run's directory is n.Dir, or a new temporary folder, which restore removes. Besides the
+// outcomes, it returns the calls the runs got, in order: "host proxy" for each HostProxy,
+// "host proxy closed" for each close of one, "push proxy" and "push proxy closed" for each
 // PushProxy and close of one, "stack proxy" and "stack proxy closed" for each
 // StackProxy and close of one, "set run API check", "fetch image", "switch image",
 // "setup", "remove setup" and "join".
@@ -1627,7 +1627,15 @@ func (n *nowhere) Repositories() string { return n.values.Repositories }
 func (n *nowhere) SessionSecrets() []string {
 	return slices.Clone(n.values.SessionSecrets)
 }
-func (n *nowhere) Dir() string { return n.dir }
+
+// Dir is the folder of the run's record: with Real, that of the run at the gateway in this
+// process, whose events qory reads the full suite's commit from.
+func (n *nowhere) Dir() string {
+	if n.values.Real {
+		return n.at.run.Dir()
+	}
+	return n.dir
+}
 
 // SetSetupLimit makes d the limit of a run's setup in place of 30 minutes, and returns
 // what restores it.

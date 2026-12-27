@@ -25,7 +25,8 @@ func stageTools(t *testing.T, dir string) (parsers, node string) {
 	_, _ = rand.Read(r[:])
 	tag := "qory-test-stage:" + hex.EncodeToString(r[:])
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", tag).Run() })
-	docker(t, "build", "--target", "parsers", "--tag", tag, filepath.Join("..", "..", "images", "agent"))
+	docker(t, "build", "--target", "parsers", "--build-arg", "FETCH_IMAGE="+debianImage, "--build-arg", "NODE_IMAGE="+nodeImage,
+		"--tag", tag, filepath.Join("..", "..", "images", "agent"))
 	c := docker(t, "create", tag)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", c).Run() })
 	parsers, node = filepath.Join(dir, "parsers"), filepath.Join(dir, "node")

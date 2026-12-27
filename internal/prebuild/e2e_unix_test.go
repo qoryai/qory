@@ -15,15 +15,18 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // The image the test pulls, Docker Hub's official one, named by the digest of its
 // multi-platform index.
 const (
 	alpineImage = "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
-	// debianImage is Debian 13 with no node program, the FETCH_IMAGE of images/agent.
-	debianImage = "public.ecr.aws/docker/library/debian:trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
-	debianBase  = "public.ecr.aws/docker/library/debian@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
+	// debianImage is Debian 13 with no node program, and nodeImage Node 24 on it: the
+	// FETCH_IMAGE and NODE_IMAGE of images/agent, as qoryai's public package has them.
+	debianImage = "ghcr.io/qoryai/ci-images:debian-trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
+	debianBase  = "ghcr.io/qoryai/ci-images@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a"
+	nodeImage   = "ghcr.io/qoryai/ci-images:node-24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe"
 )
 
 // docker runs docker and returns its standard output, failing the test when it fails.
@@ -165,6 +168,7 @@ func TestBuildWithDocker(t *testing.T) {
 		Repository: managed, User: "1234:2345", Tag: refusedTag, Name: name,
 		Helper: helper, SeedArgs: []string{"run", "seed"}, Env: append(os.Environ(), "DOCKER_CONFIG="+dockerConfigWithProxy), Out: &out, Log: &log,
 		Parsers: parsers, Node: node,
+		Runtimes: []runtimelist.Runtime{{Name: "claude", Title: "Claude Code", SystemConfig: []string{"/etc/claude-code"}}},
 	})
 	t.Logf("lines:\n%s", out.String())
 	var shown *prebuild.ShownError

@@ -92,7 +92,11 @@ func TestARealWallShowsAReviewerNoBashAndALockedCopy(t *testing.T) {
 	helper, image := realWallImage(t, "review-agent", reviewWallAgent)
 	files := maps.Clone(reviewFiles)
 	files["modules/hello/agents/code-reviewer.md"] = reviewerWithBash
-	p, _ := sharedPushRepoWith(t, files, reviewWorkflows, answerFor(2, "review-changes"), answerFor(3, "hello"))
+	// The gateway refuses a join that names a model key its fake Qory Apiary does not have.
+	noKey := func(answer string) string {
+		return strings.Replace(answer, `"model_provider_credential_name":"example-provider-2",`, "", 1)
+	}
+	p, _ := sharedPushRepoWith(t, files, reviewWorkflows, noKey(answerFor(2, "review-changes")), noKey(answerFor(3, "hello")))
 	p.real = true
 	p.gatewayServer = buildControl(t)
 	p.flags = []string{"--home", filepath.Join(tempDir(t), "home")}
