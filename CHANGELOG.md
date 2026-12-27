@@ -1724,9 +1724,9 @@ release may change what an existing document does, and states it under Upgrading
   leaves no report, qory posts nothing. A `report-<role>` finding of a reviewer that no file
   of the change needs is closed as fixed, only when the work item has a base for the target
   and the changed files were read in full.
-- A review session may record `passed` when the work item's last verdict is `passed`, from
-  the same workflow, in the current stage, on the commit that the session reviews. qory
-  then sends the verdict of the round too.
+- A review session may record `passed` when the last verdict of the same workflow is
+  `passed`, in the current stage, on the commit that the session reviews. qory then sends
+  the verdict of the round too.
 - The full suite raises or repeats the check finding `suite` when it is red, does not start or
   is stopped, and closes it when it is green, where qory posts the verdict of the suite.
 - On a Mac whose disk ignores letter case, qory keeps the step copies of a Verify session on
@@ -3404,6 +3404,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- After a return that changed no code, the review can record `passed` again without
+  starting its reviewers, also when a demo's verdict came after the review's. Before, all
+  reviewers started again. This needs a Qory Apiary that returns `verdicts` with the work item.
 - `qory run` with no wall starts on a Mac: it installs the Mac build of Claude Code or
   Codex from npm, with the same checks of npm's checksum and signature. Before, it
   installed the Linux build, which a Mac cannot start. A walled run on a Mac still

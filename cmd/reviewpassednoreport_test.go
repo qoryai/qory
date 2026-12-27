@@ -137,10 +137,11 @@ func TestAReviewJoinThatRecordsChangesRequestedWithNoReportGetsNoFindingsAndNoVe
 }
 
 // TestAReviewJoinChecksPassedAgainstTheHeadItReviews is a review session that records
-// passed while the work item's newest verdict is passed: the check of the run stores it
-// when that verdict is from the same workflow, in the stage st_a, the work item's, on the
-// commit that the session reviews, and refuses it, as without that verdict, on another
-// commit or from another workflow.
+// passed: the check of the run stores it when the newest verdict of the session's workflow
+// is passed, in the stage st_a, the work item's, on the commit that the session reviews,
+// also when another workflow's changes-requested came later. It refuses it, as without
+// that verdict, on another commit, with no verdict of the workflow, or after the
+// workflow's changes-requested.
 func TestAReviewJoinChecksPassedAgainstTheHeadItReviews(t *testing.T) {
 	type sent struct {
 		refusal *session.RunAPIRefusal
@@ -150,29 +151,37 @@ func TestAReviewJoinChecksPassedAgainstTheHeadItReviews(t *testing.T) {
 	var head string
 	_, r, _ := reviewSending(t, "", func(p *pushRepo, send func(string, []byte) (*session.RunAPIRefusal, error)) {
 		head = p.branchHead(t)
-		for _, c := range []struct{ name, draft, workflow string }{
-			{"the same head", head, "review-changes"},
-			{"another head", strings.Repeat("0", 40), "review-changes"},
-			{"another workflow", head, "build"},
+		given := func(verdict, draft, workflow string) string {
+			return fmt.Sprintf(`{"verdict":%q,"version":{"id":"vd_1","number":1},"draft_version":%q,"workflow":%q,"stage":"st_a"}`, verdict, draft, workflow)
+		}
+		demo := given("changes-requested", head, "record-demos")
+		for _, c := range []struct{ name, newest, list string }{
+			{"the same head", "passed", "[" + given("passed", head, "review-changes") + "]"},
+			{"a later verdict of another workflow", "changes-requested", "[" + demo + "," + given("passed", head, "review-changes") + "]"},
+			{"another head", "passed", "[" + given("passed", strings.Repeat("0", 40), "review-changes") + "]"},
+			{"another workflow", "passed", "[" + given("passed", head, "build") + "]"},
+			{"a later changes-requested", "changes-requested", "[" + given("changes-requested", head, "review-changes") + "]"},
 		} {
 			p.api.mu.Lock()
-			p.api.verdict, p.api.verdictExtra = "passed", fmt.Sprintf(`,"draft_version":%q,"workflow":%q,"stage":"st_a"`, c.draft, c.workflow)
+			p.api.verdict, p.api.verdictList = c.newest, c.list
 			p.api.mu.Unlock()
 			refusal, err := send("/verdict", []byte(passedBody))
 			got[c.name] = sent{refusal, err}
 		}
 		p.api.mu.Lock()
-		p.api.verdict, p.api.verdictExtra = "", ""
+		p.api.verdict, p.api.verdictList = "", ""
 		p.api.mu.Unlock()
 	})
 	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
 	if len(head) != 40 {
 		t.Fatalf("the branch head is %q, want a commit", head)
 	}
-	if s := got["the same head"]; s.err != nil || s.refusal != nil {
-		t.Errorf("the same head: the check returned the refusal %+v and the error %v, want neither", s.refusal, s.err)
+	for _, name := range []string{"the same head", "a later verdict of another workflow"} {
+		if s := got[name]; s.err != nil || s.refusal != nil {
+			t.Errorf("%s: the check returned the refusal %+v and the error %v, want neither", name, s.refusal, s.err)
+		}
 	}
-	for _, name := range []string{"another head", "another workflow"} {
+	for _, name := range []string{"another head", "another workflow", "a later changes-requested"} {
 		s := got[name]
 		if s.err != nil || s.refusal == nil || s.refusal.Status != http.StatusUnprocessableEntity ||
 			!strings.HasPrefix(s.refusal.Message, "Record changes-requested, escalate or no verdict: qory sends passed after the round.") {

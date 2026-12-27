@@ -284,12 +284,13 @@ type reviewedHead struct {
 	client                   *runapi.Client
 }
 
-// hadPassed reports whether the work item's newest verdict, read now, is passed, from a
-// session of the same workflow whose draft version is r.head, in the work item's current
-// stage, as [stageOf] reads it from the same response, and the checkout's HEAD is still
-// r.head. It is false for a nil r, an empty workflow, no client, a value it cannot read,
-// a draft_version, workflow or stage that is absent, null or not a string, and any value
-// that differs. The checkout's HEAD is never empty, so an empty r.head differs from it.
+// hadPassed reports whether the newest verdict of r.workflow on the work item, read now, is
+// passed, with r.head as its draft version, in the work item's current stage, as [stageOf]
+// reads it from the same response, and the checkout's HEAD is still r.head. A verdict of
+// another workflow does not count. It is false for a nil r, an empty workflow, no client,
+// a work item it cannot read, a response with no verdict of r.workflow, a member that is
+// absent, null or not a string, and any value that differs. The checkout's HEAD is never
+// empty, so an empty r.head differs from it.
 func (r *reviewedHead) hadPassed(ctx context.Context) bool {
 	if r == nil || r.workflow == "" || r.client == nil {
 		return false
@@ -298,17 +299,23 @@ func (r *reviewedHead) hadPassed(ctx context.Context) bool {
 		return false
 	}
 	snapshot, err := r.client.WorkItem(ctx)
-	if err != nil || snapshot.Verdict == nil || snapshot.Verdict.Verdict != runapi.VerdictPassed {
+	if err != nil {
 		return false
 	}
 	now, ok := stageOf(snapshot)
-	var draft, workflow, stage *string
-	if !ok || json.Unmarshal(snapshot.Verdict.DraftVersion, &draft) != nil ||
-		json.Unmarshal(snapshot.Verdict.Workflow, &workflow) != nil || json.Unmarshal(snapshot.Verdict.Stage, &stage) != nil {
+	if !ok {
 		return false
 	}
-	return draft != nil && *draft == r.head && workflow != nil && *workflow == r.workflow &&
-		stage != nil && *stage == now.id
+	is := func(member json.RawMessage, want string) bool {
+		var got *string
+		return json.Unmarshal(member, &got) == nil && got != nil && *got == want
+	}
+	for _, v := range snapshot.Verdicts {
+		if is(v.Workflow, r.workflow) {
+			return is(v.Verdict, runapi.VerdictPassed) && is(v.DraftVersion, r.head) && is(v.Stage, now.id)
+		}
+	}
+	return false
 }
 
 // current is the checker, nil before the load or for a home with no push check.

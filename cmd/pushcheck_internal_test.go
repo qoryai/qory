@@ -1034,10 +1034,11 @@ func TestAPushCheckGetsTheWorkflowOfTheSessionThatRuns(t *testing.T) {
 }
 
 // TestAReviewSessionRecordsPassedOnAHeadThatHadPassed is the verdict rule of a review
-// session: passed is stored only when the work item's newest verdict is passed, from the
-// same workflow, in the work item's current stage, on the head that the session reviews,
-// and the checkout's HEAD is still that head. Each other case keeps today's refusal, word for word, and changes-requested and
-// escalate need no read of the work item.
+// session: passed is stored only when the newest verdict of the session's workflow is
+// passed, in the work item's current stage, on the head that the session reviews, and the
+// checkout's HEAD is still that head. A later verdict of another workflow changes nothing.
+// Each other case keeps today's refusal, word for word, and changes-requested and escalate
+// need no read of the work item.
 func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 	const (
 		head     = "1111111111111111111111111111111111111111"
@@ -1060,7 +1061,7 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 	writeFile("HEAD", "ref: refs/heads/work\n")
 	writeFile("refs/heads/work", head+"\n")
 
-	var answer atomic.Value  // the verdict member of the work item, "" for a 500
+	var answer atomic.Value  // the work item's verdict members, "" for a 500
 	var current atomic.Value // the stage member of the work item
 	current.Store(`{"id":"st_verify","round":1,"rounds":3}`)
 	var reads atomic.Int32
@@ -1069,14 +1070,14 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/runs/run-1/work-item" {
 			t.Errorf("request %s %s", r.Method, r.URL.Path)
 		}
-		verdict := answer.Load().(string)
-		if verdict == "" {
+		verdicts := answer.Load().(string)
+		if verdicts == "" {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"version":1,"work_item":{"id":"wi_1","number":1,"url":"https://example.test/wi_1","take_in":{"number":1}},` +
-			`"run":{"id":"run-1","number":1},"stage":` + current.Load().(string) + `,"inputs":[],"outputs":[],"verdict":` + verdict + `}`))
+			`"run":{"id":"run-1","number":1},"stage":` + current.Load().(string) + `,"inputs":[],"outputs":[],` + verdicts + `}`))
 	}))
 	t.Cleanup(server.Close)
 	client, err := runapi.New(server.URL+"/v1/runs/run-1", server.Client())
@@ -1092,6 +1093,11 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 	today := pushcheck.ReviewVerdict(post("passed"), false)
 	if today == nil {
 		t.Fatal("a review session's passed is not refused without a passed head")
+	}
+	// of is the work item's members verdict and verdicts, with the newest verdict of each
+	// workflow, the newest first.
+	of := func(verdicts ...string) string {
+		return `"verdict":` + verdicts[0] + `,"verdicts":[` + strings.Join(verdicts, ",") + `]`
 	}
 	// given is a verdict of the stage st_verify, the work item's current stage, with
 	// draft_version and workflow left out when "".
@@ -1121,26 +1127,34 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 		}
 	}
 
-	answer.Store(given("passed", head, workflow))
+	answer.Store(of(given("passed", head, workflow)))
 	check("all three match", post("passed"), true)
 	check("all three match, a push of the type verdict", push, true)
+	answer.Store(of(given("changes-requested", head, "record-demos"), given("passed", head, workflow)))
+	check("another workflow's changes-requested came later", post("passed"), true)
+	check("another workflow's changes-requested came later, a push of the type verdict", push, true)
+	answer.Store(of(`{"verdict":7,"version":"av_2","draft_version":7,"workflow":7,"stage":7}`, given("passed", head, workflow)))
+	check("a later verdict whose members have another type", post("passed"), true)
+	answer.Store(of(given("passed", head, workflow)))
 	withStage := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","stage":{"id":"st_0000000001","reason":"One."}}`)}
 	if r, err := p.runAPICheck(context.Background(), withStage); err != nil || r == nil ||
 		r.Message != "Record the verdict with no stage: qory sends the verdict after the round.\n  The session sent a stage." {
 		t.Errorf("all three match, passed with a stage: got %+v, %v, want the line of the stage", r, err)
 	}
-	for _, c := range []struct{ what, verdict string }{
-		{"the verdict is changes-requested", given("changes-requested", head, workflow)},
-		{"the verdict is escalate", given("escalate", head, workflow)},
-		{"draft_version differs", given("passed", other, workflow)},
-		{"workflow differs", given("passed", head, "build")},
-		{"draft_version is absent", given("passed", "", workflow)},
-		{"workflow is absent", given("passed", head, "")},
-		{"both are absent", given("passed", "", "")},
-		{"the work item has no verdict", "null"},
+	for _, c := range []struct{ what, verdicts string }{
+		{"the workflow's changes-requested, after another workflow's passed", of(given("changes-requested", head, workflow), given("passed", head, "record-demos"))},
+		{"the workflow's passed on another commit, before another workflow's on the head", of(given("passed", head, "record-demos"), given("passed", other, workflow))},
+		{"the verdict is escalate", of(given("escalate", head, workflow))},
+		{"draft_version differs", of(given("passed", other, workflow))},
+		{"no verdict of the workflow", of(given("passed", head, "build"))},
+		{"draft_version is absent", of(given("passed", "", workflow))},
+		{"workflow is absent", of(given("passed", head, ""))},
+		{"both are absent", of(given("passed", "", ""))},
+		{"the work item has no verdict", `"verdict":null,"verdicts":[]`},
+		{"the response has no verdicts", `"verdict":` + given("passed", head, workflow)},
 		{"GET work-item fails", ""},
 	} {
-		answer.Store(c.verdict)
+		answer.Store(c.verdicts)
 		check(c.what, post("passed"), false)
 		check(c.what+", a push of the type verdict", push, false)
 	}
@@ -1171,18 +1185,18 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 		{"stage is empty", raw(sameHead, sameFlow, `""`)},
 		{"a passed of the Build stage, seen from the Verify stage", raw(sameHead, sameFlow, `"st_build"`)},
 	} {
-		answer.Store(c.verdict)
+		answer.Store(of(c.verdict))
 		check(c.what, post("passed"), false)
 		check(c.what+", a push of the type verdict", push, false)
 	}
 
-	answer.Store(given("passed", head, workflow))
+	answer.Store(of(given("passed", head, workflow)))
 	writeFile("refs/heads/work", other+"\n")
 	check("the checkout moved after the session started", post("passed"), false)
 	writeFile("refs/heads/work", head+"\n")
 	check("the checkout is back at the head", post("passed"), true)
 
-	answer.Store(raw(sameHead, sameFlow, verify))
+	answer.Store(of(raw(sameHead, sameFlow, verify)))
 	check("all three members as strings", post("passed"), true)
 	// The work item's stage is read as the review reads it: with no id or no valid round,
 	// no verdict is of the current stage.
@@ -1192,18 +1206,18 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 		{"the work item is in no stage", `{}`},
 	} {
 		current.Store(c.stage)
-		answer.Store(raw(sameHead, sameFlow, verify))
+		answer.Store(of(raw(sameHead, sameFlow, verify)))
 		check(c.what, post("passed"), false)
-		answer.Store(raw(sameHead, sameFlow, `""`))
+		answer.Store(of(raw(sameHead, sameFlow, `""`)))
 		check(c.what+", a verdict of the stage \"\"", post("passed"), false)
 	}
-	answer.Store(raw(sameHead, sameFlow, verify))
+	answer.Store(of(raw(sameHead, sameFlow, verify)))
 	current.Store(`{"id":"st_verify","round":1,"rounds":3}`)
 	check("the work item is back in the stage", post("passed"), true)
 
 	// A body that the rule refuses also on a head that had passed reads no work item, and
 	// changes-requested and escalate need none.
-	answer.Store(given("passed", head, workflow))
+	answer.Store(of(given("passed", head, workflow)))
 	reads.Store(0)
 	check("changes-requested", post("changes-requested"), true)
 	check("escalate", post("escalate"), true)
@@ -1238,13 +1252,13 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 	} {
 		p.joined()
 		p.joining(joinReviews, c.reviewed, "")
-		answer.Store(c.verdict)
+		answer.Store(of(c.verdict))
 		check(c.what, post("passed"), false)
 	}
 
 	p.joined()
 	p.joining(joinReviews, nil, "")
-	answer.Store(given("passed", head, workflow))
+	answer.Store(of(given("passed", head, workflow)))
 	check("a review session with no reviewed head", post("passed"), false)
 	p.joined()
 	p.joining(joinNone, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client}, "")
