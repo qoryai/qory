@@ -441,7 +441,7 @@ func TestALinkOnTheWayToAChangeRequestsFolderStopsItsReads(t *testing.T) {
 // reviewLinkStop is the stop of a review of acme/shop on the link link on the way to a
 // change request's folder.
 func reviewLinkStop(link string) string {
-	return "Take the work item in again in Qory Apiary: the check of repository acme/shop failed,\n  so the review did not start\n" +
+	return "The check of repository acme/shop failed, so the review did not start\n" +
 		"  It has the link " + link + ", and git would read and write through that link" + codeUsed
 }
 
@@ -528,7 +528,7 @@ func TestAFolderWithBothFileNamesOrALinkStopsTheRun(t *testing.T) {
 		t.Errorf("both names: %v", err)
 	}
 	err = read(t, map[string]string{"settings.yaml": text}, map[string]string{"qory.yaml": "settings.yaml"})
-	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "Make qory.yaml a regular file of at most 1 MiB in change request #35: ") ||
+	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "qory does not read qory.yaml of change request #35: ") ||
 		!strings.Contains(err.Error(), "as a link") {
 		t.Errorf("a link: %v", err)
 	}

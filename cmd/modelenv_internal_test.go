@@ -43,9 +43,13 @@ func TestModelCheckWithoutRuntimeData(t *testing.T) {
 	rows, err := checkModelVariables(res, conf, []render.Runtime{plain}, at, true)
 	// The fragment's module is the one SetBy records, none here.
 	want := "Remove env.ANTHROPIC_DEFAULT_HAIKU_MODEL from settings/claude/settings.json in module .\n" +
+		"  settings/claude/settings.json in module  sets env.ANTHROPIC_DEFAULT_HAIKU_MODEL, a model variable.\n" +
 		"Remove env.ANTHROPIC_MODEL from qory-module.yaml in module core.\n" +
+		"  qory-module.yaml in module core sets env.ANTHROPIC_MODEL, a model variable.\n" +
 		"Remove CLAUDE_CODE_EFFORT_LEVEL from env in " + ui.Short(config.Default, root) + ".\n" +
-		"Remove env.ANTHROPIC_DEFAULT_SONNET_MODEL from harness.launch.claude.env in " + ui.Short(config.Default, root) + "."
+		"  env in " + ui.Short(config.Default, root) + " sets CLAUDE_CODE_EFFORT_LEVEL, a model variable.\n" +
+		"Remove env.ANTHROPIC_DEFAULT_SONNET_MODEL from harness.launch.claude.env in " + ui.Short(config.Default, root) + ".\n" +
+		"  harness.launch.claude.env in " + ui.Short(config.Default, root) + " sets env.ANTHROPIC_DEFAULT_SONNET_MODEL, a model variable."
 	if err == nil || err.Error() != want || rows != nil {
 		t.Errorf("rows %v, err:\n%v\nwant:\n%s", rows, err, want)
 	}

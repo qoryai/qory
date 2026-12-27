@@ -4372,14 +4372,12 @@ func keyedError(fromCode *codeRun, err error) error {
 	return errors.New(strings.TrimSuffix(err.Error(), codeUsed))
 }
 
-// The lines of [inputsNotCopied]: the first line is the fix, the second the cause.
+// The lines of [inputsNotCopied], the cause alone, with the path on the second line.
 // %[1]s is the file, inputs.json, outputs.json or key-shapes.json, or the folder hook-notes
 // or start-hooks, and %[2]s the home.
 const (
-	textInputsCopyExists = "Remove %[1]s from the home or omit --home and harness.home, then take the work item in again.\n" +
-		"The home %[2]s has %[1]s, where qory writes the run's files. With no --home or harness.home, a run gets a home for that run alone"
-	textInputsNotCopied = "Make the run's home writable for qory, then take the work item in again in Qory Apiary.\n" +
-		"Writing the run's files to %s failed: %s"
+	textInputsCopyExists = "The run's home has %[1]s, where qory writes the run's files.\n  The home is %[2]s"
+	textInputsNotCopied  = "qory could not write the run's files to the run's home.\n  Writing %s failed: %s"
 )
 
 // inputsNotCopied is the error of a run from Qory Apiary whose copy of name, inputs.json

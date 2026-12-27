@@ -255,8 +255,7 @@ func TestHookProgramsAtTheCommitARunReadsThemFrom(t *testing.T) {
 	}
 	missing := strings.Repeat("0", len(start)-1) + "1"
 	_, err = check("scripts/later.sh", missing)
-	want = "Take the work item in again: a hook runs the file as committed in git.\n" +
-		"  The checkout " + dir + " does not have the commit " + missing[:12] + ", which the run reads the hooks' programs from."
+	want = "The checkout " + dir + " does not have the commit " + missing[:12] + ", which the run reads the hooks' programs from."
 	if err == nil || err.Error() != want {
 		t.Errorf("a commit the checkout lacks:\nerr = %v\nwant %s", err, want)
 	}

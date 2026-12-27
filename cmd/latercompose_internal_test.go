@@ -224,13 +224,13 @@ func TestALaterRootRefusesWhatPointsOutsideIt(t *testing.T) {
 		fromCode bool
 		want     string
 	}{
-		{"a ../ path", "../outside", nil, false, "move module local into the checkout"},
+		{"a ../ path", "../outside", nil, false, "Move module local into the checkout"},
 		{"an absolute link into the checkout", "harness", map[string]string{"harness/skills/y": link}, false,
 			first + "the link harness/skills/y points outside it, to " + exports.Value(link, false)},
 		{"a link to a name with control bytes", "harness", map[string]string{"harness/skills/y": odd}, false,
 			first + "the link harness/skills/y points outside it, to " + strconv.Quote(exports.Value(odd, false))},
 		{"a link out of the checkout to a name with control bytes", "harness", map[string]string{"harness/skills/y": away}, false,
-			"replace the link harness/skills/y with a file inside the checkout " + tree + ". A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and harness/skills/y links to " + strconv.Quote(exports.Value(away, false)) + ", which is outside it"},
+			"Replace the link harness/skills/y with a file inside the checkout " + tree + ".\n  A run given a run key reads the files of a module or a stack that a file of the checkout lists only from inside the checkout, and harness/skills/y links to " + strconv.Quote(exports.Value(away, false)) + ", which is outside the checkout"},
 		{"an absolute path into the checkout", filepath.Join(checkout, "harness"), nil, false,
 			first + "the path of module local points outside it, to " + exports.Value(filepath.Join(checkout, "harness"), false)},
 		{"an absolute path from a run code", filepath.Join(checkout, "harness"), nil, true,
@@ -245,7 +245,7 @@ func TestALaterRootRefusesWhatPointsOutsideIt(t *testing.T) {
 			files["qory.yaml"] = laterConfig(c.path)
 			laterRepository(t, dir, files, c.links, nil)
 			_, err := laterCompose(t, checkout, dir, func(o *composeOptions) { o.fromCode = c.fromCode })
-			if strings.HasPrefix(c.want, "move") {
+			if strings.HasPrefix(c.want, "Move") {
 				if err == nil || !strings.HasPrefix(err.Error(), c.want) {
 					t.Errorf("got %v\nwant the start %q", err, c.want)
 				}
@@ -388,7 +388,7 @@ func (r systemRun) System() string { return r.system }
 
 // noCopyLine is the stop of a failed copy of the repository path, which fits its line.
 func noCopyLine(path string) string {
-	return "Take the work item in again in Qory Apiary.\n  Later sessions need a copy of " + path +
+	return "Later sessions need a copy of " + path +
 		" as this run fetched it.\n  qory could not make the copy" + codeUsed
 }
 
@@ -398,7 +398,7 @@ func copyCause(path string) string {
 }
 
 // TestALaterTargetStopsWithNoCommit: a run that captured no commit stops a later session
-// with the line that starts with its fix, and so does a capture that failed, with no
+// with its cause, and so does a capture that failed, with no
 // words of the error. Each line has at most 98 characters: a repository path that does
 // not fit is shortened, and the line after it has the full name. capture takes no commit
 // for a run with a harness document, with no later session, with no target_version, or whose
@@ -406,14 +406,14 @@ func copyCause(path string) string {
 func TestALaterTargetStopsWithNoCommit(t *testing.T) {
 	var none laterTarget
 	err := none.ready(2)
-	if want := "Set the workspace's harness in Qory Apiary, then take the work item in again.\n  Session 2 needs the commit that session 1 used, and this run has none" + codeUsed; err == nil || err.Error() != want {
+	if want := "The run's documents set no commit, so a later session cannot read the harness file.\n  Session 2 needs the commit that session 1 used" + codeUsed; err == nil || err.Error() != want {
 		t.Errorf("no commit: %v\nwant %q", err, want)
 	}
-	const fits, long = "example-org/platform-shared-libraries-0001", "example-org/platform-team/shared/libraries/frontend-01"
+	const fits, long = "example-org/shared-libraries-00001", "example-org/platform-team/shared/libraries/frontend-01"
 	for path, want := range map[string]string{
 		"acme/site": noCopyLine("acme/site"),
 		fits:        noCopyLine(fits),
-		long: "Take the work item in again in Qory Apiary.\n  Later sessions need a copy of example-o…rontend-01 as this run fetched it.\n" +
+		long: "Later sessions need a copy of example-o…rontend-01 as this run fetched it.\n" +
 			"  The full name of example-o…rontend-01 is " + long + ".\n  qory could not make the copy" + codeUsed,
 	} {
 		for _, cause := range []error{

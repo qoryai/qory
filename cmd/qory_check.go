@@ -18,9 +18,9 @@ type versionError struct {
 	version string
 }
 
-// Error is one line: the file, the version, the range, and what to do.
+// Error is the fix, then on an indented line the file, the version and the range.
 func (e *versionError) Error() string {
-	return fmt.Sprintf("%s: this qory is %s, and %s wants %s; install a qory in that range, or contact its owner", e.file, e.version, e.what, e.want)
+	return fmt.Sprintf("Install qory %[4]s, or contact the owner of %[3]s.\n  %[1]s: this qory is %[2]s, and %[3]s wants %[4]s", e.file, e.version, e.what, e.want)
 }
 
 // qoryChecks checks the documents a command reads against the running qory, one call

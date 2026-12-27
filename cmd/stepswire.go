@@ -41,12 +41,12 @@ const (
 // session starts. textStepsBeside stops a run whose step copies would lie in a place that a
 // container of the run binds.
 const (
-	textStepsNoRepository = "Give the work item a repository to work on, then take the work item in again.\n" +
-		"  The workflow %s runs steps before its session in copies of the run's repositories, and this run fetches none" + codeUsed
+	textStepsNoRepository = "The steps before the session need a repository, and this run fetches no repository.\n" +
+		"  The workflow %s runs steps before its session in copies of the run's repositories" + codeUsed
 	textStepStopped   = "%s\n  Step %s stopped, and its result has this line."
 	textSessionStarts = " The session starts with the results of every step."
-	textStepsBeside   = "Bind no folder that holds %s, then take the work item in again.\n" +
-		"  The steps before the session run in that folder, outside every folder of the session, and the run binds %s, which %s it" + codeUsed
+	textStepsBeside   = "A folder that the run binds overlaps the folder of the steps before the session.\n" +
+		"  The steps before the session run in %s, outside every folder of the session, and the run binds %s, which %s that folder" + codeUsed
 )
 
 // textStepsUsedTheLimit is the line of a run whose steps before session 1 used the whole of
@@ -239,12 +239,12 @@ var historyStep, historyLimit = 100, 2000
 // version was written at, see [fetchBaseHistory]: in the run's repository, a put_back.base
 // commit or the document's commit; in a further repository, its put_back.base commit.
 const (
-	textNotOnBranch = "Run the workflow %s again on the work item's branch, then take the work item in again.\n" +
-		"  Version %d of %s was written at commit %s of %s. That commit is not among the %d commits below commit %s, " +
+	textNotOnBranch = "The commit of a version of an artifact is not in the history that qory fetched.\n" +
+		"  Version %[2]d of %[3]s, which the workflow %[1]s pushed, was written at commit %[4]s of %[5]s. That commit is not among the %[6]d commits below commit %[7]s, " +
 		"which this run checks out" + codeUsed
-	textNotOnDefault = "Run the workflow %s again, then take the work item in again.\n" +
-		"  Version %d of %s was written at commit %s of %s. That commit is not among the %d commits below commit %s, " +
-		"the head of the default branch of %s" + codeUsed
+	textNotOnDefault = "The commit of a version of an artifact is not in the history that qory fetched.\n" +
+		"  Version %[2]d of %[3]s, which the workflow %[1]s pushed, was written at commit %[4]s of %[5]s. That commit is not among the %[6]d commits below commit %[7]s, " +
+		"the head of the default branch of %[8]s" + codeUsed
 )
 
 // lockCommits are the commits of the repository r that the checks were locked at: its

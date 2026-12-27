@@ -254,7 +254,7 @@ func codeDocumentsOf(documents json.RawMessage) (contracts.Documents, error) {
 // every other error is exit 1.
 func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 	if doc.Workflow == "" {
-		return nil, errors.New("set a workflow for the workspace in Qory Apiary, then take the work item in again: the response to the run code has no workflow" + codeUsed)
+		return nil, errors.New("The response to the run code has no workflow" + codeUsed)
 	}
 	if err := checkInputs(doc.Inputs); err != nil {
 		return nil, err
@@ -623,7 +623,7 @@ func (r *codeRun) writeHarness(dir string) (string, error) {
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("check the run's folder %s: qory run could not write the workspace's harness there: %w%s", exports.Value(dir, false), exports.HideError(err), codeUsed)
+		return "", fmt.Errorf("qory run could not write the workspace's harness in the run's folder %s: %w%s", exports.Value(dir, false), exports.HideError(err), codeUsed)
 	}
 	return file, nil
 }
@@ -640,7 +640,7 @@ func (r *codeRun) noHarness(root string) error {
 		// A checkout with both names gets the compose's error.
 		return nil
 	}
-	return &runLineError{errors.New("take the work item in again in Qory Apiary: the run's documents contain no harness and the checkout has no qory.yaml or harness.yaml" + codeUsed)}
+	return &runLineError{errors.New("The run's documents contain no harness and the checkout has no qory.yaml or harness.yaml" + codeUsed)}
 }
 
 // apply sets the compose flags of r on cmd, as a person sets them on qory run.

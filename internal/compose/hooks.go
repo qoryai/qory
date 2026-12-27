@@ -393,7 +393,7 @@ func (f *programs) head() error {
 	f.prefix = strings.TrimSuffix(out, "\n")
 	_, err = f.git("rev-parse", "--verify", "--quiet", f.commit()+"^{commit}")
 	if exit, ok := errors.AsType[*gitExit](err); ok && exit.code == 1 && f.at != "" {
-		return fmt.Errorf("Take the work item in again: a hook runs the file as committed in git.\n  The checkout %s does not have %s.", exports.HidePath(f.real), f.inCommit())
+		return fmt.Errorf("The checkout %s does not have %s.", exports.HidePath(f.real), f.inCommit())
 	}
 	if exit, ok := errors.AsType[*gitExit](err); ok && exit.code == 1 {
 		return fmt.Errorf("%s\n  The checkout %s has no commit yet.", fix, exports.HidePath(f.real))

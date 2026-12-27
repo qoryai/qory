@@ -2,6 +2,7 @@ package preparation
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,5 +112,27 @@ func TestOutboxCommittedOfALocalRunNamesNoRunCode(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "run code") {
 		t.Errorf("the text of a local run names a run code: %v", err)
+	}
+}
+
+// TestAFailedReadOfACommitsPaths is a list of commits that git returns and a commit whose
+// paths git does not read: a run from a run code gets the commit and the cause, and a local
+// run the line of a failed list, with its fix.
+func TestAFailedReadOfACommitsPaths(t *testing.T) {
+	commit := strings.Repeat("2", 40)
+	read := func(_ context.Context, _ string, args ...string) (string, error) {
+		if args[0] == "rev-list" {
+			return commit + "\n", nil
+		}
+		return "", errors.New("a bad object")
+	}
+	for fromCode, want := range map[bool]string{
+		true:  "qory run: The read of the paths of commit 222222222222 of acme/site failed, so qory pushed nothing: a bad object; the code is used",
+		false: "qory run: Start the run again: the list of the run's commits failed.\n  Listing the commits of acme/site from commit 111111111111 to 222222222222 failed: a bad object. qory pushed nothing.",
+	} {
+		err := outboxCommitted(context.Background(), read, t.TempDir(), "git.test", WorkRepository{Path: "acme/site"}, strings.Repeat("1", 40), commit, fromCode)
+		if err == nil || err.Error() != want {
+			t.Errorf("from a run code %t: the error is %v, want %q", fromCode, err, want)
+		}
 	}
 }

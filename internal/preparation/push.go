@@ -38,24 +38,23 @@ const (
 	textForgeLine        = "qory run: remote: %s"
 	textNestedRepository = "qory run: have the agent leave plain files in %s of %s to push them: that folder is a repository, so qory left it out of the commit, and what it has stays in the working folder"
 	textLockRemoved      = "qory run: removed .git/index.lock of %s, which the agent left when it stopped"
-	textLockUnproven     = "qory run: take the work item in again in Qory Apiary: repository %s has .git/index.lock and the stop of the agent is not proven, so qory committed and pushed nothing; the code is used"
-	textLockNotFile      = "qory run: take the work item in again in Qory Apiary: .git/index.lock of repository %s is not a regular file, so qory committed and pushed nothing; the code is used"
-	textLockNotRemoved   = "qory run: take the work item in again in Qory Apiary: the removal of .git/index.lock of repository %s failed, so qory committed and pushed nothing: %s; the code is used"
+	textLockUnproven     = "qory run: Repository %s has .git/index.lock and the stop of the agent is not proven, so qory committed and pushed nothing; the code is used"
+	textLockNotFile      = "qory run: .git/index.lock of repository %s is not a regular file, so qory committed and pushed nothing; the code is used"
+	textLockNotRemoved   = "qory run: The removal of .git/index.lock of repository %s failed, so qory committed and pushed nothing: %s; the code is used"
 	textNotPushed        = "qory run: not pushed from %s: %s %s"
 	textFurtherLines     = "qory run: %d further lines left out"
-	textSetupNotSafe     = "qory run: take the work item in again in Qory Apiary: after the setup, the check of repository %s failed, so the agent did not start: %s; the code is used"
-	textNoSetupRecord    = "qory run: take the work item in again in Qory Apiary: the record of what the setup changed in %s failed: %s; the code is used"
-	textNotSafe          = "qory run: take the work item in again in Qory Apiary: after the agent exited, the check of repository %s failed, so qory committed and pushed nothing: %s; the code is used"
+	textSetupNotSafe     = "qory run: After the setup, the check of repository %s failed, so the agent did not start: %s; the code is used"
+	textNoSetupRecord    = "qory run: The record of what the setup changed in %s failed: %s; the code is used"
+	textNotSafe          = "qory run: The check of repository %s failed, so qory committed and pushed nothing: %s; the code is used"
 	textFetchNotSafe     = "the check of repository %s failed, so qory fetched nothing: %s"
-	textNoCommitLeft     = "qory run: take the work item in again in Qory Apiary: the commit of what the agent left in %s failed: %s; the code is used"
-	textNoHistory        = "qory run: take the work item in again in Qory Apiary: the check that HEAD of %s descends from commit %s failed: %s; the code is used"
-	textNotFastForward   = "qory run: take the work item in again in Qory Apiary, and keep the run's commits on top of commit %[3]s: HEAD of %[1]s is at %[2]s, which does not descend from it, so a push would not be a fast-forward; the code is used"
-	textDeleteBranch     = "delete branch %[1]s of %[2]s on %[3]s"
+	textNoCommitLeft     = "qory run: The commit of what the agent left in %s failed: %s; the code is used"
+	textNoHistory        = "qory run: The check that HEAD of %s descends from commit %s failed: %s; the code is used"
+	textNotFastForward   = "qory run: HEAD of %s is at %s, which does not descend from commit %s, so a push would not be a fast-forward; the code is used"
+	textPushedBranch     = "branch %[1]s of %[2]s on %[3]s"
+	textDeleteBranch     = "delete %s"
 	textListFailed       = "qory run: Start the run again: the list of the run's commits failed.\n  Listing the commits of %s from commit %s to %s failed: %s. qory pushed nothing."
-	textPushRefused      = "qory run: change the rule on %[3]s that stops a push to %[1]s of %[2]s, then take the work item in again: the push failed: %[4]s; the code is used"
+	textPushFailed       = "qory run: The push to %[3]s failed.\n  Repository %[2]s, branch %[1]s.\n  Cause: %[4]s; the code is used"
 	textPushForbidden    = "qory run: The push was refused (403).\n  One of these most likely stopped it:\n  1. The run's push proxy refuses a push that is not a plain push to the refs of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/%[3]s (wall:push-ref).\n  2. The run's push credential has no item for /%[1]s.git/git-receive-pack on %[2]s, and the push proxy refuses every other host and path.\n  3. The forge stopped the push: its permission for the push credential, or a branch rule.\n  The push of %[1]s to %[2]s returned 403: %[4]s; the code is used"
-	textPushNoCredential = "qory run: give the run's credential for %[2]s write access to %[1]s, then take the work item in again: the push through the run's gateway failed: %[3]s; the code is used"
-	textPushNotReached   = "qory run: Let the run's gateway reach %[2]s, then take the work item in again.\n  The push of %[1]s through the run's push proxy failed: %[3]s; the code is used"
 )
 
 // textListFailedFromCode is [textListFailed] for a run from a run code.
@@ -1311,8 +1310,7 @@ func shownText(text string) string {
 }
 
 // pushFailed is the line of a push of the repository path that failed with err: by what
-// git wrote, a remote that stopped the update, a 403, a credential,
-// and any other failure.
+// git wrote, a 403 that is no update the remote stopped, and any other failure.
 func pushFailed(b *WorkBranch, ref, path string, err error) error {
 	shown, host := shownPath(path), shownPath(b.system)
 	var ge *gitError
@@ -1321,15 +1319,10 @@ func pushFailed(b *WorkBranch, ref, path string, err error) error {
 		output = ge.output
 	}
 	cause := pushCause(output)
-	switch {
-	case pushRejected.MatchString(output):
-		return fmt.Errorf(textPushRefused, ref, shown, host, cause)
-	case pushForbidden.MatchString(output):
+	if !pushRejected.MatchString(output) && pushForbidden.MatchString(output) {
 		return &PushRefusedError{fmt.Sprintf(textPushForbidden, shown, host, ref, cause)}
-	case proxygit.NoAccess.MatchString(output):
-		return fmt.Errorf(textPushNoCredential, shown, host, cause)
 	}
-	return fmt.Errorf(textPushNotReached, shown, host, cause)
+	return fmt.Errorf(textPushFailed, ref, shown, host, cause)
 }
 
 // PushRefusedError is the error of a push that got 403: its text, and the end code

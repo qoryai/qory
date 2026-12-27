@@ -39,13 +39,13 @@ import (
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
-// deleteBranch is the fix of a branch pushed with no version stored, notStoredFix line 1
-// of a version not stored after a push and the indent of line 2, and noType the line of a
-// workspace with no artifact type pull-request.
+// pushedBranch is the run's branch in the lines of a push, notStored the lines of a version
+// not stored after a push up to the cause, and noType the line of a workspace with no
+// artifact type pull-request.
 const (
-	deleteBranch = "delete branch qory/" + workItem + " of acme/site on " + proxygittest.Host
-	notStoredFix = "delete the pushed branch, then take the work item in again:\n  "
-	noType       = "Define pull-request in the workspace's Artifact types, then run the round again.\n  Before the round, " + deleteBranch + "."
+	pushedBranch = "branch qory/" + workItem + " of acme/site on " + proxygittest.Host
+	notStored    = "qory run: The version of the artifact pull-request was not stored.\n  qory pushed " + pushedBranch + ".\n  Cause: "
+	noType       = "Define pull-request in the workspace's Artifact types, then run the round again.\n  Before the round, delete " + pushedBranch + "."
 )
 
 // pullRequestOutputs is the stage's outputs of [pushAPI] by default: pull-request, not
@@ -1470,7 +1470,7 @@ func TestAFailedSafetyCheckFailsTheStep(t *testing.T) {
 			if _, state := r.step(); state != event.StateFailed {
 				t.Errorf("the step ended %q, want failed", state)
 			}
-			wants(t, r.out, "qory run: take the work item in again in Qory Apiary: after the agent exited, the check of repository acme/site failed, so qory committed and pushed nothing: "+c.want, "the code is used")
+			wants(t, r.out, "qory run: The check of repository acme/site failed, so qory committed and pushed nothing: "+c.want, "the code is used")
 			wants(t, r.log(), c.want)
 			if got := gitOut(t, p.h.dir, "rev-parse", "HEAD"); got != head {
 				t.Errorf("HEAD moved to %s", got)
@@ -2136,13 +2136,13 @@ func TestAHookOfTheForgeFailsTheStep(t *testing.T) {
 		}
 	}
 	for line := range strings.Lines(r.out) {
-		if strings.Contains(line, "take the work item") || strings.Contains(line, "change the rule on") {
+		if strings.Contains(line, "The push to ") || strings.Contains(line, "Cause: ") {
 			if strings.Contains(line, "remote:") {
 				t.Errorf("the error line has the forge's lines: %q", line)
 			}
 		}
 	}
-	wants(t, r.out, "qory run: change the rule on "+proxygittest.Host+" that stops a push to qory/"+workItem+" of acme/site, then take the work item in again: the push failed: ! [remote rejected]")
+	wants(t, r.out, "qory run: The push to "+proxygittest.Host+" failed.\n  Repository acme/site, branch qory/"+workItem+".\n  Cause: ! [remote rejected]")
 }
 
 // TestAPushThatARuleRefusesSaysWhatToAllow is a push proxy that returns 403 to the POST
@@ -2201,7 +2201,7 @@ func TestARateLimitIsBounded(t *testing.T) {
 	if len(p.waits) != 4 || p.waits[0] != time.Minute {
 		t.Errorf("the waits are %v, want 4 of a minute", p.waits)
 	}
-	wants(t, r.out, "qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: ")
+	wants(t, r.out, notStored)
 	lacks(t, r.out, "add a new version")
 }
 
@@ -2271,8 +2271,7 @@ func TestNoResponseThatTheIndexDoesNotSettleFails(t *testing.T) {
 	if posts, reads, _ := p.api.counts(); posts != 1 || reads != 12 {
 		t.Errorf("%d POST, %d reads, want 1, and the reads of the fetch, the launch snapshot and 5 sent twice", posts, reads)
 	}
-	wants(t, r.out, "qory run: check the artifact pull-request of the work item in Qory Apiary;\n  with no version of this run, "+deleteBranch+"; then take the work item in again: qory pushed qory/"+workItem+
-		", and the request that stores its version ended with no response, so the version may or may not be stored: ")
+	wants(t, r.out, "qory run: The version of the artifact pull-request may or may not be stored.\n  qory pushed "+pushedBranch+", and the request that stores the version ended with no response: ")
 }
 
 // TestAnOutputThatIsNotStoredStaysInTheOutbox is a POST that fails with run_ended, and a POST
@@ -2525,7 +2524,7 @@ func TestAWalledRunWithAnAddedKeyFailsTheStep(t *testing.T) {
 		proxygittest.Git(t, dir, "config", "core.fsmonitor", "/bin/false")
 	}, nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "after the agent exited, the check of repository acme/site failed, so qory committed and pushed nothing: ", "core.fsmonitor")
+	wants(t, r.out, "The check of repository acme/site failed, so qory committed and pushed nothing: ", "core.fsmonitor")
 	if got := p.branchHead(t); got != "" {
 		t.Errorf("the forge has the branch at %s", got)
 	}
@@ -2540,7 +2539,7 @@ func TestAHistoryThatLeavesTheStartFailsTheStep(t *testing.T) {
 		proxygittest.Git(t, dir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "--quiet", "--amend", "-m", "Replace the first commit")
 	}, nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "qory run: take the work item in again in Qory Apiary, and keep the run's commits on top of commit "+p.first[:12])
+	wants(t, r.out, "qory run: HEAD of acme/site is at ", ", which does not descend from commit "+p.first[:12]+", so a push would not be a fast-forward; the code is used\n")
 	if got := p.branchHead(t); got != "" {
 		t.Errorf("the forge has the branch at %s", got)
 	}
@@ -2917,7 +2916,7 @@ func TestASetupThatAddsAKeyStopsTheRunBeforeTheAgent(t *testing.T) {
 	if started {
 		t.Error("the agent started")
 	}
-	wants(t, r.out, "after the setup, the check of repository acme/site failed, so the agent did not start: ", "core.fsmonitor")
+	wants(t, r.out, "After the setup, the check of repository acme/site failed, so the agent did not start: ", "core.fsmonitor")
 	if strings.Contains(r.out, "qory run: qory run:") {
 		t.Errorf("the line has qory run: twice:\n%s", r.out)
 	}
@@ -2930,7 +2929,7 @@ func TestAReadRunRecordsNothingAfterTheSetup(t *testing.T) {
 	p.change = lowered
 	p.setup = func(dir string) { proxygittest.Git(t, dir, "config", "core.fsmonitor", "/bin/false") }
 	r := p.run(t, nil, nil)
-	if strings.Contains(r.out, "after the setup, the check of repository") {
+	if strings.Contains(r.out, "After the setup, the check of repository") {
 		t.Errorf("a read run ran the record:\n%s", r.out)
 	}
 }
@@ -2947,7 +2946,7 @@ func TestTheMessageOfAnUnverifiedAnswerIsPrintedAsItIs(t *testing.T) {
 	}
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: "+message+"; the code is used")
+	wants(t, r.out, notStored+message+"; the code is used")
 }
 
 // hangingPost makes each POST of a version stay open with no response, as a run API that
@@ -2978,10 +2977,10 @@ func term(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 }
 
-// TestAStopAfterThePushShowsBothWaysOut is a step that a limit or a signal stopped during
-// the request that stores the version, after the push: the close, the exit status, and a
-// line that starts with the check of the version and has the cause.
-func TestAStopAfterThePushShowsBothWaysOut(t *testing.T) {
+// TestAStopAfterThePushShowsThePushedBranch is a step that a limit or a signal stopped
+// during the request that stores the version, after the push: the close, the exit status,
+// and a line with the pushed branch and the cause.
+func TestAStopAfterThePushShowsThePushedBranch(t *testing.T) {
 	for name, c := range map[string]struct {
 		result func() (*session.Result, error)
 		// limited is whether the documents set time_limit_minutes 15, which lasts 3s here.
@@ -3028,8 +3027,7 @@ func TestAStopAfterThePushShowsBothWaysOut(t *testing.T) {
 				t.Errorf("the forge has no branch\n%s", r.out)
 			}
 			wants(t, r.log(), "qory run: pushed qory/"+workItem+" to acme/site at ")
-			wants(t, r.out, "check the artifacts of the work item in Qory Apiary; with no version of this run, "+deleteBranch+
-				"; then take the work item in again: qory pushed acme/site, and "+c.cause+", so the versions may or may not be stored; the code is used")
+			wants(t, r.out, "qory pushed "+pushedBranch+", and the push step was cut: "+c.cause+". The versions of the outputs may or may not be stored; the code is used")
 			lacks(t, r.out, "may not have reached the branch")
 		})
 	}
@@ -3082,7 +3080,7 @@ func TestACutCheckOfALaterSessionSaysNothingWasPushed(t *testing.T) {
 	if !cut {
 		t.Fatalf("the check of session 2 did not run\n%s", r.out)
 	}
-	wants(t, r.out, "qory run got a second signal during the push step, and the run's commits may not have reached the branch")
+	wants(t, r.out, "The push step was cut: qory run got a second signal, and the run's commits may not have reached the branch")
 	lacks(t, r.out, "qory pushed", "delete branch")
 }
 
@@ -3112,7 +3110,7 @@ func TestThePushStepCountsTheLimitFromTheAgentsStart(t *testing.T) {
 }
 
 // TestAStopBeforeThePushLands is a second signal during the push, which a hook of the forge
-// holds open: the line has the fix, and no version is stored.
+// holds open: the line has the cause, and no version is stored.
 func TestAStopBeforeThePushLands(t *testing.T) {
 	p := newPushRepo(t, "write")
 	writeFile(t, filepath.Join(p.bare, "hooks", "pre-receive"), "#!/bin/sh\nsleep 2\nexit 1\n")
@@ -3128,7 +3126,7 @@ func TestAStopBeforeThePushLands(t *testing.T) {
 	}
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateCancelled, 1)
-	wants(t, r.out, "take the work item in again in Qory Apiary: qory run got a second signal during the push step, and the run's commits may not have reached the branch; the code is used")
+	wants(t, r.out, "The push step was cut: qory run got a second signal, and the run's commits may not have reached the branch; the code is used")
 	if posts, _, _ := p.api.counts(); posts != 0 {
 		t.Errorf("%d POST, want 0", posts)
 	}
@@ -3298,7 +3296,7 @@ func TestAProcessOfTheSetupCannotWriteAfterTheCheck(t *testing.T) {
 // second signal: the run has no step, commits nothing and pushes nothing, though the host
 // proxy and the steps still work. The close follows the rules of a failed step.
 func TestAFailedRemovalOfTheSetupContainerRunsNoPush(t *testing.T) {
-	const line = "take the work item in again in Qory Apiary: the setup container of this run was not removed, so a process in it could write the working folder, and qory pushed nothing: "
+	const line = "The setup container of this run was not removed, so a process in the container could write the working folder, and qory pushed nothing: "
 	timedOut := allSessionEnds["timed out"]
 	for name, c := range map[string]struct {
 		result      func() (*session.Result, error)
@@ -3627,7 +3625,7 @@ func TestARunWithNoRepositoryWhoseStoreFailsClosesRunAPIFailed(t *testing.T) {
 	if _, _, stored := p.api.counts(); stored != 0 {
 		t.Errorf("%d versions stored, want 0", stored)
 	}
-	wants(t, r.out, "output reply was not stored")
+	wants(t, r.out, "The output reply was not stored")
 }
 
 // TestARunWithNoRepositoryStopsWhenItCannotReadItsWorkItem is the run of

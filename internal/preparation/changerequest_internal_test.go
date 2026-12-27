@@ -604,8 +604,8 @@ func TestAPersonsBranchThatMovedWithAChangeOfQoryKeepsTheRunsCommits(t *testing.
 	if !errors.As(err, &changed) || changed.Head != moved {
 		t.Fatalf("the push: %v\n%s", err, report)
 	}
-	want := "qory run: Undo the changes to .qory on branch pr-34, then take the work item in again; the code is used\n" +
-		"  The branch changed .qory after commit " + start[:12] + ". qory keeps the files of the run in .qory.\n" +
+	want := "qory run: Branch pr-34 changed .qory after commit " + start[:12] + "; the code is used\n" +
+		"  qory keeps the files of the run in .qory.\n" +
 		"  The run's commits are on " + fallbackRef + "."
 	if err.Error() != want {
 		t.Errorf("the error is %q, want %q", err, want)
@@ -939,8 +939,8 @@ func TestAPersonsBranchThatChangedQoryStops(t *testing.T) {
 	dir, _, cut, main, err := behindQory(t, "", true, func(base string) {
 		personPush(t, base, "pr-34", "pr-34", ".qory/harness/claude/settings.json", "{}\n")
 	})
-	want := "qory run: Undo the changes to .qory on branch pr-34, then take the work item in again; the code is used\n" +
-		"  The branch changed .qory after commit " + cut[:12] + ". qory keeps the files of the run in .qory."
+	want := "qory run: Branch pr-34 changed .qory after commit " + cut[:12] + "; the code is used\n" +
+		"  qory keeps the files of the run in .qory."
 	if err == nil || err.Error() != want {
 		t.Fatalf("the switch: %v, want %s", err, want)
 	}
@@ -951,8 +951,8 @@ func TestAPersonsBranchThatChangedQoryStops(t *testing.T) {
 
 // TestAMergeThatLeavesAnotherQoryStops is a person's branch behind its base, release-2,
 // which does not have main's change of .qory: the merge of release-2 leaves a .qory that is
-// not the target version's, and the check after the merge stops the run. Its line starts
-// with the fix and has no commit that qory made.
+// not the target version's, and the check after the merge stops the run. Its line has
+// no commit that qory made.
 func TestAMergeThatLeavesAnotherQoryStops(t *testing.T) {
 	ctx := context.Background()
 	dir, b, _, main, err := behindQory(t, "release-2", true, nil)
@@ -962,8 +962,8 @@ func TestAMergeThatLeavesAnotherQoryStops(t *testing.T) {
 	if r, err := MergeFolder(ctx, dir, os.Environ(), b, 0, testProxy); err != nil || r.State != MergeMerged {
 		t.Fatalf("the merge: %+v, %v", r, err)
 	}
-	want := "qory run: Make .qory on branch pr-34 the same as at commit " + main[:12] + ", then take the work item in again; the code is used\n" +
-		"  After the merge of release-2, the branch has another .qory. qory keeps the files of the run in .qory."
+	want := "qory run: After the merge of release-2, branch pr-34 has another .qory than commit " + main[:12] + "; the code is used\n" +
+		"  qory keeps the files of the run in .qory."
 	if err := CheckQory(ctx, dir, os.Environ(), b); err == nil || err.Error() != want {
 		t.Errorf("the check after the merge: %v, want %s", err, want)
 	}

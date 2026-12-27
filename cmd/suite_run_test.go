@@ -381,7 +381,7 @@ func TestARunWhoseVerdictCannotBePostedDoesNotEndPassed(t *testing.T) {
 	if err == nil || cmd.ExitCode(err) != 1 {
 		t.Errorf("qory run returned %v, exit status %d, want 1", err, cmd.ExitCode(err))
 	}
-	wants(t, out, "Take the work item in again in Qory Apiary: qory could not post the suite's verdict.")
+	wants(t, out, "qory could not post the suite's verdict.")
 }
 
 // TestTheRepositorysCapReplacesSixtyMinutes: the after step's time limit is the repository's

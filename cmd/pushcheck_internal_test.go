@@ -81,7 +81,7 @@ func TestTheChecksEngineIsTheWalls(t *testing.T) {
 	for fromCode, want := range map[bool]string{
 		false: `Switch the engine back to the one the run started on, and run again.
   The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a".`,
-		true: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
+		true: `The push checks and the run's containers are not on the same engine.
   The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
 	} {
 		other := engineScript(t, "a", "b")
@@ -153,22 +153,21 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 			run:        runAPIOnly{err: closed},
 			fromApiary: true,
 			want:       "Open the run through a gateway that sends the run API address, and run again.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed.",
-			fromCode:   "Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used",
+			fromCode:   "The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used",
 		},
 		{
 			name:       "a bad address",
 			run:        runAPIOnly{base: "ftp://run-api.qory.invalid/v1/runs/r1"},
 			fromApiary: true,
 			want:       "Update the run's gateway, and run again.\n  The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is \"ftp://run-api.qory.invalid/v1/runs/r1\".",
-			fromCode: `Update the run's gateway, then take the work item in again in Qory Apiary.
-  The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is "ftp://run-api.qory.invalid/v1/runs/r1"; the code is used`,
+			fromCode:   "The push checks cannot use the run API address that the gateway sent.\n" + `  Cause: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is "ftp://run-api.qory.invalid/v1/runs/r1"; the code is used`,
 		},
 		{
 			name:       "a wall that is not docker",
 			noWall:     true,
 			fromApiary: true,
 			want:       "Set wall.adapter to docker, and run again.\n  The push checks of " + home + " run in containers of the docker wall alone.",
-			fromCode:   "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  The push checks of " + home + " run in containers of the docker wall alone; the code is used",
+			fromCode:   "The push checks need the docker wall, and this run has no docker wall.\n  The push checks of " + home + " run in containers of the docker wall alone; the code is used",
 		},
 		{
 			name:       "no folder",
@@ -177,7 +176,7 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 			image:      "registry.example/agent:1",
 			fromApiary: true,
 			want:       "Check the folder of the push checks' files, and run again.\n  The folder is " + folder + ", and making it failed: " + folderCause + ".",
-			fromCode:   "Check the folder of the push checks' files, then take the work item in again in Qory Apiary.\n  The folder is " + folder + ", and making it failed: " + folderCause + "; the code is used",
+			fromCode:   "qory could not make the folder of the push checks' files.\n  Making " + folder + " failed: " + folderCause + "; the code is used",
 		},
 		{
 			name:       "another engine",
@@ -185,8 +184,7 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 			docker:     otherEngine,
 			fromApiary: true,
 			want:       "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine \"id-b\", and the run's containers are on the engine \"id-a\".",
-			fromCode: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
-  The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
+			fromCode:   "The push checks and the run's containers are not on the same engine.\n" + `  The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
 		},
 		{
 			name:       "an engine whose id cannot be read",
@@ -194,8 +192,7 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 			docker:     noIDEngine,
 			fromApiary: true,
 			want:       "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine with no id, and the run's containers are on the engine \"id-a\".",
-			fromCode: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
-  The push checks would run on the engine with no id, and the run's containers are on the engine "id-a"; the code is used`,
+			fromCode:   "The push checks and the run's containers are not on the same engine.\n" + `  The push checks would run on the engine with no id, and the run's containers are on the engine "id-a"; the code is used`,
 		},
 		{
 			name:       "no default image",
@@ -204,13 +201,13 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 			image:      "registry.example/agent:1",
 			fromApiary: true,
 			want:       "Pull the wall's default image onto this machine, and run again.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1.",
-			fromCode:   "Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1; the code is used",
+			fromCode:   "The engine does not have the wall's default image, which push checks run in.\n  The image is registry.example/agent:1; the code is used",
 		},
 		{
 			name:     "push checks that do not read",
 			unread:   true,
 			want:     "Compose the harness again, and run again.\n  The push checks in /h/push-checks.json could not be read: a cause.",
-			fromCode: "Take the work item in again in Qory Apiary, so that the new run composes the harness again.\n  The push checks in /h/push-checks.json could not be read: a cause; the code is used",
+			fromCode: "The push checks in /h/push-checks.json could not be read: a cause; the code is used",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -330,7 +327,7 @@ func TestAMissingRuntimeStopsTheLoad(t *testing.T) {
 	stubChecks(t)
 	for fromCode, want := range map[bool]string{
 		false: "Install the container runtime on the engine, and run again.\n  The push checks' container runs under the runtime runsc, and the engine does not have it.",
-		true:  "Install the container runtime, then take the work item in again in Qory Apiary.\n  The push checks' container runs under the runtime runsc, and the engine does not have it; the code is used",
+		true:  "The engine does not have the runtime of the push checks' container.\n  The runtime is runsc; the code is used",
 	} {
 		docker, log := runtimesEngine(t, `{"runc":{"path":"runc"},"sysbox-runc":{"path":"sysbox-runc"}}`, 0, "")
 		run, spec := gvisorRun(t)
@@ -457,7 +454,7 @@ func TestARuntimeNameWithASlashStopsTheLoad(t *testing.T) {
 	stubChecks(t)
 	for fromCode, want := range map[bool]string{
 		false: "Fix the runtime name in wall.images, and run again.\n  The push checks' container runs under the runtime /x/runsc, and Docker accepts no runtime name with a \"/\".",
-		true:  "Fix the runtime name in wall.images, then take the work item in again in Qory Apiary.\n  The push checks' container runs under the runtime /x/runsc, and Docker accepts no runtime name with a \"/\"; the code is used",
+		true:  "Docker accepts no runtime name with a \"/\".\n  The push checks' container runs under the runtime /x/runsc; the code is used",
 	} {
 		checker, err := runtimeNamed(t, "/x/runsc", fromCode)
 		if checker != nil || err == nil || err.Error() != want {
@@ -509,6 +506,22 @@ func TestARuntimeLineStartsWithAFixOf100Characters(t *testing.T) {
 	}
 }
 
+// TestTheCausesOfARunCodeHaveAShortFirstLine is the stops of a run from a run code that have
+// their names and details on line 2: line 1 has at most 100 characters with "qory run: ".
+func TestTheCausesOfARunCodeHaveAShortFirstLine(t *testing.T) {
+	for _, text := range []string{
+		textChecksNoWallFromCode, textChecksBadRunAPIFromCode, textChecksEngineFromCode, textChecksNoFolderFromCode,
+		textChecksNoDefaultFromCode, textChecksNoImageFromCode, textChecksNotSetFromCode,
+		textStepsNoRepository, textStepsBeside, textNotOnBranch, textNotOnDefault,
+		textLaterNoCommit, textContainerKept, textSetupBeforeNext,
+	} {
+		first, second, _ := strings.Cut(text, "\n")
+		if n := len("qory run: " + first); n > 100 || !strings.HasPrefix(second, "  ") {
+			t.Errorf("the first line has %d characters, want at most 100 and an indented line 2: %q", n, text)
+		}
+	}
+}
+
 // TestACheckImageThatIsNoReferenceStops is a default image, or a run's image with no
 // default, whose value is no image reference, such as one that starts with -: the load
 // stops with the fix line, and no command of the engine gets the value.
@@ -520,7 +533,7 @@ func TestACheckImageThatIsNoReferenceStops(t *testing.T) {
 	} {
 		lines := map[bool]string{
 			false: "Set wall.image or --image to an image reference, and run again.\n  Push checks cannot start from " + c.shown + ". A reference starts with a letter or a digit and has only letters, digits, and . _ / : @ -.",
-			true:  "Set wall.image or --image to an image reference, then take the work item in again in Qory Apiary.\n  Push checks cannot start from " + c.shown + "; the code is used",
+			true:  "Push checks cannot start from " + c.shown + ", which is not an image reference; the code is used",
 		}
 		if c.image == "" {
 			// A run from a run code with no default image stops before its run's image is
@@ -555,7 +568,7 @@ func TestARunCodeWithNoDefaultImageStops(t *testing.T) {
 	spec.Wall = &wall.Docker{Command: docker}
 	run := imageAPI{runAPIOnly: runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}, ref: "registry.example/devcontainer:1"}
 	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, true)
-	want := "Set wall.image in forager.yaml, then take the work item in again in Qory Apiary.\n  Push checks run in the wall's default image; the code is used"
+	want := "This run has no default image for the push checks.\n  Push checks run in the wall's default image; the code is used"
 	if checker != nil || err == nil || err.Error() != want {
 		t.Fatalf("from a run code: %v, %v, want %q", checker, err, want)
 	}
@@ -713,7 +726,7 @@ func TestACheckThatIsNotSetStopsWithItsLine(t *testing.T) {
 	run := checkNotSet{err: errors.New("Call SetRunAPICheck before Setup: the setup started.")}
 	for fromCode, want := range map[bool]string{
 		false: "Run again.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started.",
-		true:  "Take the work item in again in Qory Apiary.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started; the code is used",
+		true:  "qory could not turn on the push checks, so the run stopped before the setup.\n  Turning on the push checks for the POSTs from behind the wall failed: Call SetRunAPICheck before Setup: the setup started; the code is used",
 	} {
 		p := &runPushChecks{checker: &pushcheck.Checker{}, fromCode: fromCode}
 		err := p.set(run, false)
@@ -742,13 +755,13 @@ func TestAnAgentThatCouldChangeThePushChecksStops(t *testing.T) {
 	}{
 		{
 			name: "a home in the checkout", home: inside,
-			want:     "Set harness.home to a folder outside the checkout for a walled run. " + inside + " is inside the checkout, where the agent can change the push checks.",
-			fromCode: "Set harness.home to a folder outside the checkout for a walled run. " + inside + " is inside the checkout, where the agent can change the push checks; the code is used",
+			want:     "Set harness.home to a folder outside the checkout for a walled run.\n  The harness home " + inside + " is inside the checkout, where the agent can change the push checks.",
+			fromCode: "Set harness.home to a folder outside the checkout for a walled run.\n  The harness home " + inside + " is inside the checkout, where the agent can change the push checks; the code is used",
 		},
 		{
 			name: "a mount in the home", home: outside, writable: []string{mount},
-			want:     "Mount " + mount + " read-only, or move it out of the harness home, for a walled run with push checks. The agent could change the push checks through it.",
-			fromCode: "Mount " + mount + " read-only, or move it out of the harness home, for a walled run with push checks. The agent could change the push checks through it; the code is used",
+			want:     "Mount " + mount + " read-only, or move it out of the harness home, for a walled run with push checks.\n  The mount " + mount + " is writable and lies in the harness home, so the agent could change the push checks.",
+			fromCode: "Mount " + mount + " read-only, or move it out of the harness home, for a walled run with push checks.\n  The mount " + mount + " is writable and lies in the harness home, so the agent could change the push checks; the code is used",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

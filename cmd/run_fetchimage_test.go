@@ -541,8 +541,8 @@ func noFileContains(t *testing.T, dir, secret string) {
 // TestAnImageFetchFromARunCodeSaysTheCodeIsUsed is a walled run from a run code, through
 // the engine proxy of wall.engine_proxy_file, whose image's fetch fails, or ends with a
 // refusal code of Forager's: the code is used by then, and qory run exits 1 with one line
-// that has the engine proxy's password hidden. A fetch that fails otherwise takes the
-// work item in again and ends with "; the code is used". The line of image_missing ends
+// that has the engine proxy's password hidden. A fetch that fails otherwise has the
+// cause alone and ends with "; the code is used". The line of image_missing ends
 // with "; the code is used". The line of image_access_denied, image_rate_limited and
 // image_registry_unreachable is Forager's detail with its first letter in lower case,
 // followed by "; the code is used, so start the stage again from the work item in Qory
@@ -558,7 +558,7 @@ func TestAnImageFetchFromARunCodeSaysTheCodeIsUsed(t *testing.T) {
 		line string
 	}{
 		{errors.New("wall docker: pull: proxyconnect tcp: http://qory:" + fetchPassword + "@127.0.0.1:3129: connection refused"), "",
-			"\nqory run: take the work item in again in Qory Apiary: the fetch of the run's image failed: wall docker: pull: proxyconnect tcp: http://qory:<hidden>@127.0.0.1:3129: connection refused; the code is used\n"},
+			"\nqory run: The fetch of the run's image failed: wall docker: pull: proxyconnect tcp: http://qory:<hidden>@127.0.0.1:3129: connection refused; the code is used\n"},
 		{missing, refusals.ImageMissing,
 			"\nqory run: push the image to its registry, or select another image in the run's policy: the image " + pinnedImage + " is not in its registry (image_missing); the code is used\n"},
 		{refusals.New(refusals.ImageAccessDenied, []string{short}, "Give the run a credential for %s: its registry returned 401 to the check of the image %s with no Bearer challenge", registry, short), refusals.ImageAccessDenied,

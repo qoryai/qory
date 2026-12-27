@@ -918,11 +918,11 @@ func pushChecksWritable(o composeOptions, pr *prepared) error {
 		ending = codeUsed
 	}
 	if reallyWithin(pr.at.root, pr.at.home) {
-		return input(fmt.Errorf("Set harness.home to a folder outside the checkout for a walled run. %s is inside the checkout, where the agent can change the push checks%s", exports.Value(pr.at.home, false), ending))
+		return input(fmt.Errorf("Set harness.home to a folder outside the checkout for a walled run.\n  The harness home %s is inside the checkout, where the agent can change the push checks%s", exports.Value(pr.at.home, false), ending))
 	}
 	for _, path := range o.writable {
 		if liesIn(path, pr.at.home) {
-			return input(fmt.Errorf("Mount %s read-only, or move it out of the harness home, for a walled run with push checks. The agent could change the push checks through it%s", exports.Value(path, false), ending))
+			return input(fmt.Errorf("Mount %[1]s read-only, or move it out of the harness home, for a walled run with push checks.\n  The mount %[1]s is writable and lies in the harness home, so the agent could change the push checks%[2]s", exports.Value(path, false), ending))
 		}
 	}
 	return nil
@@ -2123,13 +2123,12 @@ func keepOnEveryCompose(conf config.Config, root string, checkoutKeys bool) stri
 	return "To keep it on every compose, set harness.links: " + config.LinksNone + " in " + exports.HidePath(at) + "."
 }
 
-// The refusal of a run's link step for a path qory did not write: its fix, for a run from a
-// run code and for a run with a run key alone, and its second line, with the path, what
-// stands there and [codeUsed] for a run from a run code.
+// The refusal of a run's link step for a path qory did not write: its fix, for a run with a
+// run key alone, and its cause, with the path, what stands there and [codeUsed] for a run
+// from a run code.
 const (
-	textForeignInRunCode = "Rename or remove the path in the repository, then take the work item in again."
 	textForeignInRunKey  = "Rename or remove the path in the repository."
-	textForeignInRunLine = "  %s is %s, where qory writes a link to the harness, and a run replaces nothing that qory did not write%s"
+	textForeignInRunLine = "%s is %s, where qory writes a link to the harness, and a run replaces nothing that qory did not write%s"
 )
 
 // foreignInRun words a run's refusal of its link step for foreign, in the checkout at root,
@@ -2161,42 +2160,47 @@ func foreignInRun(foreign *render.ForeignPathError, root, used string) error {
 	if foreign.Above {
 		what = "under a folder that is a link"
 	}
-	fix := textForeignInRunKey
-	if used != "" {
-		fix = textForeignInRunCode
+	text := fmt.Sprintf(textForeignInRunLine, hostgit.Shown(shown), what, used)
+	if used == "" {
+		text = textForeignInRunKey + "\n  " + text
 	}
-	return &foreignError{err: foreign, text: exports.HidePath(fix + "\n" + fmt.Sprintf(textForeignInRunLine, hostgit.Shown(shown), what, used))}
+	return &foreignError{err: foreign, text: exports.HidePath(text)}
 }
 
 // The refusal of a run's link step under force for a .git that is not a clone's plain
-// folder, see [render.ExcludeWithNoGit]: its fix, for a run with a run key alone and for a
-// run from a run code, its second line, with what stands in .git and [codeUsed] for a run
-// from a run code, and its third, with the file that sets harness.force. A run given a run
-// key never reads harness.force from the repository's own qory.yaml, so the third line
-// says which file to change.
+// folder, see [render.ExcludeWithNoGit]: its fix, for a run with a run key alone, its
+// cause, with what stands in .git, and the file that sets harness.force. The text of a run
+// from a run code is the cause and that file on one line, with [codeUsed] at its end.
+// A run given a run key never reads harness.force from the qory.yaml of the repository, so
+// the text has the file.
 const (
 	textGitFolderInRunKey  = "Set harness.force: false or use a fresh clone of the repository."
-	textGitFolderInRunCode = "Set harness.force: false or use a fresh clone, then take the work item in again."
-	textGitFolderInRunLine = "  %s, and under force a run writes to .git only when it is the plain folder of a clone%s"
-	textGitFolderInRunAt   = "  harness.force is in %s."
+	textGitFolderInRunLine = "%s, and under force a run writes to .git only when .git is the plain folder of a clone"
+	textGitFolderInRunAt   = "harness.force is in %s"
 )
 
 // gitFolderInRun words err, the refusal of a run's link step to write the exclude file of
-// .git with no git, see [render.WithNoGit]: its fix first, then what stands in .git, then
-// forceAt, the file that sets harness.force, unless it is "". used is [codeUsed] or "". It
-// returns nil for any other error.
+// .git with no git, see [render.WithNoGit]: its fix first, but for a run from a run code,
+// then what stands in .git, then forceAt, the file that sets harness.force, unless it is
+// "". used is [codeUsed] or "". It returns nil for any other error.
 func gitFolderInRun(err error, used, forceAt string) error {
 	var refused *render.GitFolderError
 	if !errors.As(err, &refused) {
 		return nil
 	}
-	fix := textGitFolderInRunKey
-	if used != "" {
-		fix = textGitFolderInRunCode
-	}
-	text := fix + "\n" + fmt.Sprintf(textGitFolderInRunLine, refused.Error(), used)
+	cause, at := fmt.Sprintf(textGitFolderInRunLine, refused.Error()), ""
 	if forceAt != "" {
-		text += "\n" + fmt.Sprintf(textGitFolderInRunAt, forceAt)
+		at = fmt.Sprintf(textGitFolderInRunAt, forceAt)
+	}
+	if used != "" {
+		if at != "" {
+			cause += "; " + at
+		}
+		return errors.New(cause + used)
+	}
+	text := textGitFolderInRunKey + "\n  " + cause
+	if at != "" {
+		text += "\n  " + at + "."
 	}
 	return errors.New(text)
 }

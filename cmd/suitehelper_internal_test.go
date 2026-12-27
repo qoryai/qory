@@ -939,12 +939,12 @@ func TestAFailedPostDoesNotEndTheRunPassed(t *testing.T) {
 			}
 			var line string
 			for _, l := range *h.said {
-				if strings.HasPrefix(l, "Take the work item in again") {
+				if strings.HasPrefix(l, "qory could not post the suite's verdict.") {
 					line = l
 				}
 			}
 			if line == "" {
-				t.Fatalf("lines %q have no fix line", *h.said)
+				t.Fatalf("lines %q have no line of the failed post", *h.said)
 			}
 			if first, _, _ := strings.Cut(line, "\n"); len(first) > 100 {
 				t.Errorf("the first line has %d characters: %q", len(first), first)

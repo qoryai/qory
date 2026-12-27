@@ -272,11 +272,11 @@ func TestARunWhoseHomeHasAKeyShapesFileStops(t *testing.T) {
 		left   string
 	}{
 		{"a file appears", appears,
-			"Remove key-shapes.json from the home or omit --home and harness.home, then take the work item in again.\nThe home %s has key-shapes.json, where qory writes the run's files. With no --home or harness.home, a run gets a home for that run alone; the code is used",
+			"The run's home has key-shapes.json, where qory writes the run's files.\n  The home is %s; the code is used",
 			"Remove key-shapes.json from the harness home, then run the command again.\nThe home %s has key-shapes.json, where qory writes the run's files.",
 			"{}\n"},
 		{"the home is read-only", readOnly,
-			"Make the run's home writable for qory, then take the work item in again in Qory Apiary.\nWriting the run's files to %s/key-shapes.json failed: ",
+			"qory could not write the run's files to the run's home.\n  Writing %s/key-shapes.json failed: ",
 			"Make the harness home writable for you, then run the command again.\nWriting the run's files to %s/key-shapes.json failed: ",
 			""},
 	}

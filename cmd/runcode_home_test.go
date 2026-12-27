@@ -318,8 +318,7 @@ func TestARunFromARunCodeStopsAtAnOutputsFileInItsHome(t *testing.T) {
 	if r.joined || r.err == nil {
 		t.Fatalf("%v, joined %v, want a stop before the join\n%s", r.err, r.joined, r.out)
 	}
-	wants(t, r.err.Error(), "Remove outputs.json from the home or omit --home and harness.home, then take the work item in again.",
-		" has outputs.json, where qory writes the run's files.", "the code is used")
+	wants(t, r.err.Error(), "The run's home has outputs.json, where qory writes the run's files.\n  The home is ", "; the code is used")
 	if data, err := os.ReadFile(left); err != nil || string(data) != "[]\n" {
 		t.Errorf("outputs.json in the home is %q after the run (%v), want it as it was", data, err)
 	}
@@ -341,8 +340,8 @@ func TestADispatchedRunWhoseHomeGetsAnInputsFileKeepsItsText(t *testing.T) {
 	}))
 	check := func(t *testing.T, got string, code bool) {
 		t.Helper()
-		wants(t, got, "Remove inputs.json from the home or omit --home and harness.home, then take the work item in again.")
-		lacks(t, got, "run the command again")
+		wants(t, got, "The run's home has inputs.json, where qory writes the run's files.\n  The home is ")
+		lacks(t, got, "run the command again", "Remove inputs.json")
 		if strings.Contains(got, "the code is used") != code {
 			t.Errorf("the text ends with the code is used: %v, want %v\n%s", !code, code, got)
 		}

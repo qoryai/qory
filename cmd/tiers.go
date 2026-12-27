@@ -167,7 +167,7 @@ func checkTierEfforts(res *compose.Result, runtimes []render.Runtime, root strin
 			if !mapped || t.Effort == "" || len(used[name]) == 0 || slices.Contains(am.AgentEfforts(), t.Effort) {
 				continue
 			}
-			return fmt.Errorf("set tier %s's effort to one of %s\n%s is not one for %s agents (from %s)", name, strings.Join(am.AgentEfforts(), ", "), exports.Value(t.Effort, false), rt.Name(), tierEffortFrom(t, root))
+			return fmt.Errorf("Set tier %[1]s's effort to one of %[2]s.\n  Tier %[1]s's effort is %[3]s, which is not an effort of %[4]s agents (from %[5]s)", name, strings.Join(am.AgentEfforts(), ", "), exports.Value(t.Effort, false), rt.Name(), tierEffortFrom(t, root))
 		}
 	}
 	return nil

@@ -423,8 +423,8 @@ func TestABeforeSessionPinNeedsItsApprovedVersionInTheSnapshot(t *testing.T) {
 	notApproved := [2]string{
 		"Approve a version of the artifact that this workflow needs, then run again.\n" +
 			"  The workflow verify needs an approved version of check-criteria, and the work item has none.",
-		"Approve a version of the artifact this workflow needs, then take the work item in again.\n" +
-			"  The workflow verify needs an approved version of check-criteria in Qory Apiary, and the work item has none" + codeUsed,
+		"The work item has no approved version of an artifact that the workflow needs.\n" +
+			"  The workflow verify needs an approved version of check-criteria in Qory Apiary" + codeUsed,
 	}
 	written := "Remove the type of before_session.pinned_by from this stage's outputs in the process.\n" +
 		"  The workflow verify needs the approved version of check-criteria, and this stage writes check-criteria, so the workflow would read its newest version" + codeUsed
@@ -455,8 +455,8 @@ func TestABeforeSessionPinNeedsItsApprovedVersionInTheSnapshot(t *testing.T) {
 			wantErr: [2]string{
 				"Withdraw all but one of the artifacts that this workflow needs, or approve one named main.\n" +
 					"  The workflow verify needs one approved version of check-criteria, and the work item has approved versions of 2 such artifacts, none named main.",
-				"Withdraw all but one of the artifacts that this workflow needs, or approve one named main.\n" +
-					"  Then take the work item in again in Qory Apiary. The workflow verify needs one approved version of check-criteria, and the work item has approved versions of 2 such artifacts, none named main" + codeUsed,
+				"The work item has several approved artifacts where the workflow needs one.\n" +
+					"  The workflow verify needs one approved version of check-criteria, and the work item has approved versions of 2 such artifacts, none named main" + codeUsed,
 			}},
 	} {
 		for i, fromCode := range []bool{false, true} {

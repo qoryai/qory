@@ -1388,7 +1388,7 @@ func TestAFolderBesideInputsThatQoryDidNotMakeStopsTheWrite(t *testing.T) {
 	if name != startHooksDir || !errors.Is(err, fs.ErrExist) || !slices.Equal(made, []string{hookNotesDir}) {
 		t.Fatalf("the folder %q, %v, made %q", name, err, made)
 	}
-	if !strings.Contains(inputsNotCopied(home, name, err).Error(), "Remove start-hooks from the home or omit --home and harness.home, then take the work item in again.") {
+	if !strings.Contains(inputsNotCopied(home, name, err).Error(), "The run's home has start-hooks, where qory writes the run's files.\n  The home is "+home) {
 		t.Errorf("the line %v", inputsNotCopied(home, name, err))
 	}
 	entries, err := os.ReadDir(filepath.Join(home, startHooksDir))
@@ -2205,8 +2205,7 @@ func TestACauseIsOneLine(t *testing.T) {
 }
 
 // TestTheHookLinesHaveTheCauseAloneInAtMost100Characters: no hook line starts with the verb of
-// a fix or has the fix to take the work item in again, since a hook runs only in a run from a
-// run code, and every first line has at most 100 characters with "qory run: ", the longest name
+// a fix, since a hook runs only in a run from a run code, and every first line has at most 100 characters with "qory run: ", the longest name
 // a line shows, and a container's name of a run id of 36 characters.
 func TestTheHookLinesHaveTheCauseAloneInAtMost100Characters(t *testing.T) {
 	name := shownHookName(strings.Repeat("n", 64))
@@ -2257,7 +2256,7 @@ func TestTheHookLinesHaveTheCauseAloneInAtMost100Characters(t *testing.T) {
 		if n := len([]rune("qory run: " + first)); n > 100 {
 			t.Errorf("%d characters: %q", n, first)
 		}
-		if verb, _, _ := strings.Cut(first, " "); slices.Contains(fixes, verb) || strings.Contains(line, "in again") {
+		if verb, _, _ := strings.Cut(first, " "); slices.Contains(fixes, verb) {
 			t.Errorf("the line %q starts with a fix", line)
 		}
 	}

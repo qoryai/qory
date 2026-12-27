@@ -1391,7 +1391,7 @@ func TestAVerifyRunWithNoApprovedCriteriaStops(t *testing.T) {
 	}}
 	r, joins, _, _, _ := verifyReviewRun(t, &liveLedger{}, v)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "Approve a version of the artifact this workflow needs, then take the work item in again.")
+	wants(t, r.out, "The work item has no approved version of an artifact that the workflow needs.", " in Qory Apiary; the code is used")
 	if len(joins) != 0 || slices.Contains(r.calls, "setup") {
 		t.Errorf("%d sessions joined and the calls are %q, want none and no setup", len(joins), r.calls)
 	}

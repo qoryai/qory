@@ -233,8 +233,9 @@ func TestABaseBelowTheLimitStopsTheRun(t *testing.T) {
 	s, site, lib := historyRepo(t)
 	s.locks = []lockOf{{historyLock("", baseOf("", site[1]), baseOf("acme/lib", lib[6])), "write-checks"}}
 	r := s.run(t, nil, nil)
-	stopsBeforeTheSession(t, s, r, "qory run: Run the workflow write-checks again on the work item's branch, then take the work item in again.\n"+
-		"  Version 1 of check-lock was written at commit "+site[1][:12]+" of acme/site. That commit is not among the 4 commits below commit "+
+	stopsBeforeTheSession(t, s, r, "qory run: The commit of a version of an artifact is not in the history that qory fetched.\n"+
+		"  Version 1 of check-lock, which the workflow write-checks pushed, was written at commit "+site[1][:12]+" of acme/site. "+
+		"That commit is not among the 4 commits below commit "+
 		site[7][:12]+", which this run checks out; the code is used\n")
 }
 
@@ -252,8 +253,9 @@ func TestALockCommitOffTheBranchStopsTheRun(t *testing.T) {
 	proxygittest.Git(t, work, "push", "--quiet", "origin", "side")
 	s.locks = []lockOf{{historyLock(side, baseOf("", site[5])), "write-checks"}}
 	r := s.run(t, nil, nil)
-	stopsBeforeTheSession(t, s, r, "qory run: Run the workflow write-checks again on the work item's branch, then take the work item in again.\n"+
-		"  Version 1 of check-lock was written at commit "+side[:12]+" of acme/site. That commit is not among the 2000 commits below commit "+
+	stopsBeforeTheSession(t, s, r, "qory run: The commit of a version of an artifact is not in the history that qory fetched.\n"+
+		"  Version 1 of check-lock, which the workflow write-checks pushed, was written at commit "+side[:12]+" of acme/site. "+
+		"That commit is not among the 2000 commits below commit "+
 		site[7][:12]+", which this run checks out; the code is used\n")
 }
 
@@ -272,8 +274,9 @@ func TestAFurtherBaseOffItsDefaultBranchStopsTheRun(t *testing.T) {
 	proxygittest.Git(t, work, "push", "--quiet", "origin", "side")
 	s.locks = []lockOf{{historyLock(site[7], baseOf("", site[5]), baseOf("acme/lib", side)), "write-checks"}}
 	r := s.run(t, nil, nil)
-	stopsBeforeTheSession(t, s, r, "qory run: Run the workflow write-checks again, then take the work item in again.\n"+
-		"  Version 1 of check-lock was written at commit "+side[:12]+" of acme/lib. That commit is not among the 2000 commits below commit "+
+	stopsBeforeTheSession(t, s, r, "qory run: The commit of a version of an artifact is not in the history that qory fetched.\n"+
+		"  Version 1 of check-lock, which the workflow write-checks pushed, was written at commit "+side[:12]+" of acme/lib. "+
+		"That commit is not among the 2000 commits below commit "+
 		lib[7][:12]+", the head of the default branch of acme/lib; the code is used\n")
 }
 
@@ -291,6 +294,6 @@ func TestAFailedHistoryFetchStopsTheRun(t *testing.T) {
 		}
 	}
 	r := s.run(t, nil, nil)
-	stopsBeforeTheSession(t, s, r, "qory run: Take the work item in again: the fetch of the history of repository acme/site failed.\n"+
+	stopsBeforeTheSession(t, s, r, "qory run: The fetch of the history of repository acme/site failed.\n"+
 		"  git fetch below commit "+site[7][:12]+" from "+proxygittest.Host+" failed: ")
 }

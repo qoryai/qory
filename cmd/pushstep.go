@@ -33,27 +33,28 @@ import (
 // The words of the push step of a write run. textChangesLeft is the message of the commit
 // of what the agent left, with the run's number. textNoOutputType has the fix of the workflow
 // model, with the fix of [preparation.WorkBranch.DeleteBranch] when the run pushed a branch.
-// textNotStored and textStoreUnknown have that fix on line 2: it names each pushed
-// repository, so line 1 cannot hold it.
+// The texts that end with [codeUsed] are the cause alone, since each member reads them on the
+// run page. textNotStored and textStoreUnknown have [preparation.WorkBranch.PushedBranch] on
+// line 2: it has each pushed repository, so it is too long for line 1.
 const (
 	textChangesLeft     = "Changes left by run %d"
 	textNoRunNumber     = "Check the run's gateway. The response to GET /work-item has no run number" + codeUsed
 	textPushStep        = "push %s to %s"
 	textStoreStep       = "store the outputs"
-	textPushNoProxy     = "take the work item in again in Qory Apiary: the run's push proxy, through which qory pushes the run's commits, did not open: %s" + codeUsed
+	textPushNoProxy     = "The run's push proxy, through which qory pushes the run's commits, did not open: %s" + codeUsed
 	textPushNoCred      = "This run has no push credential, so qory pushed nothing.\n  The run configuration has no credential with purpose push."
-	textPushNoReadProxy = "Take the work item in again in Qory Apiary: the run's host proxy did not open.\n  qory could not read the head of the branch, so it pushed nothing.\n  Cause: %s" + codeUsed
-	textPushNoRunAPI    = "take the work item in again in Qory Apiary: the run API is not reachable" + codeUsed + "\n  %s"
+	textPushNoReadProxy = "The run's host proxy did not open, so qory pushed nothing.\n  qory reads the head of the branch through the host proxy.\n  Cause: %s" + codeUsed
+	textPushNoRunAPI    = "The run API is not reachable" + codeUsed + "\n  %s"
 	textNoOutputType    = "Define %s in the workspace's Artifact types, then run the round again.%s"
-	textNotStored       = "delete the pushed branch, then take the work item in again:\n  %s; qory pushed %s, and the version of the artifact %s was not stored: %s" + codeUsed
-	textOutputNotStored = "take the work item in again: output %s was not stored" + codeUsed + "\n  %s"
-	textStoreUnknown    = "check the artifact %s of the work item in Qory Apiary;\n  with no version of this run, %s; then take the work item in again: qory pushed %s, and the request that stores its version ended with no response, so the version may or may not be stored: %s" + codeUsed
-	textOutputKept      = "take the work item in again: the outbox keeps %s" + codeUsed + "\n  qory stored the output and could not remove the file: %s"
-	textOutputUnknown   = "check output %s in Qory Apiary: it may or may not be stored.\n  With no version of this run, take the work item in again. The store had no response: %s" + codeUsed
-	textSetupStays      = "take the work item in again in Qory Apiary: the setup container of this run was not removed, so a process in it could write the working folder, and qory pushed nothing: %s" + codeUsed
-	textPushCut         = "take the work item in again in Qory Apiary: %s during the push step, and the run's commits may not have reached the branch" + codeUsed
-	textPushCutPushed   = "check the artifacts of the work item in Qory Apiary; with no version of this run, %s; then take the work item in again: qory pushed %s, and %s, so the versions may or may not be stored" + codeUsed
-	textPushCutFault    = "take the work item in again in Qory Apiary: qory pushed %s, and the push step was cut: %s" + codeUsed
+	textNotStored       = "The version of the artifact %s was not stored.\n  qory pushed %s.\n  Cause: %s" + codeUsed
+	textOutputNotStored = "The output %s was not stored" + codeUsed + "\n  %s"
+	textStoreUnknown    = "The version of the artifact %s may or may not be stored.\n  qory pushed %s, and the request that stores the version ended with no response: %s" + codeUsed
+	textOutputKept      = "The outbox still has the output %s" + codeUsed + "\n  qory stored the output and could not remove the file: %s"
+	textOutputUnknown   = "The output %s may or may not be stored.\n  The store had no response: %s" + codeUsed
+	textSetupStays      = "The setup container of this run was not removed, so a process in the container could write the working folder, and qory pushed nothing: %s" + codeUsed
+	textPushCut         = "The push step was cut: %s, and the run's commits may not have reached the branch" + codeUsed
+	textPushCutPushed   = "qory pushed %s, and the push step was cut: %s. The versions of the outputs may or may not be stored" + codeUsed
+	textPushCutFault    = "qory pushed %s, and the push step was cut: %s" + codeUsed
 	textCutSecondSignal = "qory run got a second signal"
 	textCutTimeLimit    = "the run reached its time limit of %s"
 	textCutPushLimit    = "the step reached its limit of %s"
@@ -620,13 +621,13 @@ func withDeleteBranch(branch *preparation.WorkBranch, err error) error {
 }
 
 // notStored is the error of a version of the type typ that was not stored, with cause: with
-// the fix of [preparation.WorkBranch.DeleteBranch] when the run pushed branch.
+// [preparation.WorkBranch.PushedBranch] when the run pushed branch.
 func notStored(branch *preparation.WorkBranch, typ, cause string) error {
 	shown := provisioner.ShownType(typ)
 	if branch == nil || branch.RecordedPaths() == "" {
 		return fmt.Errorf(textOutputNotStored, shown, cause)
 	}
-	return fmt.Errorf(textNotStored, branch.DeleteBranch(), branch.Ref, shown, cause)
+	return fmt.Errorf(textNotStored, shown, branch.PushedBranch(), cause)
 }
 
 // storeVersion stores push as a new version. The gateway never retries a POST and Qory
@@ -634,8 +635,8 @@ func notStored(branch *preparation.WorkBranch, typ, cause string) error {
 // POST, sends it again after Retry-After; a POST with no response sends it again only when
 // [versionStored] reads that no version of this run has the files. At most
 // [maxSubmissionTries] POST go out, and unknown_type is [textNoOutputType]. Every failure
-// has the fix of [preparation.WorkBranch.DeleteBranch] when the push landed, and keeps the
-// error of a failed call for [endCodeOf], see [withCause].
+// has the pushed branch when the push landed, and keeps the error of a failed call for
+// [endCodeOf], see [withCause].
 func storeVersion(ctx context.Context, client *runapi.Client, runID string, branch *preparation.WorkBranch, push runapi.Push) error {
 	var last error
 	for try := 1; try <= maxSubmissionTries; try++ {
@@ -665,7 +666,7 @@ func storeVersion(ctx context.Context, client *runapi.Client, runID string, bran
 			case err != nil && (branch == nil || branch.RecordedPaths() == ""):
 				return withCause(fmt.Errorf(textOutputUnknown, provisioner.ShownType(push.Type), shownError(err)), err)
 			case err != nil:
-				return withCause(fmt.Errorf(textStoreUnknown, provisioner.ShownType(push.Type), branch.DeleteBranch(), branch.Ref, shownError(err)), err)
+				return withCause(fmt.Errorf(textStoreUnknown, provisioner.ShownType(push.Type), branch.PushedBranch(), shownError(err)), err)
 			case stored:
 				return nil
 			}
@@ -873,8 +874,8 @@ func (e pushEnding) cutBy() string {
 
 // ended prints how a push step that failed with err ended, for a run on branch, and
 // returns qory run's exit status: ended, the session's, when the session did not succeed,
-// [exitTimeout] for a step cut at the run's time limit, and 1 otherwise. Each cut line
-// has the fix for a push that landed with no version stored. After a fault of the harness, which
+// [exitTimeout] for a step cut at the run's time limit, and 1 otherwise. The cut
+// line of a push that landed has the pushed branch. After a fault of the harness, which
 // stores no version, the fault's line comes before the cut line, and the cut line of a push that
 // landed is [textPushCutFault], which keeps the branch. A step that a refusal because the branch
 // moved ended prints the refusal, not a cut line.
@@ -892,7 +893,7 @@ func (e pushEnding) ended(u *ui.UI, said func(string), err error, branch *prepar
 		case pushed != "" && fault != nil:
 			u.Fail(fmt.Errorf(textPushCutFault, pushed, e.cutBy()))
 		case pushed != "":
-			u.Fail(fmt.Errorf(textPushCutPushed, branch.DeleteBranch(), pushed, e.cutBy()))
+			u.Fail(fmt.Errorf(textPushCutPushed, branch.PushedBranch(), e.cutBy()))
 		default:
 			u.Fail(fmt.Errorf(textPushCut, e.cutBy()))
 		}

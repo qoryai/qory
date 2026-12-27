@@ -793,7 +793,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 			return func(context.Context, session.SessionSpec) (*session.Result, error) { return &res, nil }
 		}
 	}
-	const noAnswer = "qory run: build: take the work item in again in Qory Apiary: the start of the build got no response from the gateway, so qory cannot tell whether the build ran\n"
+	const noAnswer = "qory run: build: The start of the build got no response from the gateway, so qory cannot tell whether the build ran\n"
 	for _, c := range []struct {
 		name   string
 		join   func(*testing.T, *pushRepo) join
@@ -804,7 +804,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		lacks  string
 	}{
 		{"refused", fails(&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}), string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1,
-			"qory run: build: take the work item in again in Qory Apiary: the gateway returned an error for the start of the build: build_join_used", ""},
+			"qory run: build: The gateway returned an error for the start of the build: build_join_used", ""},
 		{"no answer", fails(&url.Error{Op: "Post", URL: "http://127.0.0.1:9/runs", Err: io.EOF}), string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, noAnswer, "Open a new run"},
 		{"no session", fails(errors.New("the wall did not start")), string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1,
 			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n", ""},
@@ -957,8 +957,8 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	wrappedRefusal := fmt.Errorf("Call SwitchImage again with the same reference: %w", &accesskey.Refusal{Code: "too_many", Status: http.StatusTooManyRequests})
 	hang := errors.New("no answer")
 	const (
-		failedLine = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; the code is used\n"
-		keptLine   = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; a container of the run may still run, so ask Qory Apiary's instance admin to remove it; the code is used\n"
+		failedLine = "qory run: The run built its image, and could not start in that image; the code is used\n"
+		keptLine   = "qory run: The run built its image, and could not start in that image. A container of the run may still run; the code is used\n"
 	)
 	for _, c := range []struct {
 		name    string
@@ -1145,7 +1145,7 @@ func TestABuildsFailedFetchEndsTheRun(t *testing.T) {
 		// The fetch leaves HEAD at a commit the repository does not have, so git cannot
 		// read its environment_ref.
 		{"no commit to read the environment_ref of", true, nil, contracts.EndCodeTargetFetchFailed,
-			"qory run: check that git on this machine can read the fetched repository, then take the work item in again in Qory Apiary: git ls-tree: exit status 128; the code is used\n"},
+			"qory run: The read of the environment definition in the fetched repository failed: git ls-tree: exit status 128; the code is used\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")

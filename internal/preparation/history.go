@@ -131,6 +131,6 @@ func MergeBasesWith(ctx context.Context, dir string, base []string, b *WorkBranc
 // historyFailed is the error of [FetchHistory] and [MergeBasesWith] for the repository r, whose git command what
 // failed with err.
 func historyFailed(r WorkRepository, what string, err error) error {
-	return fmt.Errorf("Take the work item in again: the fetch of the history of repository %s failed.\n  %s failed: %s",
+	return fmt.Errorf("The fetch of the history of repository %s failed.\n  %s failed: %s",
 		shownPath(r.Path), what, integration.Printable(exports.HideURLError(err).Error()))
 }

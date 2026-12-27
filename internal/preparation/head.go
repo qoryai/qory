@@ -29,7 +29,7 @@ const (
 	textHeadStart    = "the start commit"
 	textHeadLastPush = "this run's last push"
 	textHeadNone     = "none"
-	textHeadNoRead   = "qory run: Take the work item in again in Qory Apiary: the run's host proxy could not read the head.\n  qory could not read the head of the branch, so it pushed nothing.\n  Repository %[2]s/%[1]s.\n  Cause: %[3]s; the code is used"
+	textHeadNoRead   = "qory run: qory could not read the head of the branch, so qory pushed nothing.\n  The read through the run's host proxy failed.\n  Repository %[2]s/%[1]s.\n  Cause: %[3]s; the code is used"
 )
 
 // HeadChanged is the error of a push that qory did not make because the head of the

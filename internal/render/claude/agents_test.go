@@ -22,7 +22,7 @@ func TestWithoutBashStopsOnAStar(t *testing.T) {
 			t.Errorf("%s: no error, wrote\n%s", name, got)
 			continue
 		}
-		want := "Fix the frontmatter of the reviewer agent agents/rev.md, then run again"
+		want := "Fix the frontmatter of the reviewer agent agents/rev.md: list each tool by name, then run again"
 		if line, _, _ := strings.Cut(err.Error(), "\n"); line != want {
 			t.Errorf("%s: line 1 is %q, want %q", name, line, want)
 		}
@@ -85,24 +85,24 @@ var reviewAgentFailures = map[string]struct{ in, line1 string }{
 	"not closed":           {"---\nname: r\ntools: Read, Bash\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"spaces after a fence": {"--- \nname: r\ntools: Read, Bash\n---\nBody.\n", "Remove the spaces after --- on line 1 of the reviewer agent agents/r.md, then run again"},
 	"a tab after a fence":  {"---\t\nname: r\n---\nBody.\n", "Remove the spaces after --- on line 1 of the reviewer agent agents/r.md, then run again"},
-	"--- in a value":       {"---\ndescription: a --- b\ntools: Read, Bash\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"an indented ---":      {"---\ndescription: |\n  a\n  ---\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"a flow mapping":       {"---\n{tools: \"Read, Bash\"}\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"a ... line":           {"---\ntools: Read\n...\ntools: Read, Bash\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"a merge key":          {"---\n<<: {disallowedTools: Bash}\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"only Bash in tools":   {"---\ntools: Bash(a)\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
+	"--- in a value":       {"---\ndescription: a --- b\ntools: Read, Bash\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: remove the ---, then run again"},
+	"an indented ---":      {"---\ndescription: |\n  a\n  ---\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: remove the ---, then run again"},
+	"a flow mapping":       {"---\n{tools: \"Read, Bash\"}\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: write one key per line as key: value, then run again"},
+	"a ... line":           {"---\ntools: Read\n...\ntools: Read, Bash\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: remove that line, then run again"},
+	"a merge key":          {"---\n<<: {disallowedTools: Bash}\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: write the keys out, then run again"},
+	"only Bash in tools":   {"---\ntools: Bash(a)\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: list another tool, or remove tools, then run again"},
 	"a mapping value":      {"---\nmodel: {a: b}\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"a null value":         {"---\nmodel:\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"a float value":        {"---\nmodel: 1.5\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"an alias":             {"---\ndescription: &x b\nmodel: *x\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"a tag":                {"---\nmodel: !!binary dGVzdA==\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"a key with a space":   {"---\n\"a b\": c\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"no frontmatter":       {"\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"a byte order mark":    {"\ufeff---\ntools: Read\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"CRLF":                 {"---\r\ntools: Read\r\n---\r\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
+	"no frontmatter":       {"\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: write --- alone on line 1, then run again"},
+	"a byte order mark":    {"\ufeff---\ntools: Read\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: write --- alone on line 1, then run again"},
+	"CRLF":                 {"---\r\ntools: Read\r\n---\r\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: write --- alone on line 1, then run again"},
 	"a rule with a space":  {"---\ntools: Read, Bash(git log)\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
 	"a rule with a comma":  {"---\ntools: Read, Bash(a, b)\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
-	"a rule with a *":      {"---\ndisallowedTools: Bash(rm *)\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md, then run again"},
+	"a rule with a *":      {"---\ndisallowedTools: Bash(rm *)\n---\nBody.\n", "Fix the frontmatter of the reviewer agent agents/r.md: list each tool by name, then run again"},
 }
 
 func TestWithoutBashFailsClosed(t *testing.T) {
@@ -144,8 +144,8 @@ func TestWithoutBashErrorsHideASecretInThePath(t *testing.T) {
 // and of a tagged key, and the file on line 3: each stops in a check that runs before the check of a plain word.
 func TestWithoutBashNamesTheCauseOfAMergeKeyAndATag(t *testing.T) {
 	for name, c := range map[string]struct{ in, line2 string }{
-		"a merge key":  {"---\n<<: {disallowedTools: Bash}\n---\nBody.\n", "  the frontmatter has a merge key <<; write the keys out."},
-		"a tagged key": {"---\n!!str tools: Read\n---\nBody.\n", "  the key \"tools\" has a tag; remove the tag."},
+		"a merge key":  {"---\n<<: {disallowedTools: Bash}\n---\nBody.\n", "  the frontmatter has a merge key <<."},
+		"a tagged key": {"---\n!!str tools: Read\n---\nBody.\n", "  the key \"tools\" has a tag."},
 	} {
 		_, err := claude.WithoutBash([]byte(c.in), "agents/r.md", "r")
 		if err == nil {

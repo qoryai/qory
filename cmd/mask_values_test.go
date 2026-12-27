@@ -444,7 +444,7 @@ func TestMaskTheComposedFile(t *testing.T) {
 	t.Run("a qory outside the range", func(t *testing.T) {
 		release(t, "0.2.1")
 
-		const line = "%s: this qory is 0.2.1, and the stack wants >=0.3.0; install a qory in that range, or contact its owner"
+		const line = "Install qory >=0.3.0, or contact the owner of the stack.\n  %s: this qory is 0.2.1, and the stack wants >=0.3.0"
 		wantMasked(t, cmd.ExitVersion, fmt.Sprintf(line, keyPhrase), "harness", "compose", "-f", stack(maskKey, "qory.dev/v1alpha1", ">=0.3.0"))
 		plain := stack("plain", "qory.dev/v1alpha1", ">=0.3.0")
 		wantPlain(t, cmd.ExitVersion, fmt.Sprintf(line, plain), "harness", "compose", "-f", plain)
@@ -550,7 +550,7 @@ func TestMaskTheHomeAndFileOfARun(t *testing.T) {
 	t.Run("-f", func(t *testing.T) {
 		release(t, "0.2.1")
 
-		const line = "%s: this qory is 0.2.1, and the stack wants >=0.3.0; install a qory in that range, or contact its owner"
+		const line = "Install qory >=0.3.0, or contact the owner of the stack.\n  %s: this qory is 0.2.1, and the stack wants >=0.3.0"
 
 		for _, name := range []string{maskKey, "plain"} {
 			dir := filepath.Join(tempDir(t), name)

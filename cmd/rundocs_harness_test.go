@@ -734,7 +734,7 @@ func TestARunCodeWithNoHarnessAnywhereStops(t *testing.T) {
 		}
 		return nil
 	}}.run(t)
-	const line = "qory run: take the work item in again in Qory Apiary: the run's documents contain no harness and the checkout has no qory.yaml or harness.yaml"
+	const line = "qory run: The run's documents contain no harness and the checkout has no qory.yaml or harness.yaml"
 	if r.joined || cmd.ExitCode(r.err) != 1 {
 		t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}

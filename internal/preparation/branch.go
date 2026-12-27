@@ -24,8 +24,8 @@ const (
 	textBranchNotCommit = "qory run: The version that the run starts from has %[1]s for %[2]s, which is not a commit, so the run did not start; the code is used"
 	textPushedGone      = "qory run: Restore branch %[1]s to commit %[2]s, then start the stage again; the code is used\n  An earlier run pushed that commit to %[3]s on %[4]s, and it is no longer there."
 	textQoryInBranch    = "qory run: Commit %[2]s of %[1]s has a .qory folder that differs from the one at target version %[3]s, so the run did not start; the code is used\n  qory keeps the files of the run in .qory."
-	textQoryChanged     = "qory run: Undo the changes to .qory on branch %[1]s, then take the work item in again; the code is used\n  The branch changed .qory after commit %[2]s. qory keeps the files of the run in .qory."
-	textQoryAfterMerge  = "qory run: Make .qory on branch %[1]s the same as at commit %[2]s, then take the work item in again; the code is used\n  After the merge of %[3]s, the branch has another .qory. qory keeps the files of the run in .qory."
+	textQoryChanged     = "qory run: Branch %[1]s changed .qory after commit %[2]s; the code is used\n  qory keeps the files of the run in .qory."
+	textQoryAfterMerge  = "qory run: After the merge of %[3]s, branch %[1]s has another .qory than commit %[2]s; the code is used\n  qory keeps the files of the run in .qory."
 	textBaseFetch       = "qory could not read the commit where the work branch was cut: %s"
 	textBaseLimit       = "the read of the history of the work branch took longer than %g seconds"
 	textNoBase          = "qory run: inputs.json has no qory.branch_base; the run goes on.\n  Cause: %s"
@@ -193,7 +193,13 @@ func (b *WorkBranch) placeHead(path, collection, writePath string) string {
 // alone: a later run starts a change request's folder at its branch's head at the forge, so a
 // person's branch is never one to delete.
 func (b *WorkBranch) DeleteBranch() string {
-	return fmt.Sprintf(textDeleteBranch, b.Ref, b.RecordedPaths(), shownPath(b.system))
+	return fmt.Sprintf(textDeleteBranch, b.PushedBranch())
+}
+
+// PushedBranch is the branch that [Push] pushed, as a phrase of a line: its ref,
+// [WorkBranch.RecordedPaths] and the host.
+func (b *WorkBranch) PushedBranch() string {
+	return fmt.Sprintf(textPushedBranch, b.Ref, b.RecordedPaths(), shownPath(b.system))
 }
 
 // PushedPaths is each repository the last [Push] pushed, as one phrase of a line.

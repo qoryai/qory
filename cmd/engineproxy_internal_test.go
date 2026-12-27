@@ -265,7 +265,7 @@ func (r *fetchingRun) FetchImage(context.Context) error { return r.err }
 // to no error of Forager's. For a run from a run code, the lines of image_missing and
 // image_user_root end with "; the code is used", those of the other three refusals with
 // "; the code is used, so start the stage again from the work item in Qory Apiary", and
-// the other error's fix is to take the work item in again.
+// the other error's line is the cause alone.
 func TestFetchImageSaysHowTheFetchEnded(t *testing.T) {
 	proxy := &session.EngineProxy{Addr: "127.0.0.1:3129", Password: testEnginePassword}
 	for _, fromCode := range []bool{false, true} {
@@ -321,13 +321,13 @@ func TestFetchImageSaysHowTheFetchEnded(t *testing.T) {
 			"give the run a credential for (a value that contains a run key) that may pull " + short + ": the token realm returned 401 to the check of the image (image_access_denied)" + startStage},
 		{refusal.New(refusal.ImageNotAllowed, []string{short}, "the image %s is not in wall.images_allow", short), "",
 			"run again: the fetch of the run's image failed: the image " + short + " is not in wall.images_allow: image_not_allowed: " + short,
-			"take the work item in again in Qory Apiary: the fetch of the run's image failed: the image " + short + " is not in wall.images_allow: image_not_allowed: " + short + "; the code is used"},
+			"The fetch of the run's image failed: the image " + short + " is not in wall.images_allow: image_not_allowed: " + short + "; the code is used"},
 		{errors.New("wall docker: pull: proxyconnect tcp: http://qory:" + testEnginePassword + "@127.0.0.1:3129: connection refused"), "",
 			"run again: the fetch of the run's image failed: wall docker: pull: proxyconnect tcp: http://qory:<hidden>@127.0.0.1:3129: connection refused",
-			"take the work item in again in Qory Apiary: the fetch of the run's image failed: wall docker: pull: proxyconnect tcp: http://qory:<hidden>@127.0.0.1:3129: connection refused; the code is used"},
+			"The fetch of the run's image failed: wall docker: pull: proxyconnect tcp: http://qory:<hidden>@127.0.0.1:3129: connection refused; the code is used"},
 		{errors.New("open a new run for the host step: the run is closed"), "",
 			"run again: the fetch of the run's image failed: open a new run for the host step: the run is closed",
-			"take the work item in again in Qory Apiary: the fetch of the run's image failed: open a new run for the host step: the run is closed; the code is used"},
+			"The fetch of the run's image failed: open a new run for the host step: the run is closed; the code is used"},
 	} {
 		for fromCode, want := range map[bool]string{false: c.want, true: c.fromCode} {
 			err := fetchImage(t.Context(), &fetchingRun{err: c.err}, proxy, fromCode)

@@ -355,7 +355,7 @@ func TestASessionMountOfAStepHomeStopsTheRun(t *testing.T) {
 	spec.Dir = t.TempDir()
 	spec.Mounts = []wall.Mount{{Path: filepath.Join(sc.s.clonesDir, passFirst+"-a"+stepHomeSuffix)}}
 	_, err := runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(string) {})
-	if err == nil || !strings.HasPrefix(err.Error(), "Bind no folder that holds ") || len(sc.run.specs) != 0 {
+	if err == nil || !strings.HasPrefix(err.Error(), "A folder that the run binds overlaps the folder of the steps before the session.\n  The steps before the session run in ") || len(sc.run.specs) != 0 {
 		t.Errorf("%v after %d steps, want the stop before any", err, len(sc.run.specs))
 	}
 }

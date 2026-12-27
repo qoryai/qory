@@ -36,7 +36,7 @@ func TestForagerNoPushProxyErrorIsTheOneQoryMatches(t *testing.T) {
 	if err == nil {
 		t.Fatal("a closed run has a push proxy")
 	}
-	if got := pushProxyError(err).Error(); !strings.HasPrefix(got, "take the work item in again in Qory Apiary: the run's push proxy") || !strings.Contains(got, err.Error()) {
+	if got := pushProxyError(err).Error(); !strings.HasPrefix(got, "The run's push proxy, through which qory pushes the run's commits, did not open: ") || !strings.Contains(got, err.Error()) {
 		t.Errorf("the error of a closed run became %q", got)
 	}
 }

@@ -50,23 +50,21 @@ const (
 	textCheckNotFinished = "the check before a push did not finish, and the push was not stored (503 " + runapi.CodePushCheckUnavailable + "): %s"
 )
 
-// The errors of [runPushChecks.load] and [runPushChecks.set] for a run from a run code.
-// The code is used by then, so the run starts again only from the new run code that taking
-// the work item in again makes. That run opens on the engine selected at its start, so
-// switching the engine back does not help this one.
+// The errors of [runPushChecks.load] and [runPushChecks.set] for a run from a run code: the
+// cause alone, since each member reads it on the run page.
 const (
-	textChecksNoWallFromCode     = "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  The push checks of %s run in containers of the docker wall alone" + codeUsed
-	textChecksNoRunAPIFromCode   = "Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: %s" + codeUsed
-	textChecksBadRunAPIFromCode  = "Update the run's gateway, then take the work item in again in Qory Apiary.\n  The run API address that the gateway sent is not one the push checks can use: %s" + codeUsed
-	textChecksEngineFromCode     = "Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.\n  The push checks would run on the engine %s, and the run's containers are on the engine %s" + codeUsed
-	textChecksNoFolderFromCode   = "Check the folder of the push checks' files, then take the work item in again in Qory Apiary.\n  The folder is %s, and making it failed: %s" + codeUsed
-	textChecksBadImageFromCode   = "Set wall.image or --image to an image reference, then take the work item in again in Qory Apiary.\n  Push checks cannot start from %s" + codeUsed
-	textChecksNoDefaultFromCode  = "Set wall.image in forager.yaml, then take the work item in again in Qory Apiary.\n  Push checks run in the wall's default image" + codeUsed
-	textChecksNoImageFromCode    = "Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image %s" + codeUsed
-	textChecksNoRuntimeFromCode  = "Install the container runtime, then take the work item in again in Qory Apiary.\n  The push checks' container runs under the runtime %s, and the engine does not have it" + codeUsed
-	textChecksBadRuntimeFromCode = "Fix the runtime name in wall.images, then take the work item in again in Qory Apiary.\n  The push checks' container runs under the runtime %s, and Docker accepts no runtime name with a \"/\"" + codeUsed
-	textChecksNotSetFromCode     = "Take the work item in again in Qory Apiary.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: %s" + codeUsed
-	textChecksUnreadFromCode     = "Take the work item in again in Qory Apiary, so that the new run composes the harness again.\n  The push checks in %s could not be read: %s" + codeUsed
+	textChecksNoWallFromCode     = "The push checks need the docker wall, and this run has no docker wall.\n  The push checks of %s run in containers of the docker wall alone" + codeUsed
+	textChecksNoRunAPIFromCode   = "The push checks read the artifacts through the run API, which failed: %s" + codeUsed
+	textChecksBadRunAPIFromCode  = "The push checks cannot use the run API address that the gateway sent.\n  Cause: %s" + codeUsed
+	textChecksEngineFromCode     = "The push checks and the run's containers are not on the same engine.\n  The push checks would run on the engine %s, and the run's containers are on the engine %s" + codeUsed
+	textChecksNoFolderFromCode   = "qory could not make the folder of the push checks' files.\n  Making %s failed: %s" + codeUsed
+	textChecksBadImageFromCode   = "Push checks cannot start from %s, which is not an image reference" + codeUsed
+	textChecksNoDefaultFromCode  = "This run has no default image for the push checks.\n  Push checks run in the wall's default image" + codeUsed
+	textChecksNoImageFromCode    = "The engine does not have the wall's default image, which push checks run in.\n  The image is %s" + codeUsed
+	textChecksNoRuntimeFromCode  = "The engine does not have the runtime of the push checks' container.\n  The runtime is %s" + codeUsed
+	textChecksBadRuntimeFromCode = "Docker accepts no runtime name with a \"/\".\n  The push checks' container runs under the runtime %s" + codeUsed
+	textChecksNotSetFromCode     = "qory could not turn on the push checks, so the run stopped before the setup.\n  Turning on the push checks for the POSTs from behind the wall failed: %s" + codeUsed
+	textChecksUnreadFromCode     = "The push checks in %s could not be read: %s" + codeUsed
 )
 
 // checksStop is the error of a line that stops a run with push checks, with args in it:

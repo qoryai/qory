@@ -274,16 +274,16 @@ func TestAFailedStoreNeverSaysToDeleteAChangeRequestsBranch(t *testing.T) {
 		writeFile(t, filepath.Join(matches[0], "page.md"), "two\n")
 	}, nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "qory run: pushed pr-35 to acme/site at ", "qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: ")
-	lacks(t, r.out, "acme/site and acme/site", "delete branch pr-35")
+	wants(t, r.out, "qory run: pushed pr-35 to acme/site at ", notStored)
+	lacks(t, r.out, "acme/site and acme/site", "branch pr-35 of")
 }
 
-// TestAFailedStoreAfterAPushOfAChangeRequestAloneHasNoBranchToDelete is a run on
+// TestAFailedStoreAfterAPushOfAChangeRequestAloneHasNoPushedBranch is a run on
 // qory/<work item id> whose session changes the folder of a change request alone: qory
 // pushes pr-35 and no qory/<work item id>, and the store of an output that needs no commit
-// of the target fails or is cut. Each line is the one of a run that pushed no branch: no fix
-// says to delete a branch.
-func TestAFailedStoreAfterAPushOfAChangeRequestAloneHasNoBranchToDelete(t *testing.T) {
+// of the target fails or is cut. Each line is the one of a run that pushed no branch of the
+// target.
+func TestAFailedStoreAfterAPushOfAChangeRequestAloneHasNoPushedBranch(t *testing.T) {
 	for name, c := range map[string]struct {
 		post  func(n int, w http.ResponseWriter) (bool, bool)
 		index func(n int, w http.ResponseWriter) bool
@@ -296,7 +296,7 @@ func TestAFailedStoreAfterAPushOfAChangeRequestAloneHasNoBranchToDelete(t *testi
 				failing(w, http.StatusBadRequest, "invalid_request", "")
 				return true, false
 			},
-			want: "qory run: take the work item in again: output pull-request was not stored; the code is used\n  ",
+			want: "qory run: The output pull-request was not stored; the code is used\n  ",
 		},
 		"unknown_type": {
 			post: func(_ int, w http.ResponseWriter) (bool, bool) {
@@ -317,11 +317,11 @@ func TestAFailedStoreAfterAPushOfAChangeRequestAloneHasNoBranchToDelete(t *testi
 				failing(w, http.StatusServiceUnavailable, "unavailable", "")
 				return true
 			},
-			want: "qory run: check output pull-request in Qory Apiary: it may or may not be stored.\n  With no version of this run, take the work item in again. The store had no response: ",
+			want: "qory run: The output pull-request may or may not be stored.\n  The store had no response: ",
 		},
 		"a signal": {
 			signal: true,
-			want:   "take the work item in again in Qory Apiary: qory run got SIGTERM, and the step reached its limit of 400ms during the push step, and the run's commits may not have reached the branch; the code is used",
+			want:   "The push step was cut: qory run got SIGTERM, and the step reached its limit of 400ms, and the run's commits may not have reached the branch; the code is used",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -378,7 +378,7 @@ func TestAChangeRequestsFolderLeftAsALinkIsNotPushed(t *testing.T) {
 		}
 	}, nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "after the agent exited, the check of repository acme/site failed, so qory committed and pushed nothing: it has the link .qory/change-requests/", ", and git would read and write through that link")
+	wants(t, r.out, "The check of repository acme/site failed, so qory committed and pushed nothing: it has the link .qory/change-requests/", ", and git would read and write through that link")
 	if got := forgeHead(t, p, "pr-35"); got != second {
 		t.Errorf("pr-35 moved to %s\n%s", got, r.out)
 	}
@@ -403,7 +403,7 @@ func TestAKeptContainerStopsThePushOfAChangeRequest(t *testing.T) {
 		writeFile(t, filepath.Join(folder, "page.md"), "two\n")
 	}, nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so qory pushed nothing; the code is used\n")
+	wants(t, r.out, "qory run: A container of the session may still run and write the working folder.\n  Because of that container, qory pushed nothing; the code is used\n")
 	if got := proxygittest.Git(t, folder, "rev-parse", "HEAD"); got != second {
 		t.Errorf("the folder has the commit %s, want no commit on %s\n%s", got, second, r.out)
 	}
@@ -456,9 +456,9 @@ func TestAPersonsBranchBehindAChangeOfQoryIsMergedBeforeItsSession(t *testing.T)
 				if started || head != person {
 					t.Errorf("the session started: %v; pr-34 is at %s, want %s\n%s", started, head, person, r.out)
 				}
-				want := "qory run: Undo the changes to .qory on branch pr-34, then take the work item in again; the code is used\n  The branch changed .qory after commit " + p.first[:12] + ". qory keeps the files of the run in .qory."
+				want := "qory run: Branch pr-34 changed .qory after commit " + p.first[:12] + "; the code is used\n  qory keeps the files of the run in .qory."
 				if name == "another base" {
-					want = "qory run: Make .qory on branch pr-34 the same as at commit " + target[:12] + ", then take the work item in again; the code is used\n  After the merge of release, the branch has another .qory. qory keeps the files of the run in .qory."
+					want = "qory run: After the merge of release, branch pr-34 has another .qory than commit " + target[:12] + "; the code is used\n  qory keeps the files of the run in .qory."
 				}
 				if name == "base held" {
 					want = "qory run: Commit " + person[:12] + " of pr-34 has a .qory folder that differs from the one at target version " + target[:12] + ", so the run did not start; the code is used\n  qory keeps the files of the run in .qory."

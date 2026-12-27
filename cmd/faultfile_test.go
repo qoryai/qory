@@ -229,7 +229,7 @@ func TestAStopOfThePushAfterAFaultShowsTheFaultFirst(t *testing.T) {
 	r := p.run(t, leavesFault(t, faultFile(faultReason)), nil)
 	r.wantsClose(t, event.StateCancelled, 1)
 	r.wantsReason(t, event.ReasonInterrupted)
-	fault, cut := strings.Index(r.out, "qory run: "+faultLine+faultDid+"\n"), strings.Index(r.out, "take the work item in again in Qory Apiary: qory pushed acme/site, and the push step was cut: qory run got a second signal; the code is used\n")
+	fault, cut := strings.Index(r.out, "qory run: "+faultLine+faultDid+"\n"), strings.Index(r.out, "qory pushed acme/site, and the push step was cut: qory run got a second signal; the code is used\n")
 	if fault < 0 || cut < fault {
 		t.Errorf("the fault is at %d and the cut line at %d, want the fault first\n%s", fault, cut, r.out)
 	}

@@ -61,12 +61,12 @@ func TestComposeStopsAtAnEffortTheDescriptorDoesNotList(t *testing.T) {
 	if cmd.ExitCode(err) != 2 {
 		t.Fatalf("exit %d, want 2: %v\n%s", cmd.ExitCode(err), err, out)
 	}
-	if want := "set --effort to one of low, medium, high, xhigh, max for claude; ultra is not one"; err.Error() != want {
+	if want := "Set --effort to one of low, medium, high, xhigh, max for claude.\n  --effort is ultra, which is not an effort of claude"; err.Error() != want {
 		t.Errorf("--effort: %q\nwant %q", err, want)
 	}
 	machineConfig(t, "harness:\n  effort: \"Hi\\n\"\n")
 	_, err = run(t, "harness", "compose")
-	if want := `~/.config/qory/qory.yaml: set harness.effort to one of low, medium, high, xhigh, max for claude; "Hi\n" is not one`; cmd.ExitCode(err) != 2 || err.Error() != want {
+	if want := "~/.config/qory/qory.yaml: Set harness.effort to one of low, medium, high, xhigh, max for claude.\n  harness.effort is " + `"Hi\n"` + ", which is not an effort of claude"; cmd.ExitCode(err) != 2 || err.Error() != want {
 		t.Errorf("harness.effort: %v (exit %d)\nwant %q", err, cmd.ExitCode(err), want)
 	}
 	if _, statErr := os.Stat(filepath.Join(root, ".qory", "harness-report.json")); statErr == nil {
@@ -150,7 +150,7 @@ func TestRunPassesTheEffortToItsCompose(t *testing.T) {
 		t.Errorf("the report's effort is %q, want xhigh", got)
 	}
 	out, err = run(t, "run", "claude", "--effort", "ultra")
-	if cmd.ExitCode(err) != 2 || !strings.Contains(err.Error(), "set --effort to one of low, medium, high, xhigh, max for claude; ultra is not one") {
+	if cmd.ExitCode(err) != 2 || !strings.Contains(err.Error(), "Set --effort to one of low, medium, high, xhigh, max for claude.\n  --effort is ultra, which is not an effort of claude") {
 		t.Errorf("--effort ultra: %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
 }

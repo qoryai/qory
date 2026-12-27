@@ -290,7 +290,7 @@ func TestALaterSessionComposesTargetVersionAfterTheAgentRewroteGit(t *testing.T)
 // documents.schema.json, so the stop of a run with no commit has its test in
 // TestALaterTargetStopsWithNoCommit.
 func TestALaterSessionOfACheckoutHarnessWithNoCommitStops(t *testing.T) {
-	const want = "Take the work item in again in Qory Apiary.\n  Later sessions need a copy of acme/site as this run fetched it.\n" +
+	const want = "Later sessions need a copy of acme/site as this run fetched it.\n" +
 		"  qory could not make the copy; the code is used"
 	const cause = "qory run: the copy of acme/site for later sessions failed: "
 	for name, c := range map[string]struct {

@@ -111,14 +111,14 @@ func TestFetchesTheHeadWithNoCommit(t *testing.T) {
 }
 
 // TestStopsOnACommitTheRemoteLacks is a fetch at a commit the remote does not have: it
-// stops with the line that starts with taking the work item in again and shows the
+// stops with the line that shows the
 // commit's first twelve characters, the repository and the host, and fetches nothing.
 func TestStopsOnACommitTheRemoteLacks(t *testing.T) {
 	needGit(t)
 	movedRemote(t, t.TempDir(), "acme/shop")
 	dir := emptyFolder(t)
 	_, err := fetchAt(t, dir, "0123456789abcdef0123456789abcdef01234567")
-	prefix := "qory run: take the work item in again in Qory Apiary: the commit 0123456789ab that the run's documents set is not on acme/shop on git.example.com. The fetch through the run's gateway failed: "
+	prefix := "qory run: The commit 0123456789ab that the run's documents set is not on acme/shop on git.example.com. The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), "not our ref") || !strings.HasSuffix(err.Error(), "; the code is used") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("%v\nwant one line starting %q", err, prefix)
 	}
@@ -129,15 +129,15 @@ func TestStopsOnACommitTheRemoteLacks(t *testing.T) {
 
 // TestStopsWhereTheRemoteServesNoFetchByID is a fetch at a commit the remote has, over
 // git's protocol version 0, from a remote without uploadpack.allowReachableSHA1InWant:
-// such a remote serves no fetch of a commit it did not list, so the fetch stops with the
-// line that starts with that setting. With the setting, the same fetch succeeds.
+// such a remote serves no fetch of a commit it did not list, so the fetch stops with that
+// cause. With the setting, the same fetch succeeds.
 func TestStopsWhereTheRemoteServesNoFetchByID(t *testing.T) {
 	needGit(t)
 	base := t.TempDir()
 	first, _ := movedRemote(t, base, "acme/shop")
 	protocols = append(slices.Clone(protocols), "-c", "protocol.version=0")
 	_, err := fetchAt(t, emptyFolder(t), first)
-	prefix := "qory run: let git.example.com serve a fetch of a commit by its id, such as with git's uploadpack.allowReachableSHA1InWant, then take the work item in again in Qory Apiary: git.example.com does not serve the commit " + first[:12] + " of acme/shop by its id, or does not have it. The fetch through the run's gateway failed: "
+	prefix := "qory run: git.example.com does not serve the commit " + first[:12] + " of acme/shop by its id, or does not have that commit. The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), "unadvertised object") || !strings.HasSuffix(err.Error(), "; the code is used") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("%v\nwant one line starting %q", err, prefix)
 	}
@@ -197,7 +197,7 @@ func TestFetchesAtACommitThroughTheHostProxy(t *testing.T) {
 		t.Error("no request went through the host proxy")
 	}
 	_, err := RunAt(context.Background(), emptyFolder(t), os.Environ(), env(proxygittest.Host, "acme/shop"), Target{System: proxygittest.Host, Path: "acme/shop", Version: "0123456789abcdef0123456789abcdef01234567"}, s.Proxy, &report)
-	prefix := "qory run: take the work item in again in Qory Apiary: the commit 0123456789ab that the run's documents set is not on acme/shop on git.test. The fetch through the run's gateway failed: "
+	prefix := "qory run: The commit 0123456789ab that the run's documents set is not on acme/shop on git.test. The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), prefix) || strings.Contains(err.Error(), proxygittest.Password) {
 		t.Errorf("a commit the server lacks: %v, want %q…", err, prefix)
 	}

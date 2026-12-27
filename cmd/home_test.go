@@ -963,7 +963,7 @@ func TestPluginOfTwoModulesInTheCheckoutStopsAt10000(t *testing.T) {
 		}
 	}
 	out, err := run(t, "harness", "compose", "--home", tempDir(t))
-	if err == nil || !strings.Contains(out+err.Error(), "Move a module out of the checkout, or ship fewer files. claude/plugin contains more than 10,000 files, directories and links, the most a walled Claude Code run takes.") {
+	if err == nil || !strings.Contains(out+err.Error(), "Move a module out of the checkout, or ship fewer files.\n  claude/plugin contains more than 10,000 files, directories and links, the most a walled Claude Code run takes.") {
 		t.Errorf("compose: %v\n%s", err, out)
 	}
 }

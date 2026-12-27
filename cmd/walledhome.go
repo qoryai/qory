@@ -298,5 +298,5 @@ func removalLine(path string, err error) string {
 // laterHomeStop is the stop of session n of a run whose walled home of the session before,
 // of p and in the folder stayed, could not be removed, with the removal's error err.
 func laterHomeStop(p render.WalledPreparer, n int, stayed string, err error) error {
-	return &runLineError{fmt.Errorf(textLaterHome, runtimeTitle(p), n-1, hostgit.Shown(exports.Value(stayed, false)), n, shownRemoval(err), codeUsed)}
+	return &runLineError{fmt.Errorf(textLaterHome, runtimeTitle(p), n-1, n, hostgit.Shown(exports.Value(stayed, false)), shownRemoval(err), codeUsed)}
 }

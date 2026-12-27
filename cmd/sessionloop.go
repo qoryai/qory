@@ -25,8 +25,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The lines of the loop over the sessions of a run whose documents set shared_run. Each
-// line that ends a run starts with its fix, as qory run prints it after "qory run: ".
+// The lines of the loop over the sessions of a run whose documents set shared_run. A line
+// that ends a run is printed after "qory run: ".
 const (
 	textLaterStarts = "session %d starts the workflow %s on %s"
 	textLaterEnd    = "Qory Apiary starts no session after session %d, so the run ends"
@@ -41,28 +41,28 @@ const (
 	// textLaterNoCommit is the line of a later session, with its number and [codeUsed], of
 	// a run whose harness is the checkout's file and whose fetch took the repository at no
 	// commit that the documents set: the session has no commit to read the file at.
-	textLaterNoCommit = "Set the workspace's harness in Qory Apiary, then take the work item in again.\n  Session %d needs the commit that session 1 used, and this run has none%s"
+	textLaterNoCommit = "The run's documents set no commit, so a later session cannot read the harness file.\n  Session %d needs the commit that session 1 used%s"
 	// textLaterNoCopy has the repository whose copy, made at the fetch or before the
 	// session, failed, "" or the line of its full name, [textFullName], and [codeUsed], see
 	// [laterTarget.noCopy]. textLaterCopyCause, a line of the step in which the copy failed,
 	// has the repository and the cause.
-	textLaterNoCopy    = "Take the work item in again in Qory Apiary.\n  Later sessions need a copy of %s as this run fetched it.%s\n  qory could not make the copy%s"
+	textLaterNoCopy    = "Later sessions need a copy of %s as this run fetched it.%s\n  qory could not make the copy%s"
 	textFullName       = "\n  The full name of %s is %s."
 	textLaterCopyCause = "qory run: the copy of %s for later sessions failed: %s"
 	// textSessionNumber has the gateway's number of the session, the number qory served on
 	// the session's route, and [codeUsed].
 	textSessionNumber = "Update qory or Forager.\n  The gateway numbered the session %d, and qory served session %d on its route%s"
 	// textLaterHome has the title of the runtime of the session before, that session's
-	// number, the folder of its walled home that stayed, the number of the next session,
+	// number, the number of the next session, the folder of its walled home that stayed,
 	// the removal's error, and [codeUsed].
-	textLaterHome = "Remove the %s home of session %d by hand, then take the work item in again.\n  qory could not remove %s before session %d: %s%s"
+	textLaterHome = "qory could not remove the %s home of session %d before session %d.\n  The removal of %s failed: %s%s"
 	// textNoStopProof and textContainerKept have what qory did not do, such as "qory pushed
 	// nothing", and [codeUsed].
 	textNoStopProof   = "Run the stage behind a wall.\n  Without one, a process of the session could still write .git/config, so %s%s"
-	textContainerKept = "Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so %s%s"
+	textContainerKept = "A container of the session may still run and write the working folder.\n  Because of that container, %s%s"
 	// textSetupBeforeNext has the number of the next session and the error of the setup
 	// container's removal before the next-session request.
-	textSetupBeforeNext = "Take the work item in again in Qory Apiary.\n  Session %d could not start: %s."
+	textSetupBeforeNext = "Session %d could not start.\n  The removal of the setup container failed: %s."
 )
 
 // laterHarnessDir is the folder of the run directory that a later session's harness document
@@ -176,7 +176,7 @@ func (l *laterTarget) ready(n int) error {
 // A path too long for its line is shortened there, with its full name on the line after.
 func (l *laterTarget) noCopy(path string) error {
 	shown, full := preparation.ShownPath(l.pathOf(path)), ""
-	if line := fmt.Sprintf(textLaterNoCopy, shown, "", ""); utf8.RuneCountInString(strings.Split(line, "\n")[1]) > exports.LineMax {
+	if line := fmt.Sprintf(textLaterNoCopy, shown, "", ""); utf8.RuneCountInString("qory run: "+strings.Split(line, "\n")[0]) > exports.LineMax {
 		short := exports.Short(shown)
 		shown, full = short, fmt.Sprintf(textFullName, short, shown)
 	}

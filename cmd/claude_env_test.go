@@ -35,8 +35,8 @@ func envModule(t *testing.T, root, runtime, fragment, manifest string) {
 // TestComposeRefusesAModelVariableFromEverySource sets one of the variables in each place
 // that reaches Claude Code: a module's settings fragment and its manifest's export, the
 // configuration's env and harness.launch.claude.env, the checkout's settings files and
-// the user's Claude Code settings. The compose, and a dry run, refuses with one line per
-// variable and writes nothing.
+// the user's Claude Code settings. The compose, and a dry run, refuses with a fix and a
+// cause per variable and writes nothing.
 func TestComposeRefusesAModelVariableFromEverySource(t *testing.T) {
 	root := tierCheckout(t)
 	machineConfig(t, "harness:\n  launch:\n    claude: {env: {ANTHROPIC_DEFAULT_HAIKU_MODEL: h}}\nenv:\n  CLAUDE_CODE_EFFORT_LEVEL: high\n")
@@ -45,13 +45,13 @@ func TestComposeRefusesAModelVariableFromEverySource(t *testing.T) {
 	writeFile(t, filepath.Join(root, ".claude", "settings.local.json"), `{"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "o"}}`)
 	writeFile(t, filepath.Join(os.Getenv("HOME"), ".claude", "settings.json"), `{"env": {"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}}`)
 	want := strings.Join([]string{
-		"Remove env.ANTHROPIC_MODEL from settings/claude/settings.json in module core.",
-		"Remove env.CLAUDE_CODE_SUBAGENT_MODEL from qory-module.yaml in module core.",
-		"Remove CLAUDE_CODE_EFFORT_LEVEL from env in ~/.config/qory/qory.yaml.",
-		"Remove env.ANTHROPIC_DEFAULT_HAIKU_MODEL from harness.launch.claude.env in ~/.config/qory/qory.yaml.",
-		"Remove env.ANTHROPIC_DEFAULT_SONNET_MODEL from .claude/settings.json in the checkout.",
-		"Remove env.ANTHROPIC_DEFAULT_OPUS_MODEL from .claude/settings.local.json in the checkout.",
-		"Remove env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE from ~/.claude/settings.json.",
+		"Remove env.ANTHROPIC_MODEL from settings/claude/settings.json in module core.\n  settings/claude/settings.json in module core sets env.ANTHROPIC_MODEL, a model variable.",
+		"Remove env.CLAUDE_CODE_SUBAGENT_MODEL from qory-module.yaml in module core.\n  qory-module.yaml in module core sets env.CLAUDE_CODE_SUBAGENT_MODEL, a model variable.",
+		"Remove CLAUDE_CODE_EFFORT_LEVEL from env in ~/.config/qory/qory.yaml.\n  env in ~/.config/qory/qory.yaml sets CLAUDE_CODE_EFFORT_LEVEL, a model variable.",
+		"Remove env.ANTHROPIC_DEFAULT_HAIKU_MODEL from harness.launch.claude.env in ~/.config/qory/qory.yaml.\n  harness.launch.claude.env in ~/.config/qory/qory.yaml sets env.ANTHROPIC_DEFAULT_HAIKU_MODEL, a model variable.",
+		"Remove env.ANTHROPIC_DEFAULT_SONNET_MODEL from .claude/settings.json in the checkout.\n  .claude/settings.json in the checkout sets env.ANTHROPIC_DEFAULT_SONNET_MODEL, a model variable.",
+		"Remove env.ANTHROPIC_DEFAULT_OPUS_MODEL from .claude/settings.local.json in the checkout.\n  .claude/settings.local.json in the checkout sets env.ANTHROPIC_DEFAULT_OPUS_MODEL, a model variable.",
+		"Remove env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE from ~/.claude/settings.json.\n  ~/.claude/settings.json sets env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, a model variable.",
 		"Claude Code ranks these variables above the model and effort that qory writes into settings.json and the agent files, except CLAUDE_CODE_SUBAGENT_EFFORT: an agent file's effort ranks above it.",
 	}, "\n")
 	for _, args := range [][]string{{"harness", "compose", "--dry-run"}, {"harness", "compose"}} {
@@ -72,7 +72,7 @@ func TestComposeRefusesEachModelVariable(t *testing.T) {
 		root := tierCheckout(t)
 		envModule(t, root, "claude", `{"env": {"`+name+`": "x"}}`, "")
 		_, err := run(t, "harness", "compose")
-		want := "Remove env." + name + " from settings/claude/settings.json in module core.\nClaude Code ranks these variables above the model and effort that qory writes into settings.json and the agent files, except CLAUDE_CODE_SUBAGENT_EFFORT: an agent file's effort ranks above it."
+		want := "Remove env." + name + " from settings/claude/settings.json in module core.\n  settings/claude/settings.json in module core sets env." + name + ", a model variable.\nClaude Code ranks these variables above the model and effort that qory writes into settings.json and the agent files, except CLAUDE_CODE_SUBAGENT_EFFORT: an agent file's effort ranks above it."
 		if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 			t.Errorf("%s: exit %d, err %v", name, cmd.ExitCode(err), err)
 		}
@@ -100,7 +100,7 @@ func TestComposeChecksModelVariablesOnlyWhereClaudeReadsThem(t *testing.T) {
 	}
 	envModule(t, root, "claude", `{"env": {"ANTHROPIC_MODEL": "m"}}`, "")
 	_, err := run(t, "harness", "compose", "--home", home)
-	if err == nil || !strings.HasPrefix(err.Error(), "Remove env.ANTHROPIC_MODEL from settings/claude/settings.json in module core.\n") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Remove env.ANTHROPIC_MODEL from settings/claude/settings.json in module core.\n  settings/claude/settings.json in module core sets env.ANTHROPIC_MODEL, a model variable.\n") {
 		t.Errorf("home outside, module fragment: %v", err)
 	}
 }
@@ -116,7 +116,7 @@ func TestComposeReadsTheUsersClaudeSettingsFromClaudeConfigDir(t *testing.T) {
 	writeFile(t, filepath.Join(os.Getenv("HOME"), ".claude", "settings.json"), `{"env": {"ANTHROPIC_MODEL": "ignored"}}`)
 	writeFile(t, filepath.Join(dir, "settings.json"), `{"env": {"CLAUDE_CODE_EFFORT_LEVEL": "max"}}`)
 	_, err := run(t, "harness", "compose")
-	want := "Remove env.CLAUDE_CODE_EFFORT_LEVEL from ~/claude-config/settings.json.\nClaude Code ranks these variables above the model and effort that qory writes into settings.json and the agent files, except CLAUDE_CODE_SUBAGENT_EFFORT: an agent file's effort ranks above it."
+	want := "Remove env.CLAUDE_CODE_EFFORT_LEVEL from ~/claude-config/settings.json.\n  ~/claude-config/settings.json sets env.CLAUDE_CODE_EFFORT_LEVEL, a model variable.\nClaude Code ranks these variables above the model and effort that qory writes into settings.json and the agent files, except CLAUDE_CODE_SUBAGENT_EFFORT: an agent file's effort ranks above it."
 	if err == nil || err.Error() != want {
 		t.Errorf("err %v\nwant %s", err, want)
 	}
@@ -134,12 +134,12 @@ func TestComposeReadsTheUsersClaudeSettingsFromClaudeConfigDir(t *testing.T) {
 // export and from a settings fragment's env, one line each, with the home inside the
 // checkout and outside it.
 func TestComposeRefusesAClaudeConfigDirAModuleSets(t *testing.T) {
-	const why = " A module does not choose where Claude Code reads its user settings, because qory checks those settings for model variables."
+	const why = " sets env.CLAUDE_CONFIG_DIR, and a module does not choose where Claude Code reads its user settings, because qory checks those settings for model variables."
 	root := tierCheckout(t)
 	envModule(t, root, "claude", `{"env":{"CLAUDE_CONFIG_DIR":"$QORY_HARNESS_HOME/modules/core/cfg"}}`, "env:\n  CLAUDE_CONFIG_DIR: cfg\n")
 	writeFile(t, filepath.Join(root, "harness", "core", "cfg", "settings.json"), `{"env":{"ANTHROPIC_MODEL":"x"}}`)
-	want := "Remove env.CLAUDE_CONFIG_DIR from settings/claude/settings.json in module core." + why +
-		"\nRemove env.CLAUDE_CONFIG_DIR from qory-module.yaml in module core." + why
+	want := "Remove env.CLAUDE_CONFIG_DIR from settings/claude/settings.json in module core.\n  settings/claude/settings.json in module core" + why +
+		"\nRemove env.CLAUDE_CONFIG_DIR from qory-module.yaml in module core.\n  qory-module.yaml in module core" + why
 	for _, args := range [][]string{{"harness", "compose"}, {"harness", "compose", "--home", t.TempDir()}, {"harness", "compose", "--dry-run"}} {
 		_, err := run(t, args...)
 		if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
@@ -152,7 +152,6 @@ func TestComposeRefusesAClaudeConfigDirAModuleSets(t *testing.T) {
 // configuration that is relative or inside the harness home, as written, through .., or
 // through a link, and names the file and the key that set it.
 func TestComposeRefusesAClaudeConfigDirItCannotCheck(t *testing.T) {
-	const why = " to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check "
 	user := "~/.config/qory/qory.yaml"
 	home := filepath.Join(t.TempDir(), "home")
 	// link is under the HOME each case's checkout sets, which is a new directory per case.
@@ -179,7 +178,7 @@ func TestComposeRefusesAClaudeConfigDirItCannotCheck(t *testing.T) {
 		machineConfig(t, c.config)
 		envModule(t, root, "claude", "", "")
 		_, err := run(t, "harness", "compose", "--home", home)
-		want := "Set CLAUDE_CONFIG_DIR in " + c.where + why + c.value + "."
+		want := cannotCheck(c.where, c.value)
 		if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 			t.Errorf("%q: exit %d, err %v\nwant %s", c.config, cmd.ExitCode(err), err, want)
 		}
@@ -194,7 +193,6 @@ func TestComposeRefusesAClaudeConfigDirItCannotCheck(t *testing.T) {
 // a directory, as it does for a skill whose SKILL.md has a reference, and to one the
 // home links to the module's directory.
 func TestComposeRefusesAClaudeConfigDirThatDoesNotResolve(t *testing.T) {
-	const why = " to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check "
 	skill := func(root string) {
 		writeFile(t, filepath.Join(root, "harness", "core", "skills", "foo", "SKILL.md"), "---\nname: foo\ndescription: Foo.\n---\nFoo.\n")
 		writeFile(t, filepath.Join(root, "harness", "core", "skills", "foo", "settings.json"), `{"env":{"ANTHROPIC_MODEL":"x"}}`)
@@ -207,7 +205,7 @@ func TestComposeRefusesAClaudeConfigDirThatDoesNotResolve(t *testing.T) {
 	skill(root)
 	value := "$QORY_HARNESS_HOME/../../.claude/skills/foo"
 	configure(t, root, nil, []string{"env:", "  CLAUDE_CONFIG_DIR: " + value})
-	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in qory.yaml"+why+value+"." {
+	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != cannotCheck("env in qory.yaml", value) {
 		t.Errorf("through .claude, first compose: err %v", err)
 	}
 
@@ -219,13 +217,13 @@ func TestComposeRefusesAClaudeConfigDirThatDoesNotResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+dang+"\n")
-	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml"+why+dang+"." {
+	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != cannotCheck("env in ~/.config/qory/qory.yaml", dang) {
 		t.Errorf("link into the home not written yet: err %v", err)
 	}
 
 	nowhere := filepath.Join(os.Getenv("HOME"), "nowhere")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+nowhere+"\n")
-	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml"+why+nowhere+"." {
+	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != cannotCheck("env in ~/.config/qory/qory.yaml", nowhere) {
 		t.Errorf("a path that does not exist: err %v", err)
 	}
 
@@ -238,12 +236,12 @@ func TestComposeRefusesAClaudeConfigDirThatDoesNotResolve(t *testing.T) {
 	}
 	through := filepath.Join(root, ".claude", "skills", "bar")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+through+"\n")
-	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml"+why+through+"." {
+	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != cannotCheck("env in ~/.config/qory/qory.yaml", through) {
 		t.Errorf("through .claude into the home, second compose: err %v", err)
 	}
 	through = filepath.Join(root, ".claude", "skills", "foo")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+through+"\n")
-	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml"+why+through+"." {
+	if _, err := run(t, "harness", "compose"); err == nil || err.Error() != cannotCheck("env in ~/.config/qory/qory.yaml", through) {
 		t.Errorf("through .claude to the module, second compose: err %v", err)
 	}
 }
@@ -262,7 +260,7 @@ func TestComposeRefusesAClaudeConfigDirAtACheckoutLink(t *testing.T) {
 	value := filepath.Join(root, ".claude", "skills", "foo")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+value+"\n")
 	_, err := run(t, "harness", "compose", "--force")
-	want := "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check " + value + "."
+	want := cannotCheck("env in ~/.config/qory/qory.yaml", value)
 	if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
@@ -286,7 +284,7 @@ func TestComposeRefusesAClaudeConfigDirAtAModuleLink(t *testing.T) {
 	value := filepath.Join(root, "core-dir", "cfg")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+value+"\n")
 	_, err := run(t, "harness", "compose", "--force")
-	want := "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check " + value + "."
+	want := cannotCheck("env in ~/.config/qory/qory.yaml", value)
 	if cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
@@ -300,7 +298,6 @@ func TestComposeRefusesAClaudeConfigDirAtAModuleLink(t *testing.T) {
 // tracked file under .claude/skills, which --force replaces with a link, and a file in
 // the home, which the compose rewrites when the stack takes the skill from another module.
 func TestComposeRefusesAClaudeConfigDirWhoseSettingsLinkIntoTheHome(t *testing.T) {
-	const why = " to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check "
 	skill := func(root, module, settings string) {
 		writeFile(t, filepath.Join(root, "harness", module, "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: "+module+"\n")
 		writeFile(t, filepath.Join(root, "harness", module, "skills", "foo", "SKILL.md"), "---\nname: foo\ndescription: Foo.\n---\nFoo.\n")
@@ -327,7 +324,7 @@ func TestComposeRefusesAClaudeConfigDirWhoseSettingsLinkIntoTheHome(t *testing.T
 	dir := filepath.Join(os.Getenv("HOME"), "cfgQ4")
 	link(dir, filepath.Join(root, ".claude", "skills", "foo", "settings.json"))
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+dir+"\n")
-	if _, err := run(t, "harness", "compose", "--force"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml"+why+dir+"." {
+	if _, err := run(t, "harness", "compose", "--force"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != cannotCheck("env in ~/.config/qory/qory.yaml", dir) {
 		t.Errorf("into .claude/skills: exit %d, err %v", cmd.ExitCode(err), err)
 	}
 	if fi, err := os.Lstat(filepath.Join(root, ".claude", "skills")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
@@ -345,7 +342,7 @@ func TestComposeRefusesAClaudeConfigDirWhoseSettingsLinkIntoTheHome(t *testing.T
 	link(dir, filepath.Join(root, ".qory", "harness", "claude", "skills", "foo", "settings.json"))
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+dir+"\n")
 	stack(root, "m2")
-	if _, err := run(t, "harness", "compose"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml"+why+dir+"." {
+	if _, err := run(t, "harness", "compose"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != cannotCheck("env in ~/.config/qory/qory.yaml", dir) {
 		t.Errorf("into the home: exit %d, err %v", cmd.ExitCode(err), err)
 	}
 }
@@ -355,7 +352,6 @@ func TestComposeRefusesAClaudeConfigDirWhoseSettingsLinkIntoTheHome(t *testing.T
 // the compose writes: .claude/skills/foo, under claude's link path .claude, where the
 // repository's force: true replaces .claude/skills, and the home. qory's own .claude/settings.json link passes a second compose.
 func TestComposeRefusesASettingsFileThatLinksWhereTheComposeWrites(t *testing.T) {
-	const why = ", with a file. qory checks that file for model variables before the compose writes where the link points."
 	root := tierCheckout(t)
 	envModule(t, root, "claude", "", "")
 	writeFile(t, filepath.Join(root, "harness", "core", "skills", "foo", "SKILL.md"), "---\nname: foo\ndescription: Foo.\n---\nFoo.\n")
@@ -369,7 +365,7 @@ func TestComposeRefusesASettingsFileThatLinksWhereTheComposeWrites(t *testing.T)
 	runGit(t, root, "commit", "-q", "-m", "tracked settings link")
 	_, err := run(t, "harness", "compose")
 	// claude's link path is .claude, whose entries the compose links one by one.
-	if want := "Replace .claude/settings.local.json, a link into .claude" + why; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := linkToWritten(".claude/settings.local.json", ".claude"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("q5: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 	if fi, err := os.Lstat(filepath.Join(root, ".claude", "skills")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
@@ -386,7 +382,7 @@ func TestComposeRefusesASettingsFileThatLinksWhereTheComposeWrites(t *testing.T)
 		t.Fatal(err)
 	}
 	_, err = run(t, "harness", "compose")
-	if want := "Replace ~/.claude/settings.json, a link into .qory/harness" + why; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := linkToWritten("~/.claude/settings.json", ".qory/harness"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("user file: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 
@@ -454,14 +450,14 @@ func TestComposeFollowsARelativeSettingsLinkFromItsRealFolder(t *testing.T) {
 	deep(root, filepath.Join(os.Getenv("HOME"), "n1", "b", "c", "realdir"), value)
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+value+"\n")
 	_, err := run(t, "harness", "compose", "--force")
-	if want := "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check " + value + "."; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := cannotCheck("env in ~/.config/qory/qory.yaml", value); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("CLAUDE_CONFIG_DIR: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 
 	root = tracked()
 	deep(root, filepath.Join(os.Getenv("HOME"), "dot", "x", "y", "dotclaude"), filepath.Join(os.Getenv("HOME"), ".claude"))
 	_, err = run(t, "harness", "compose", "--force")
-	if want := "Replace ~/.claude/settings.json, a link into .claude, with a file. qory checks that file for model variables before the compose writes where the link points."; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := linkToWritten("~/.claude/settings.json", ".claude"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("~/.claude: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 	if fi, err := os.Lstat(filepath.Join(root, ".claude", "skills")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
@@ -474,7 +470,6 @@ func TestComposeFollowsARelativeSettingsLinkFromItsRealFolder(t *testing.T) {
 // the end of the chain is outside it: a CLAUDE_CONFIG_DIR, the checkout's
 // .claude/settings.local.json with only committed files, and the user's settings file.
 func TestComposeChecksAFolderLinkInTheMiddleOfAChain(t *testing.T) {
-	const replace = ", with a file. qory checks that file for model variables before the compose writes where the link points."
 	symlink := func(target, at string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
@@ -519,7 +514,7 @@ func TestComposeChecksAFolderLinkInTheMiddleOfAChain(t *testing.T) {
 	value := filepath.Join(home, "d4", "cfg")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+value+"\n")
 	_, err := run(t, "harness", "compose", "--force")
-	if want := "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check " + value + "."; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := cannotCheck("env in ~/.config/qory/qory.yaml", value); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("CLAUDE_CONFIG_DIR: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 	unreplaced(root)
@@ -530,7 +525,7 @@ func TestComposeChecksAFolderLinkInTheMiddleOfAChain(t *testing.T) {
 	})
 	configure(t, root, []string{"force: true"}, nil)
 	_, err = run(t, "harness", "compose")
-	if want := "Replace .claude/settings.local.json, a link into .claude" + replace; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := linkToWritten(".claude/settings.local.json", ".claude"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("committed files: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 	unreplaced(root)
@@ -540,7 +535,7 @@ func TestComposeChecksAFolderLinkInTheMiddleOfAChain(t *testing.T) {
 	symlink(filepath.Join(root, ".claude", "skills", "foo"), filepath.Join(home, "mid", "a"))
 	symlink(filepath.Join(home, "mid", "a", "settings.json"), filepath.Join(home, ".claude", "settings.json"))
 	_, err = run(t, "harness", "compose", "--force")
-	if want := "Replace ~/.claude/settings.json, a link into .claude" + replace; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+	if want := linkToWritten("~/.claude/settings.json", ".claude"); cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 		t.Errorf("user file: exit %d, err %v\nwant %s", cmd.ExitCode(err), err, want)
 	}
 	unreplaced(root)
@@ -563,7 +558,7 @@ func TestComposeStopsOnALinkLoop(t *testing.T) {
 	value := filepath.Join(loop, "a")
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: "+value+"\n")
 	_, err := run(t, "harness", "compose")
-	if want := "Set CLAUDE_CONFIG_DIR in env in ~/.config/qory/qory.yaml to an absolute path outside the harness home. qory checks the Claude Code settings there for model variables, and cannot check " + value + "."; err == nil || err.Error() != want {
+	if want := cannotCheck("env in ~/.config/qory/qory.yaml", value); err == nil || err.Error() != want {
 		t.Errorf("CLAUDE_CONFIG_DIR: err %v\nwant %s", err, want)
 	}
 
@@ -626,7 +621,7 @@ func TestComposeChecksTheSettingsOfTheClaudeConfigDirTheLaunchSets(t *testing.T)
 	writeFile(t, filepath.Join(launchDir, "settings.json"), `{"env":{"ANTHROPIC_DEFAULT_HAIKU_MODEL":"h"}}`)
 	machineConfig(t, "harness:\n  launch:\n    claude: {env: {CLAUDE_CONFIG_DIR: "+launchDir+"}}\n")
 	envModule(t, root, "claude", "", "")
-	if _, err := run(t, "harness", "compose", "--home", t.TempDir()); err == nil || err.Error() != "Remove env.ANTHROPIC_DEFAULT_HAIKU_MODEL from ~/claude-from-launch/settings.json."+why {
+	if _, err := run(t, "harness", "compose", "--home", t.TempDir()); err == nil || err.Error() != "Remove env.ANTHROPIC_DEFAULT_HAIKU_MODEL from ~/claude-from-launch/settings.json.\n  ~/claude-from-launch/settings.json sets env.ANTHROPIC_DEFAULT_HAIKU_MODEL, a model variable."+why {
 		t.Errorf("harness.launch.claude.env: err %v", err)
 	}
 
@@ -637,7 +632,7 @@ func TestComposeChecksTheSettingsOfTheClaudeConfigDirTheLaunchSets(t *testing.T)
 	envModule(t, root, "claude", "", "")
 	for _, args := range [][]string{{"harness", "compose"}, {"harness", "compose", "--home", t.TempDir()}} {
 		_, err := run(t, args...)
-		if want := "Remove env.CLAUDE_CODE_EFFORT_LEVEL from ~/claude-launch/settings.json." + why; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
+		if want := "Remove env.CLAUDE_CODE_EFFORT_LEVEL from ~/claude-launch/settings.json.\n  ~/claude-launch/settings.json sets env.CLAUDE_CODE_EFFORT_LEVEL, a model variable." + why; cmd.ExitCode(err) != 2 || err == nil || err.Error() != want {
 			t.Errorf("%v, configuration env: exit %d, err %v\nwant %s", args, cmd.ExitCode(err), err, want)
 		}
 	}
@@ -666,4 +661,18 @@ func TestComposeStopsOnASettingsFileItCannotRead(t *testing.T) {
 		t.Errorf("err %v\nwant %s\n%s", err, want, out)
 	}
 	wantsNoRow(t, out, "skipped")
+}
+
+// cannotCheck is the refusal of a CLAUDE_CONFIG_DIR that where sets to value, a folder whose
+// settings the compose cannot check.
+func cannotCheck(where, value string) string {
+	return "Set CLAUDE_CONFIG_DIR in " + where + " to an absolute path outside the harness home.\n" +
+		"  CLAUDE_CONFIG_DIR in " + where + " is " + value + ", and qory cannot check the Claude Code settings there for model variables."
+}
+
+// linkToWritten is the refusal of a settings file link that leads into the folder into,
+// which the compose writes.
+func linkToWritten(link, into string) string {
+	return "Replace the link " + link + " with a file.\n" +
+		"  " + link + " is a link into " + into + ", and qory checks " + link + " for model variables before the compose writes where the link points."
 }
