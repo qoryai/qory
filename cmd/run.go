@@ -2522,7 +2522,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				var freshHome bool
 				enter(stepCompose)
 				cut := func() bool { return ctx.Err() != nil || laterCtx.Err() != nil }
-				err := inStep(run, streams.errOut, event.StepCompose, composeStepName(runtime), cut, func(w io.Writer) error {
+				// The step installs no runtime that the run has installed.
+				stepName := composeStepName(runtime)
+				if _, ok := installed[runtime]; ok {
+					stepName = textComposeStep
+				}
+				err := inStep(run, streams.errOut, event.StepCompose, stepName, cut, func(w io.Writer) error {
 					// The compose's lines are all written as compose returns, before the install's.
 					compose := func(w io.Writer) error {
 						if n := fromCode.named; n != nil {

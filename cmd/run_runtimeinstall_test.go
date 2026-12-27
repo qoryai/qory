@@ -71,16 +71,24 @@ func (s *stepRecord) watch(n *cmd.Nowhere) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.lines = append(s.lines, fmt.Sprintf("closed %s %d", o.State, o.ExitCode))
+		s.lines = append(s.lines, fmt.Sprintf("closed %s %s %d", o.State, o.Reason, o.ExitCode))
 	}
 }
 
 // shown is each step event as [shownSteps] shows it, and each close as "closed <state>
-// <exit code>", in the order qory run made them.
+// <reason> <exit code>", in the order qory run made them.
 func (s *stepRecord) shown() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.lines)
+}
+
+// closedFailed fails the test unless the run closed once, failed with reason and -1.
+func (r installRun) closedFailed(t *testing.T, reason string) {
+	t.Helper()
+	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].Reason != reason || r.closes[0].ExitCode != -1 {
+		t.Errorf("the closes: %+v, want one failed with %q and -1", r.closes, reason)
+	}
 }
 
 // installSetup is the run [runInstalling] runs: behind the fake wall when walled, with
@@ -323,8 +331,9 @@ func codexFolderIs(t *testing.T, dir, version string) {
 }
 
 // TestARuntimeTheRegistryNeverHeldEndsTheRunWithItsCause has an empty registry: the
-// run, a dispatched one, prints the cause with no fix line, closes failed with -1 before
-// the image's fetch, no session joins, and qory run exits 1.
+// run, a dispatched one, prints the cause with no fix line, closes failed with
+// runtime_install_failed and -1 before the image's fetch, no session joins, and qory run
+// exits 1.
 func TestARuntimeTheRegistryNeverHeldEndsTheRunWithItsCause(t *testing.T) {
 	r := runInstalling(t, installSetup{reg: rt.StartRegistry(t), proxy: rt.StartProxy(t), walled: true})
 	if len(r.joins) != 0 || cmd.ExitCode(r.err) != 1 {
@@ -340,9 +349,7 @@ func TestARuntimeTheRegistryNeverHeldEndsTheRunWithItsCause(t *testing.T) {
 			t.Errorf("the calls: %v, want no image fetch", r.calls)
 		}
 	}
-	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].ExitCode != -1 {
-		t.Errorf("the closes: %+v, want one failed with -1", r.closes)
-	}
+	r.closedFailed(t, "runtime_install_failed")
 }
 
 // TestAWalledRunWithNoRegistryInstallsFromNpm has no pool.registry in forager.yaml: a
@@ -466,6 +473,7 @@ func TestATarballThatDoesNotMatchItsChecksumEndsTheRun(t *testing.T) {
 	if !strings.Contains(r.out, want) || strings.Contains(r.out, "Check the source") {
 		t.Fatalf("the output has no checksum line:\n%s", r.out)
 	}
+	r.closedFailed(t, "runtime_install_failed")
 	runLinesFit(t, r.out)
 	if _, err := os.Lstat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "runtimes", "claude", "2.1.320")); err == nil {
 		t.Fatal("the version's folder was written")
@@ -957,6 +965,7 @@ func TestADispatchedRunShowsOnlyTheCauseOfAFailedInstall(t *testing.T) {
 			cause := strings.TrimSuffix(c.cause, ".")
 			wants(t, r.out, "qory run: "+strings.ToLower(cause[:1])+cause[1:]+"\n")
 			lacks(t, r.out, c.fix)
+			r.closedFailed(t, "runtime_install_failed")
 		})
 	}
 }
@@ -966,7 +975,8 @@ func TestADispatchedRunShowsOnlyTheCauseOfAFailedInstall(t *testing.T) {
 // no certificate, and a host proxy that does not open. Each error has a fix line and a
 // cause line, so qory run prints the cause alone, with no fix line. The error of the
 // state folder has the folder's path on its line, which is long in a test's folder, and
-// longer with a long TMPDIR.
+// longer with a long TMPDIR. The run closes with runtime_install_failed for the folder
+// alone: with the other two, the install did not start.
 func TestADispatchedRunShowsTheCauseOfAOneLineInstallError(t *testing.T) {
 	state := func() string { return filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "runtimes") }
 	bundle := filepath.Join(t.TempDir(), "ca.pem")
@@ -977,6 +987,9 @@ func TestADispatchedRunShowsTheCauseOfAOneLineInstallError(t *testing.T) {
 		want func() string
 		fix  string
 		fits bool
+		// reason is the reason the run closes with, "" for none: Forager then writes
+		// no_session.
+		reason string
 	}{
 		{"a state folder qory cannot write", installSetup{before: func() {
 			if err := os.MkdirAll(state(), 0o755); err != nil {
@@ -994,13 +1007,13 @@ func TestADispatchedRunShowsTheCauseOfAOneLineInstallError(t *testing.T) {
 				return line[:100]
 			}
 			return line
-		}, "Check that qory can write", false},
+		}, "Check that qory can write", false, "runtime_install_failed"},
 		{"a CA bundle with no certificate", installSetup{caBundle: bundle},
-			func() string { return "qory run: the run's CA bundle\n  " + bundle + "\n  has no certificate\n" }, "Run again", true},
+			func() string { return "qory run: the run's CA bundle\n  " + bundle + "\n  has no certificate\n" }, "Run again", true, ""},
 		{"a host proxy that does not open", installSetup{proxyErr: errors.New("the run's session is joining")},
 			func() string {
 				return "qory run: the run's host proxy, through which qory installs claude, did not open:\n  the run's session is joining\n"
-			}, "Run again", true},
+			}, "Run again", true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.s.before != nil && os.Geteuid() == 0 {
@@ -1015,6 +1028,7 @@ func TestADispatchedRunShowsTheCauseOfAOneLineInstallError(t *testing.T) {
 			}
 			wants(t, r.out, c.want())
 			lacks(t, r.out, c.fix)
+			r.closedFailed(t, c.reason)
 			if c.fits {
 				runLinesFit(t, r.out)
 			}
@@ -1043,6 +1057,9 @@ func TestAPersonsRunShowsTheFixAndTheCauseOfAFailedInstall(t *testing.T) {
 				t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 			}
 			wants(t, out+err.Error(), c.fix+"\n  "+c.cause)
+			if ends := endsOf(t, root); !slices.Equal(ends, []string{"failed/runtime_install_failed/-1"}) {
+				t.Errorf("the run ended %q, want failed with runtime_install_failed and -1", ends)
+			}
 		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/statusfd"
 )
@@ -44,8 +45,8 @@ const (
 	textFetchStepAndRead  = "fetch %s and 1 read-only repository"
 	textFetchStepAndReads = "fetch %s and %d read-only repositories"
 	textFetchStepBranch   = "%s at %s"
-	textComposeStep       = "compose the harness for %s"
-	textComposeStepAny    = "compose the harness"
+	textComposeStep       = "compose the harness"
+	textComposeInstall    = "compose the harness and install %s"
 	textCopyStep          = "copy work out"
 	textReviewCopyStep    = "copy the pushed commit for the reviewers"
 )
@@ -79,13 +80,16 @@ func fetchStepName(l runList) string {
 	}
 }
 
-// composeStepName is the name of the compose step of a run of runtime, "" when qory run
-// was given none and the compose finds the one the harness is for.
+// composeStepName is the name of the compose step before a session of runtime, "" when qory
+// run was given none and the compose finds the one the harness is for. It has the runtime's
+// title when the step installs the runtime, also when the machine has the program already.
 func composeStepName(runtime string) string {
-	if runtime == "" {
-		return textComposeStepAny
+	if installs(runtime) {
+		if rt, err := render.Lookup(runtime); err == nil {
+			return fmt.Sprintf(textComposeInstall, runtimeTitle(rt))
+		}
 	}
-	return fmt.Sprintf(textComposeStep, integration.Printable(exports.Value(runtime, false)))
+	return textComposeStep
 }
 
 // inStep runs work as one step of run's host work, of kind and named name. work writes

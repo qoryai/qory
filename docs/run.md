@@ -26,7 +26,9 @@ such as `qory run: composed 42 entries from 3 modules for claude`. `-f`/`--file`
 `qory.yaml` and `harness.yaml`. A compose that fails stops the run before the agent
 starts, with the exit status of `qory harness compose`. The run's record shows that the
 run failed before a session started, with `no_session` or another end code, and qory prints
-the path of the run's record after the error line. A run from a run code can also stop right
+the path of the run's record after the error line. If the compose passes and the runtime's
+program cannot be installed, the end code is `runtime_install_failed` (see [The runtime's
+program](#the-runtimes-program)). A run from a run code can also stop right
 after the compose, such as with `workflow_not_in_harness` (see
 [What the run takes from the response](#what-the-run-takes-from-the-response)), with
 `read_needs_wall` or `read_needs_setup_outside` (see [Read workflows](#read-workflows)), or
@@ -746,10 +748,12 @@ how it ended:
    branch adds the branch: `fetch github.com/example-org/shop at qory/wi_x`. A run whose
    documents have `access: read` starts at the head of the default branch, so its step is
    `fetch github.com/example-org/shop at its default branch`.
-3. The compose, `compose the harness for claude`, or `compose the harness` when you name
-   no runtime. The step ends once `qory run` has read the agent's launch from the
-   composed home and, for Claude Code and Codex, installed the runtime's program (see
-   [The runtime's program](#the-runtimes-program)).
+3. The compose, `compose the harness and install Claude Code`, or `… install Codex`. It is
+   `compose the harness` when it installs no runtime, such as for a later session on a
+   runtime that the run has installed, or when you name no runtime. The step ends once
+   `qory run` has read the agent's launch from the composed home and, for Claude Code and
+   Codex, installed the runtime's program (see [The runtime's
+   program](#the-runtimes-program)).
 4. For a walled run whose policy names its image by a reference pinned by digest, the
    image step, named after the reference. Forager first requests the image's manifest
    from its registry through the run's proxy, with the run's credentials: a `HEAD` of
@@ -1479,7 +1483,8 @@ qory run: installed claude 2.1.320
 
 If the install fails, no session starts and `qory run` exits 1 with the error, whose first
 line is the fix. The compose step's log ends with the error, and the step ends `failed`
-with 1; a run from Qory Apiary then closes `failed` with -1. A run from a run key
+with 1; the run then closes `failed` with `runtime_install_failed` and -1. When the run's
+host proxy did not open, it closes with `no_session`. A run from a run key
 or a run code, which Qory Apiary started, prints the cause alone, with no fix line, its
 first letter in lower case. A long value in a cause, such as a URL, a checksum or a path
 in a tarball, is on a separate indented line:
@@ -10029,7 +10034,8 @@ above).
 **What stops the run.** Each stop comes before the session joins and closes the run
 `failed`. A stop marked `harness_invalid` closes with that end code, since the harness can
 fix it; a failed read through the run API closes with `run_api_failed`, a failed read of
-the launch snapshot with `machine_setup_invalid`, and the others with `no_session`.
+the launch snapshot with `machine_setup_invalid`, a step, an install or an image resolver
+stopped for disk space with `step_out_of_disk`, and the others with `no_session`.
 
 - No version qualifies, `harness_invalid`:
   `The work item has no <artifact> for version <n> of <pinned_by.artifact>, which the workflow <name> needs before its session`.

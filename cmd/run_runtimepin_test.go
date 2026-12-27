@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +96,7 @@ func TestAPinTheRegistryDoesNotHaveStopsADispatchedRun(t *testing.T) {
 			}
 			wants(t, r.out, "qory run: the registry has no "+c.runtime+" 9.9.9\n")
 			lacks(t, r.out, "Set runtimes.")
+			r.closedFailed(t, "runtime_install_failed")
 			runLinesFit(t, r.out)
 		})
 	}
@@ -178,6 +180,9 @@ func TestAPinTheRegistryDoesNotHaveStopsAPersonsRun(t *testing.T) {
 					t.Errorf("the fix line has %d characters with qory run:, over 100", len("qory run: "+first))
 				}
 				lacks(t, out, "hello from")
+				if ends := endsOf(t, root); !slices.Equal(ends, []string{"failed/runtime_install_failed/-1"}) {
+					t.Errorf("the run ended %q, want failed with runtime_install_failed and -1", ends)
+				}
 				if c.registry && len(npm.Paths()) != 0 {
 					t.Errorf("npm got requests %q, want none", npm.Paths())
 				}

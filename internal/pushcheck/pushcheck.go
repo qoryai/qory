@@ -54,10 +54,8 @@ const (
 	// the removal of its container, at most engineWait more, a check returns within 80
 	// seconds, within the 90-second limit of a walled run's forwarder.
 	Budget = 75 * time.Second
-	// fetchWait is how long the fetch of the notes and the artifacts may take, and
-	// engineWait one engine command other than the start.
-	fetchWait  = 30 * time.Second
-	engineWait = 5 * time.Second
+	// fetchWait is how long the fetch of the notes and the artifacts may take.
+	fetchWait = 30 * time.Second
 	// maxOutput is the most read of the program's standard output, and of its standard
 	// error.
 	maxOutput = 64 << 10
@@ -66,6 +64,10 @@ const (
 	maxFindings = 200
 	maxFinding  = 1000
 )
+
+// engineWait is how long one engine command other than the start may take. It is a
+// variable for the test on a real engine.
+var engineWait = 5 * time.Second
 
 // The paths inside the check's container: the working folder, with the artifacts, the
 // folder of the pushed files, and the read-only clone of the session's commit, see
