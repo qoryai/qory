@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/proxygit"
 )
 
@@ -896,6 +898,8 @@ func loseObject(t *testing.T, id string) {
 // below its head, so the deepen of the merge's history fails: the session's commit is pushed
 // all the same, and the push ends with the merge's forge_unreachable.
 func TestAFailedMergePushesTheSessionsCommit(t *testing.T) {
+	defer func(d time.Duration) { again.Limit = d }(again.Limit)
+	again.Limit = 0
 	dir, b, draft, tip := trap(t)
 	bare := filepath.Join(strings.TrimPrefix(baseURL, "file://"), "acme", "shop.git")
 	loseObject(t, run(t, bare, "rev-parse", tip+"~3"))

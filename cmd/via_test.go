@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/qoryai/forager/receiver"
 
@@ -15,9 +16,9 @@ import (
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
-// keptKeyGateway stands in for the address a run key names: each connection is closed
-// unanswered, so the session cannot go on, and at each one it looks at the run key qory
-// keeps, then, for the run.
+// keptKeyGateway stands in for the address a run key names: it refuses the
+// handshake of each connection, see [refuseTLS], so the session cannot go on, and at each
+// one it looks at the run key qory keeps, then, for the run.
 type keptKeyGateway struct {
 	ln    net.Listener
 	mu    sync.Mutex
@@ -49,7 +50,9 @@ func newKeptKeyGateway(t *testing.T, path func() string) *keptKeyGateway {
 			g.mu.Lock()
 			g.modes, g.keys = append(g.modes, mode), append(g.keys, key)
 			g.mu.Unlock()
-			c.Close()
+			c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			c.Read(make([]byte, 64<<10))
+			refuseTLS(c)
 		}
 	}()
 	return g

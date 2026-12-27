@@ -17,6 +17,7 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 )
@@ -601,9 +602,13 @@ func TestFindingsPostWaitsOutA429(t *testing.T) {
 	}
 }
 
+// findingsGets is how many GETs of the findings go out in 2 minutes of waits: after 1, 2
+// and 4 seconds, 14 times after 8, and at the end of the 2 minutes.
+const findingsGets = 19
+
 // TestFindingsAGetIsSentAgain is a GET that fails: with no response, a status of 500 or
-// above or a 429 it is sent again after a wait, up to 5 times; with a stop or a body that
-// fails the contract it is not.
+// above or a 429 it is sent again after a wait, for 2 minutes, with one line; with a stop or
+// a body that fails the contract it is not.
 func TestFindingsAGetIsSentAgain(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -616,8 +621,8 @@ func TestFindingsAGetIsSentAgain(t *testing.T) {
 		{"gateway 502", gatewayRefusal(http.StatusBadGateway, "apiary_unavailable"), 3, false},
 		{"gateway 503 with no code", &server.StatusError{What: "GET findings", Status: 503}, 3, false},
 		{"gateway 429", retryIn(gatewayRefusal(http.StatusTooManyRequests, "rate_limited"), 4*time.Second), 3, false},
-		{"no response for ever", errors.New("connection reset"), maxSubmissionTries, true},
-		{"gateway 429 for ever", gatewayRefusal(http.StatusTooManyRequests, "rate_limited"), maxSubmissionTries, true},
+		{"no response for ever", errors.New("connection reset"), findingsGets, true},
+		{"gateway 429 for ever", gatewayRefusal(http.StatusTooManyRequests, "rate_limited"), findingsGets, true},
 		{"gateway 404", gatewayRefusal(http.StatusNotFound, "not_found"), 1, true},
 		{"410", gatewayRefusal(http.StatusGone, "stopped"), 1, true},
 	} {
@@ -629,7 +634,13 @@ func TestFindingsAGetIsSentAgain(t *testing.T) {
 			}
 			return nil
 		}
-		_, err := newFindingsPoster(fake).read(context.Background(), testWhat)
+		poster := newFindingsPoster(fake)
+		var said []string
+		poster.said = func(line string) { said = append(said, line) }
+		_, err := poster.read(context.Background(), testWhat)
+		if want := min(c.gets-1, 1); len(said) != want || want == 1 && said[0] != again.Line {
+			t.Errorf("%s: the run printed %q, want %d lines", c.name, said, want)
+		}
 		if (err != nil) != c.fails {
 			t.Errorf("%s: error %v, want failure %t", c.name, err, c.fails)
 		}
@@ -874,7 +885,7 @@ func TestFindingsACancelledRunStopsAtTheWait(t *testing.T) {
 
 // TestFindingsNotFromApiaryStopsAfterTheGETTries is the error of a run not from Qory
 // Apiary, which has no type: it is read as a call with no response, so the GET before the
-// batch is sent 5 times, and nothing is posted.
+// batch is sent for 2 minutes, and nothing is posted.
 func TestFindingsNotFromApiaryStopsAfterTheGETTries(t *testing.T) {
 	noWaits(t, nil)
 	fake := newFakeApiary()
@@ -885,7 +896,7 @@ func TestFindingsNotFromApiaryStopsAfterTheGETTries(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error")
 	}
-	wantCalls(t, "not from Qory Apiary", fake, maxSubmissionTries, 0)
+	wantCalls(t, "not from Qory Apiary", fake, findingsGets, 0)
 }
 
 // TestRetryAfterReadsARefusalOfTheLink is the wait of retryAfter for a run API error, a

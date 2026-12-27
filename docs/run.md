@@ -293,6 +293,17 @@ qory run: fetched https://github.com/example-org/harness#main at 1dfbefcbbe51 in
 qory run: composed 12 entries from 1 module for claude
 ```
 
+A fetch through one of the run's proxies that fails, as when the gateway restarts, runs
+again after 1, 2 and 4 seconds, then every 8 seconds, for up to 2 minutes. `qory run` prints
+one line for it:
+
+```text
+qory run: a download failed; trying again for up to 2 minutes
+```
+
+A fetch does not run again when the host or the proxy returned a 4xx status other than 429,
+when the repository has no such commit or branch, or when a TLS certificate does not verify.
+
 A run from a run code whose documents set `target_version` fetches the target's
 repository at that commit: see [What the run takes from the response](#what-the-run-takes-from-the-response).
 A run on a work branch that starts on another commit of the branch shows that commit, then
@@ -763,7 +774,8 @@ or the run's proxy closes the run `failed` with `image_access_denied`. A check t
 429 from one of them closes it with `image_rate_limited`. A check that does not reach the
 registry or its token realm closes it with `image_registry_unreachable`: a host name that
 does not resolve, a connection refused or reset, a TLS handshake or certificate that
-fails, or a timeout. The line is Forager's reason, which starts with the fix and contains
+fails, or a timeout. After a 429, a status of 500 or above or no answer, the check is made
+again for up to 2 minutes first. The line is Forager's reason, which starts with the fix and contains
 the image's reference, with its first letter in lower case:
 
 ```
@@ -1181,6 +1193,14 @@ A run that ends while it waits ends as a run does before its session starts: at 
 of 30 minutes with `the run was cancelled during the install of the runtime:` and exit
 124, and at SIGINT or SIGTERM with `the run was cancelled: qory run got SIGTERM before
 claude started` and exit 1.
+
+When the connection breaks in the middle of a download through the run's host proxy, from the
+registry or from npm, or npm sends no response, the install runs again after 1, 2 and 4
+seconds, then every 8 seconds, for up to 2 minutes. `qory run` prints one line:
+
+```text
+qory run: a download failed; trying again for up to 2 minutes
+```
 
 When the registry returns 401 with a Bearer challenge, `qory run` gets a token from the
 challenge's realm. The realm must be the token route of the Qory Apiary instance that
@@ -2397,10 +2417,15 @@ unused. A `--run-id` is compared with the run key's run when the run opens, afte
 redemption, so a `--run-id` that differs uses the code; leave `--run-id` out with
 `--run-code-file`. The compose of the harness and the checks of the launch, such as a model
 credential in `--env`, come after the run opens, so a failure there comes after the code
-is used. When a send of the code
-fails in transport, so that an answer may have been lost on its way back, qory sends the
-same request with the same key pair once more: within the code's 15 minutes, Qory Apiary
-returns the same run key to it. qory sends it no third time.
+is used.
+
+While Qory Apiary does not answer, as in an update, qory sends the code again: when the
+gateway cannot be reached or closes the connection, and when it returns 429 or a status of
+500 or above itself, with no signature of Qory Apiary's. qory waits 1 second, then twice as
+long each time, up to a minute, for 15 minutes in all, and prints one line, `qory run: Qory
+Apiary does not answer yet (HTTP <status>); trying again for up to 15 minutes`, with no
+status when none came. Each request has the same key pair and a newer timestamp, so Qory
+Apiary returns the same run key when an earlier answer was lost.
 
 Each of these errors stops the run before it starts, exit 2:
 
@@ -2433,15 +2458,15 @@ Each of these errors stops the run before it starts, exit 2:
 - `update qory, then ask for a new run code: the response to the redemption is of a
   version that this qory does not read; the code is used`
 
-These stop it with exit 1. The code may be unused, so each fix runs qory again with it:
+These stop it with exit 1. After the first one the code has expired. After the others it may
+be unused, so each fix runs qory again with it:
 
-- `run qory run again within the run code's 15 minutes, and ask for a new run code if the
-  redemption then returns 401: the redemption through the gateway <host:port> failed
-  twice: <error>`, when both sends failed in transport, other than by a TLS certificate
-  that does not verify
+- `ask for a new run code: Qory Apiary did not answer within 15 minutes`, with `the gateway
+  <host:port> returned HTTP <status> to the last redemption` or `the last redemption through
+  the gateway <host:port> failed: <error>` on the second line
 - `check that --gateway is the run's gateway, then run qory run again within the run
   code's 15 minutes, and ask for a new run code if the redemption then returns 401: the
-  redemption through the gateway <host:port> failed twice: <error>`, when the gateway's
+  redemption through the gateway <host:port> failed: <error>`, when the gateway's
   TLS certificate does not verify: its authority is not trusted, it is for another host
   name, it has expired or is not yet valid, or its key usage does not allow a server
 - `check that --gateway is the run's gateway, then run qory run again within the run
@@ -8794,7 +8819,9 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
 A run whose work item has a stage with a `round`, and a target, reads and posts
 the findings of the work item through the findings calls of the run. The posts of one run
 go one at a time. A call that fails stops the run with the cause on the first line, and
-qory sends no verdict after a post that failed.
+qory sends no verdict after a post that failed. A read of the findings that gets no response,
+429 or a status of 500 or above is sent again first, for up to 2 minutes, and `qory run`
+prints the line `qory run: a download failed; trying again for up to 2 minutes`.
 
 - A session that writes starts with `open-findings.json` in its inputs folder, read-only:
   each open finding of the work item and each finding that a person accepted, each with

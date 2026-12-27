@@ -293,6 +293,8 @@ type Proxy struct {
 	deny             int
 	// body is the body of each refusal of [Proxy.Refuse], "" for [Proxy.Deny]'s.
 	body string
+	// cuts is how many tarballs are still to be cut, see [Proxy.Cut].
+	cuts int
 }
 
 // GatewayRefusal is the body of the run's gateway's 403 to a request for a host on a
@@ -357,7 +359,28 @@ func (p *Proxy) serve(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
+	if resp.StatusCode == http.StatusOK && (strings.Contains(req.URL.Path, "/blobs/") || strings.HasSuffix(req.URL.Path, ".tgz")) {
+		p.mu.Lock()
+		cut := p.cuts != 0
+		if p.cuts > 0 {
+			p.cuts--
+		}
+		p.mu.Unlock()
+		if cut {
+			_, _ = io.CopyN(w, resp.Body, resp.ContentLength/2)
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		}
+	}
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// Cut makes the proxy close the connection in the middle of the next n tarballs, or of
+// every one when n is negative, as the run's gateway does when it restarts.
+func (p *Proxy) Cut(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cuts = n
 }
 
 // Deny makes the proxy return status, 403 or 407, to every request from now on, a CONNECT

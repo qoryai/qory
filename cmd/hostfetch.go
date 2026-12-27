@@ -110,6 +110,7 @@ func runValues(run openedRun) func(string) string {
 // URL join the run's mask list before the fetch, so neither that line nor an error of
 // the fetch prints them.
 func proxyGit(h hostProxy, stderr io.Writer) *source.Git {
+	h.proxy.Notice = proxygit.NewNotice(stderr)
 	return &source.Git{Proxy: h.proxy, Fetching: maskQuery, Fetched: func(src, ref, _, commit string, took time.Duration) {
 		if len(commit) > 12 {
 			commit = commit[:12]
@@ -132,6 +133,7 @@ func fetchedLine(stderr io.Writer, line string) {
 // line on stderr for each source it fetched, by the source's name, its commit and how
 // long the fetch took; see [source.Named].
 func namedGit(h hostProxy, stderr io.Writer, n *source.Named) *source.Git {
+	h.proxy.Notice = proxygit.NewNotice(stderr)
 	return &source.Git{Proxy: h.proxy, Named: n, Fetching: maskQuery, Fetched: func(_, _, name, commit string, took time.Duration) {
 		if len(commit) > 12 {
 			commit = commit[:12]

@@ -30,6 +30,9 @@ type Proxy struct {
 	// CABundle is the path of the run's CA bundle, the machine's authorities and the
 	// run's certificate; "" for a run with no certificate authority.
 	CABundle string
+	// Notice says that a download through the proxy is tried again, see [Remote]; nil says
+	// nothing.
+	Notice *Notice
 }
 
 // Hardened are the options every git qory runs to fetch for a run gets, over the
@@ -93,7 +96,8 @@ var hostPrefixes = []string{"GIT_SSL_", "GIT_HTTP_", "GIT_PROXY_", "GIT_CURL_"}
 // http settings, sets HOME to /dev/null, where no .netrc or configuration file can be,
 // and sets git's http.proxy to p.URL, with Basic authentication, and http.sslCAInfo to
 // p.CABundle when it is set, through GIT_CONFIG_COUNT, which wins over every
-// configuration file.
+// configuration file. With p.URL set, it sets LC_ALL to C, which keeps git's lines in
+// English for [Answered].
 func Env(env []string, p *Proxy) []string {
 	out := make([]string, 0, len(env)+14)
 	for _, kv := range env {
@@ -120,6 +124,9 @@ func Env(env []string, p *Proxy) []string {
 	config := [][2]string{{"http.proxy", p.URL}, {"http.proxyAuthMethod", "basic"}}
 	if p.CABundle != "" {
 		config = append(config, [2]string{"http.sslCAInfo", p.CABundle})
+	}
+	if p.URL != "" {
+		out = append(out, "LC_ALL=C")
 	}
 	out = append(out, "HOME="+os.DevNull, "GIT_CONFIG_COUNT="+strconv.Itoa(len(config)))
 	for i, kv := range config {

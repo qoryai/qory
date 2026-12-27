@@ -1326,7 +1326,7 @@ func pushFailed(b *WorkBranch, ref, path string, err error) error {
 		return fmt.Errorf(textPushRefused, ref, shown, host, cause)
 	case pushForbidden.MatchString(output):
 		return &PushRefusedError{fmt.Sprintf(textPushForbidden, shown, host, ref, cause)}
-	case answered.MatchString(output):
+	case proxygit.NoAccess.MatchString(output):
 		return fmt.Errorf(textPushNoCredential, shown, host, cause)
 	}
 	return fmt.Errorf(textPushNotReached, shown, host, cause)

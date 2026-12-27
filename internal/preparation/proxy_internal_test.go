@@ -2,11 +2,15 @@ package preparation
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
@@ -56,9 +60,85 @@ func TestFetchesThroughTheHostProxy(t *testing.T) {
 	}
 }
 
+// TestAFetchThatFailsForAMomentIsFetchedAgain is a transfer that a restarting gateway cuts,
+// of the run's repository and of a further one, and a 502 of the proxy's: the repository is
+// fetched again once the proxy answers, one line says so, and the working folder has both.
+// When the clone of the further one waits, the cut clone's folder is gone.
+func TestAFetchThatFailsForAMomentIsFetchedAgain(t *testing.T) {
+	needGit(t)
+	// Hex of random bytes, so git's pack stays larger than where the transfer is cut.
+	large := make([]byte, 1<<20)
+	rand.Read(large)
+	for _, cut := range []string{"acme/shop", "acme/lib", ""} {
+		t.Run("cut="+cut, func(t *testing.T) {
+			s := proxygittest.Start(t)
+			for _, path := range []string{"acme/shop", "acme/lib"} {
+				files := map[string]string{"README.md": path + "\n"}
+				if path == cut {
+					files["large.txt"] = hex.EncodeToString(large)
+				}
+				s.Repository(t, path, "main", files)
+			}
+			if cut == "" {
+				s.FailOnce(502, true)
+			} else {
+				s.CutOnce(256<<10, time.Second)
+			}
+			dir := emptyFolder(t)
+			lib := filepath.Join(dir, ".qory", "repositories", "acme", "lib")
+			var lines strings.Builder
+			proxy := s.Proxy
+			proxy.Notice = proxygit.NewNotice(writerFunc(func(b []byte) {
+				lines.Write(b)
+				if _, err := os.Lstat(lib); !os.IsNotExist(err) {
+					t.Errorf("the clone's folder is there before the clone runs again: %v", err)
+				}
+			}))
+			var report strings.Builder
+			if _, err := RunAt(context.Background(), dir, os.Environ(), env(proxygittest.Host, "acme/shop,acme/lib"), Target{}, proxy, &report); err != nil {
+				t.Fatalf("the repositories were not fetched: %v", err)
+			}
+			if cut != "" && !s.Cut() {
+				t.Error("the transfer was not cut")
+			}
+			if want := "qory run: a download failed; trying again for up to 2 minutes\n"; lines.String() != want {
+				t.Errorf("the lines are %q, want %q", lines.String(), want)
+			}
+			for path, folder := range map[string]string{"acme/shop": dir, "acme/lib": lib} {
+				if b, err := os.ReadFile(filepath.Join(folder, "README.md")); string(b) != path+"\n" {
+					t.Errorf("%s: README.md is %q (%v)", path, b, err)
+				}
+			}
+		})
+	}
+}
+
+// TestAStopEndsTheWaitOfARepositorysFetch is a run stopped while a fetch waits to run again:
+// the wait ends at once, and the error is that git was stopped.
+func TestAStopEndsTheWaitOfARepositorysFetch(t *testing.T) {
+	needGit(t)
+	s := proxygittest.Start(t)
+	s.Repository(t, "acme/shop", "main", map[string]string{"README.md": "shop\n"})
+	s.FailOnce(502, true)
+	ctx, stop := context.WithCancel(t.Context())
+	proxy := s.Proxy
+	proxy.Notice = proxygit.NewNotice(writerFunc(func([]byte) { stop() }))
+	_, err := RunAt(ctx, emptyFolder(t), os.Environ(), env(proxygittest.Host, "acme/shop"), Target{}, proxy, &strings.Builder{})
+	if err == nil || !strings.HasSuffix(err.Error(), "git ls-remote was stopped before it finished") {
+		t.Errorf("%v, want the stop", err)
+	}
+}
+
+// writerFunc is a writer that passes what is written to a function.
+type writerFunc func([]byte)
+
+func (f writerFunc) Write(b []byte) (int, error) { f(b); return len(b), nil }
+
 // TestFetchesOnlyOverHTTPS is a fetch whose URL is file://, with the protocols the run
 // allows: git does not fetch it.
 func TestFetchesOnlyOverHTTPS(t *testing.T) {
+	defer func(d time.Duration) { again.Limit = d }(again.Limit)
+	again.Limit = 0
 	needGit(t)
 	base := t.TempDir()
 	remote(t, base, "acme/shop", "main", nil)

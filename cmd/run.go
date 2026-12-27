@@ -523,7 +523,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var in string
 			if code != nil {
 				var documents json.RawMessage
-				if key, documents, err = code.redeem(ctx, conf.Forager.InstanceNameOrDefault()); err != nil {
+				if key, documents, err = code.redeem(ctx, conf.Forager.InstanceNameOrDefault(), stderr); err != nil {
 					return err
 				}
 				secretmask.Default().Add(key.value)
@@ -1906,6 +1906,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							return &runLineError{line}
 						}
 						secretmask.Default().AddURLPassword(h.proxy.URL)
+						h.proxy.Notice = proxygit.NewNotice(w)
 						// The host proxy closes with the fetch, before the compose starts.
 						defer h.close()
 						if fetches {
@@ -2061,7 +2062,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					p, criteria, err := planSteps(setupCtx, stepsSetup{
 						run: run, branch: branch, cwd: cwd, in: in, snapshot: startSnapshot,
 						plans: snapshotPlans, written: fromCode.writtenTypes(), workflow: stepsWorkflow,
-						before: *stepsBefore, runLimit: timeout,
+						before: *stepsBefore, runLimit: timeout, stderr: streams.errOut,
 					})
 					if err != nil {
 						return &runLineError{err}
@@ -2588,7 +2589,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// With no process of the run left that writes the checkout, the copy of
 					// the pushed commit is made, and inputs.json, which has its paths, is written. A
 					// base that Qory Apiary stores comes first, since the copy step has no host proxy.
-					if err := review.fetchBase(laterCtx, run); err != nil {
+					if err := review.fetchBase(laterCtx, run, streams.errOut); err != nil {
 						return &runLineError{err}
 					}
 					enter(stepReviewCopy)

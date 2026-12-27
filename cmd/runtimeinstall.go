@@ -15,6 +15,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/session"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
@@ -98,7 +99,8 @@ func instanceAddress(r *config.Forager) string {
 // machine's folder, the runtimes folder that a pool's runs share, or else to
 // <state>/runtimes. A walled run, and a run from Qory Apiary, reads through the
 // run's host proxy, proxied set; a run on a person's machine, with no wall and not from
-// Qory Apiary, sends its requests directly. The host proxy closes once the install ends.
+// Qory Apiary, sends its requests directly. The host proxy closes once the install ends. An
+// install through it that a broken connection stops runs again, see [again.Loop].
 func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machine runtimeinstall.Machine, proxied bool, runtime string, pin stack.RuntimePin, pinFile, state string, report func(string)) (*runtimeinstall.Installed, error) {
 	if !installRuntimes || !slices.Contains(runtimeinstall.Runtimes(), runtime) {
 		return nil, nil
@@ -143,7 +145,19 @@ func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machi
 	if rt, err := render.Lookup(runtime); err == nil {
 		opts.Title = runtimeTitle(rt)
 	}
-	in, err := runtimeinstall.Install(ctx, opts)
+	var in runtimeinstall.Installed
+	install := func() (err error) {
+		in, err = runtimeinstall.Install(ctx, opts)
+		return err
+	}
+	var err error
+	if proxied {
+		// The run's gateway may restart and cut a download. A failed install leaves nothing.
+		err = again.Loop{Limit: again.Limit, First: again.FirstWait, Max: again.MaxWait, Again: runtimeinstall.Cut,
+			Waiting: func(error) { report(again.Line) }}.Do(ctx, install)
+	} else {
+		err = install()
+	}
 	var missing *runtimeinstall.NotPublishedError
 	if errors.As(err, &missing) {
 		file := filepath.Base(pin.From)

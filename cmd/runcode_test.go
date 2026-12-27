@@ -40,8 +40,9 @@ import (
 // TLS 1.3 server, whose certificate caFile contains, that returns to each verified
 // enrolment request what Qory Apiary returns to a run code. The first public key that
 // redeems the code gets the run's id and its run key, signed under signer, whose
-// fingerprint is the code's; the same key again gets the same body, signed again over
-// its new proof, and another key gets 401. The 201 contains documents as its documents
+// fingerprint is the code's; the same key again, with a newer timestamp, gets the same
+// body, signed again over its new proof. A timestamp that is not newer than the last one
+// that redeemed the code gets 401, as does another key. The 201 contains documents as its documents
 // member, and no documents member when documents is nil. mode changes what the relay
 // returns, for the tests of what qory does with a wrong answer or none.
 type codeRelay struct {
@@ -53,23 +54,28 @@ type codeRelay struct {
 	// of another gateway; "answer-signature", an answer signed under another key;
 	// "run-key-signature", a run key signed under another key; "replay", an answer
 	// signed over the proof of another request; "node", the 201 of a node's access key;
-	// "409", "409-unknown" and "429", signed refusals; "drop-first" and "drop-all", a
-	// connection closed before the answer, on the first request or on every one.
+	// "409", "409-unknown" and "429", signed refusals; "drop-first", a connection closed
+	// before the answer to the first request.
 	mode string
 	// documents is the 201's documents, [codeDocuments] unchanged unless a test sets it
 	// before the run.
 	documents json.RawMessage
 	redeemer  string
-	body      []byte
-	requests  []accesskey.EnrolmentRequest
+	// redeemedAt is the timestamp of the last request that redeemed the code.
+	redeemedAt int64
+	body       []byte
+	requests   []accesskey.EnrolmentRequest
 	// redeeming, when a test sets it, runs as each request arrives, before the answer.
 	redeeming func()
 	// runID is the run's id in the answer and its run key, [keyRunID] when it is "".
 	runID string
+	// away is how many requests, from the first, get 504 with no body and no signature, as
+	// the relay returns while Qory Apiary is away. They redeem nothing.
+	away int
 }
 
 // newCodeRelay serves until the test ends. Its CA file is in a directory that no other
-// file is in, and qory run trusts it and sends a lost redemption again without a pause.
+// file is in, and qory run trusts it and sends a redemption without an answer again after a millisecond.
 func newCodeRelay(t *testing.T) *codeRelay {
 	t.Helper()
 	g := &codeRelay{signer: newKey(t), documents: codeDocuments(t, nil)}
@@ -89,7 +95,11 @@ func newCodeRelay(t *testing.T) *codeRelay {
 		if g.redeeming != nil {
 			g.redeeming()
 		}
-		if g.mode == "401" || (g.redeemer != "" && g.redeemer != req.PublicKey) {
+		if len(g.requests) <= g.away {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		if g.mode == "401" || (g.redeemer != "" && (g.redeemer != req.PublicKey || req.Timestamp <= g.redeemedAt)) {
 			w.WriteHeader(http.StatusUnauthorized)
 			w.Write([]byte(`{"error":"unauthorized"}`))
 			return
@@ -107,6 +117,7 @@ func newCodeRelay(t *testing.T) *codeRelay {
 			body = []byte(`{"version":1,"access_key_id":"ak_0123456789abcdef","node_id":"nd_0123456789abcdef","node_kind":"node","stored_secrets":false,"apiary_public_key":` + keys() + `}`)
 		}
 		if body == nil {
+			g.redeemedAt = req.Timestamp
 			if g.body == nil {
 				g.redeemer = req.PublicKey
 				gatewayURL, keySigner := g.URL, g.signer
@@ -140,7 +151,7 @@ func newCodeRelay(t *testing.T) *codeRelay {
 			}
 			body = g.body
 		}
-		if g.mode == "drop-all" || (g.mode == "drop-first" && len(g.requests) == 1) {
+		if g.mode == "drop-first" && len(g.requests) == 1 {
 			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				c.Close()
 			}
@@ -168,7 +179,7 @@ func newCodeRelay(t *testing.T) *codeRelay {
 	g.caFile = filepath.Join(t.TempDir(), "gateway-ca.pem")
 	writeFile(t, g.caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: g.Certificate().Raw})))
 	t.Cleanup(cmd.SetRunCodeCAFile(g.caFile))
-	t.Cleanup(cmd.SetRunCodePause(0))
+	t.Cleanup(cmd.SetRunCodeWait(time.Millisecond, 15*time.Minute))
 	return g
 }
 
@@ -353,7 +364,7 @@ func TestARunCodeFileThatHoldsNoCodeIsRefused(t *testing.T) {
 // TestARunCodeIsRedeemedThroughItsGateway is a run code redeemed through the gateway's
 // relay: qory sends the code with a proof under a key made in memory, and the run goes
 // through the gateway that the run key is for, as with --run-key-fd. An answer lost on
-// its way back is asked for again once, with the same request. Neither the code nor
+// its way back is asked for again, with the same key and a newer timestamp. Neither the code nor
 // the run key is in qory's output or in a file under HOME, where the state and the
 // record are, or in the checkout.
 func TestARunCodeIsRedeemedThroughItsGateway(t *testing.T) {
@@ -366,7 +377,14 @@ func TestARunCodeIsRedeemedThroughItsGateway(t *testing.T) {
 			if err == nil {
 				t.Fatalf("the run went on without its gateway:\n%s", out)
 			}
-			if line := firstLine(out); line != "qory run: through the gateway "+g.host()+", run "+keyRunID {
+			started := out
+			if mode == "drop-first" {
+				started = strings.TrimPrefix(out, "qory run: Qory Apiary does not answer yet; trying again for up to 15 minutes\n")
+				if started == out {
+					t.Errorf("no first line says that qory tries again:\n%s", out)
+				}
+			}
+			if line := firstLine(started); line != "qory run: through the gateway "+g.host()+", run "+keyRunID {
 				t.Errorf("the first line is %q\n%s", line, out)
 			}
 			sent := g.sent()
@@ -377,8 +395,8 @@ func TestARunCodeIsRedeemedThroughItsGateway(t *testing.T) {
 			if len(sent) != want || sent[0].Code != "qecr_F1XT0RE0000000000000000000."+g.signer.Fingerprint() {
 				t.Fatalf("the relay got %d requests, want %d: %+v", len(sent), want, sent)
 			}
-			if want == 2 && sent[1] != sent[0] {
-				t.Errorf("the retry is not the same request: %+v", sent)
+			if want == 2 && (sent[1].PublicKey != sent[0].PublicKey || sent[1].Timestamp <= sent[0].Timestamp) {
+				t.Errorf("the second request has another key, or no newer timestamp: %+v", sent)
 			}
 			key := g.runKey()
 			lacks(t, out+err.Error(), key, key[4:40], "F1XT")
@@ -391,10 +409,82 @@ func TestARunCodeIsRedeemedThroughItsGateway(t *testing.T) {
 	}
 }
 
+// TestARunCodeIsRedeemedOnceQoryApiaryIsBack is a redemption while Qory Apiary is away for
+// a moment, as in an update: the gateway's relay returns 504 to the first three requests,
+// and Qory Apiary's answer to the next. The run goes on with its run key, and each request
+// has the same public key, since another key gets 401 once the code is redeemed, and a newer
+// timestamp than the one before. One line says that qory tries again.
+func TestARunCodeIsRedeemedOnceQoryApiaryIsBack(t *testing.T) {
+	runKeyCheckout(t)
+	g := newCodeRelay(t)
+	g.away = 3
+	out, err := run(t, "run", "--run-code-file", codeFile(t, g.code()), "--gateway", g.URL)
+	if !strings.Contains(out, "qory run: through the gateway "+g.host()+", run "+keyRunID) {
+		t.Errorf("the run did not start: %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
+	}
+	sent := g.sent()
+	if len(sent) != g.away+1 {
+		t.Errorf("the relay got %d requests, want %d", len(sent), g.away+1)
+	}
+	for i, req := range sent {
+		if req.PublicKey != sent[0].PublicKey {
+			t.Errorf("the requests have the public keys %s and %s, want one", sent[0].PublicKey, req.PublicKey)
+		}
+		if i > 0 && req.Timestamp <= sent[i-1].Timestamp {
+			t.Errorf("request %d has the timestamp %d after %d", i+1, req.Timestamp, sent[i-1].Timestamp)
+		}
+	}
+	if line := "qory run: Qory Apiary does not answer yet (HTTP 504); trying again for up to 15 minutes\n"; strings.Count(out, line) != 1 || strings.Count(out, "does not answer yet") != 1 {
+		t.Errorf("want the line once: %s\n%s", line, out)
+	}
+	lacks(t, out, "F1XT", g.runKey())
+}
+
+// TestARedemptionWithoutAnAnswerGivesUp is Qory Apiary away for longer than a run code
+// lives: qory asks for a new run code, exit 1, with the last status on the second line.
+func TestARedemptionWithoutAnAnswerGivesUp(t *testing.T) {
+	root := runKeyCheckout(t)
+	g := newCodeRelay(t)
+	g.away = 1 << 30
+	t.Cleanup(cmd.SetRunCodeWait(time.Millisecond, 50*time.Millisecond))
+	out, err := run(t, "run", "--run-code-file", codeFile(t, g.code()), "--gateway", g.URL)
+	want := "ask for a new run code: Qory Apiary did not answer within 50ms\n  the gateway " + g.host() + " returned HTTP 504 to the last redemption"
+	if err == nil || err.Error() != want || cmd.ExitCode(err) != 1 {
+		t.Errorf("%v (exit %d), want %q", err, cmd.ExitCode(err), want)
+	}
+	if n := len(g.sent()); n < 2 {
+		t.Errorf("the code was sent %d times", n)
+	}
+	lacks(t, out, "qory run: through the gateway", "F1XT")
+	if ids := recorded(t, root); len(ids) != 0 {
+		t.Errorf("a run that did not start left records %v", ids)
+	}
+}
+
+// TestAStopEndsTheWaitOfARedemption is a run stopped while qory waits to send the
+// redemption again: the wait ends at once, and the error is the stop.
+func TestAStopEndsTheWaitOfARedemption(t *testing.T) {
+	emptyDir(t)
+	g := newCodeRelay(t)
+	g.away = 1 << 30
+	t.Cleanup(cmd.SetRunCodeWait(time.Hour, 24*time.Hour))
+	ctx, stop := context.WithCancelCause(context.Background())
+	stopped := errors.New("the run was stopped")
+	g.redeeming = func() { time.AfterFunc(50*time.Millisecond, func() { stop(stopped) }) }
+	start := time.Now()
+	_, _, err := cmd.RedeemRunCode(ctx, newKey(t), codeFile(t, g.code()), g.URL, time.Now())
+	if !errors.Is(err, stopped) || !strings.Contains(err.Error(), "qory run stopped before the redemption completed: the run was stopped") {
+		t.Errorf("%v, want the stop", err)
+	}
+	if took := time.Since(start); took > time.Minute || len(g.sent()) != 1 {
+		t.Errorf("%d requests in %s, want 1 and no wait", len(g.sent()), took)
+	}
+}
+
 // TestARunCodeThatIsNotRedeemedStopsTheRun is a redemption whose answer qory does not
 // run with, or that gets none. Each stops the run before it starts, with a line that
 // starts with its fix and contains neither the code nor the run key. What needs a new
-// run code is input, exit 2; the rest exit 1. Only a lost answer is sent again.
+// run code is input, exit 2; the rest exit 1. An answer is not asked for again.
 func TestARunCodeThatIsNotRedeemedStopsTheRun(t *testing.T) {
 	const again = "run qory run again within the run code's 15 minutes, and ask for a new run code if the redemption then returns 401: "
 	const unsigned = "check that --gateway is the run's gateway, then " + again + "the response to the redemption (HTTP 201) does not verify under the server key whose fingerprint is first in the code (answer_unsigned)"
@@ -412,7 +502,6 @@ func TestARunCodeThatIsNotRedeemedStopsTheRun(t *testing.T) {
 		{"409", "run qory run again within the run code's 15 minutes: Qory Apiary returned 409 to the key pair that qory made for the redemption (key_invalid)", false, 1},
 		{"409-unknown", "update qory, then run qory run again within the run code's 15 minutes: Qory Apiary returned a signed refusal whose code this qory does not read: ", false, 1},
 		{"429", "run qory run again later, within the run code's 15 minutes: Qory Apiary returned 429 to the redemption, too many attempts with this code (rate_limited)", false, 1},
-		{"drop-all", again + "the redemption through the gateway %s failed twice: ", false, 2},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
 			root := runKeyCheckout(t)
@@ -440,7 +529,8 @@ func TestARunCodeThatIsNotRedeemedStopsTheRun(t *testing.T) {
 }
 
 // TestARunCodeWithNoGatewayListeningStopsTheRun is a --gateway at which nothing
-// listens: qory tries twice, and the run stops with exit 1 before it starts.
+// listens: qory tries again until it gives up, and the run stops with exit 1 before it
+// starts.
 func TestARunCodeWithNoGatewayListeningStopsTheRun(t *testing.T) {
 	root := runKeyCheckout(t)
 	g := newCodeRelay(t)
@@ -450,8 +540,9 @@ func TestARunCodeWithNoGatewayListeningStopsTheRun(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	ln.Close()
+	t.Cleanup(cmd.SetRunCodeWait(time.Millisecond, 50*time.Millisecond))
 	out, err := run(t, "run", "--run-code-file", codeFile(t, g.code()), "--gateway", "https://"+addr)
-	want := "run qory run again within the run code's 15 minutes, and ask for a new run code if the redemption then returns 401: the redemption through the gateway " + addr + " failed twice: "
+	want := "ask for a new run code: Qory Apiary did not answer within 50ms\n  the last redemption through the gateway " + addr + " failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) || cmd.ExitCode(err) != 1 {
 		t.Errorf("%v (exit %d), want %q", err, cmd.ExitCode(err), want)
 	}
@@ -463,7 +554,7 @@ func TestARunCodeWithNoGatewayListeningStopsTheRun(t *testing.T) {
 
 // TestARunCodeThroughACertificateThatFailsStopsTheRun is a --gateway whose TLS
 // certificate does not verify: one of an authority that qory run does not trust, and one
-// for another host name. qory tries twice, nothing reaches the relay, and the run stops
+// for another host name. qory tries once, nothing reaches the relay, and the run stops
 // with exit 1 before it starts, with a line that starts with checking --gateway.
 func TestARunCodeThroughACertificateThatFailsStopsTheRun(t *testing.T) {
 	for _, c := range []struct{ name, x509 string }{
@@ -482,11 +573,11 @@ func TestARunCodeThroughACertificateThatFailsStopsTheRun(t *testing.T) {
 				host = strings.TrimPrefix(gatewayURL, "https://")
 			}
 			out, err := run(t, "run", "--run-code-file", codeFile(t, g.code()), "--gateway", gatewayURL)
-			want := "check that --gateway is the run's gateway, then run qory run again within the run code's 15 minutes, and ask for a new run code if the redemption then returns 401: the redemption through the gateway " + host + " failed twice: "
+			want := "check that --gateway is the run's gateway, then run qory run again within the run code's 15 minutes, and ask for a new run code if the redemption then returns 401: the redemption through the gateway " + host + " failed: "
 			if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), c.x509) || cmd.ExitCode(err) != 1 {
 				t.Errorf("%v (exit %d), want %q and %q", err, cmd.ExitCode(err), want, c.x509)
 			}
-			lacks(t, out+err.Error(), "F1XT", "qory run: through the gateway")
+			lacks(t, out+err.Error(), "F1XT", "qory run: through the gateway", "trying again")
 			if n := len(g.sent()); n != 0 {
 				t.Errorf("the relay got %d requests, want none", n)
 			}

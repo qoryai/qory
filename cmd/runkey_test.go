@@ -26,9 +26,9 @@ import (
 const keyRunID = "0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d"
 
 // keyedGateway stands in for the separate gateway a run key names: a TCP listener that
-// takes each connection, keeps the first bytes it is sent, and closes it. It speaks no
-// TLS, and the session trusts a gateway by the system's roots, so a session gets no
-// further than its handshake: what it sent is what reached the gateway's address.
+// takes each connection, keeps the first bytes it is sent, and refuses the handshake, see
+// [refuseTLS]. So a session gets no further than its handshake: what it sent is what
+// reached the gateway's address.
 type keyedGateway struct {
 	ln    net.Listener
 	mu    sync.Mutex
@@ -57,10 +57,18 @@ func newKeyedGateway(t *testing.T) *keyedGateway {
 			g.mu.Lock()
 			g.got, g.conns = append(g.got, b[:n]...), g.conns+1
 			g.mu.Unlock()
-			c.Close()
+			refuseTLS(c)
 		}
 	}()
 	return g
+}
+
+// refuseTLS ends a TLS handshake whose first bytes were read with an alert,
+// handshake_failure, and closes c. A gateway that closes the connection with no answer is
+// one that restarts: a session asks it again for 2 minutes.
+func refuseTLS(c net.Conn) {
+	c.Write([]byte{21, 3, 3, 0, 2, 2, 40})
+	c.Close()
 }
 
 // url is the gateway's URL, as a run key names it.
