@@ -75,30 +75,36 @@ type furtherCopy struct {
 const textPutBackList = "Start the stage again from the work item in Qory Apiary.\n" +
 	"  qory could not list the changed check files for the reviewers, so the review did not start: %s" + codeUsed
 
+// textPutBackReturn is [textPutBackList] of a run whose checks failed before session 1, see
+// [findingsRun.returnFailed].
+const textPutBackReturn = "Start the stage again from the work item in Qory Apiary.\n" +
+	"  qory could not list the changed check files, so the work item was not returned: %s" + codeUsed
+
 // textPutBackCommit is the stop of a review after Verify that reads another commit than
 // the steps before session 1 ran on.
 const textPutBackCommit = "Start the stage again from the work item in Qory Apiary.\n" +
 	"  The steps before session 1 ran on commit %s, and the review reads %s, so the review did not start" + codeUsed
 
-// putBackStop is [textPutBackList] for err, with each line of err on one line.
-func putBackStop(err error) error { return putBackStopFor(err.Error(), err) }
+// putBackStop is text, [textPutBackList] or [textPutBackReturn], for err, with each line of
+// err on one line.
+func putBackStop(text string, err error) error { return putBackStopFor(text, err.Error(), err) }
 
-// putBackListStop is [putBackStop] for an error of [stepclone.PutBackList], whose first
-// line is a fix: line 1 of the stop has the fix already, so the cause is the lines after
-// it.
-func putBackListStop(err error) error {
+// putBackListStop is [putBackStop] for an error of [putBackFileOf]: the first line of one of
+// [stepclone.PutBackList] is a fix. Line 1 of the stop has the fix already, so the cause is
+// the lines after it.
+func putBackListStop(text string, err error) error {
 	cause := err.Error()
 	if _, rest, ok := strings.Cut(cause, "\n"); ok && strings.TrimSpace(rest) != "" {
 		cause = rest
 	}
-	return putBackStopFor(cause, err)
+	return putBackStopFor(text, cause, err)
 }
 
-// putBackStopFor is [textPutBackList] with cause on one line, as [shownError] shows it,
-// and err as its cause.
-func putBackStopFor(cause string, err error) error {
+// putBackStopFor is text with cause on one line, as [shownError] shows it, and err as its
+// cause.
+func putBackStopFor(text, cause string, err error) error {
 	cause = shownError(errors.New(strings.Join(strings.Fields(cause), " ")))
-	return withCause(fmt.Errorf(textPutBackList, strings.TrimSuffix(cause, ".")), err)
+	return withCause(fmt.Errorf(text, strings.TrimSuffix(cause, ".")), err)
 }
 
 // stepsPutBack is the put_back of the manifest of the steps of p, false for none.
@@ -191,19 +197,40 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %s of the commit\n", strconv.Quote(r.Name), linksLeftOut(len(left)))
 		}
 	}
-	listed, err := stepclone.PutBackList(ctx, p.steps.manifest, repos)
+	file, err := putBackFileOf(ctx, p.steps, func(i int) (string, error) {
+		if at := slices.IndexFunc(p.further, func(f furtherCopy) bool { return f.index == i }); at >= 0 {
+			return p.further[at].folder.Commit(), nil
+		}
+		if p.listedAt(repos[i].Dir) < 0 {
+			return "", fmt.Errorf("the repository %s has no copy", strconv.Quote(repos[i].Name))
+		}
+		return "", nil
+	})
 	if err != nil {
-		return putBackListStop(err)
+		return putBackListStop(textPutBackList, err)
+	}
+	if err := writePutBackFile(filepath.Join(p.stepResults, passSecond), file); err != nil {
+		return putBackStop(textPutBackList, err)
+	}
+	return nil
+}
+
+// putBackFileOf is put-back.json of the steps, whose manifest has a put_back, from the
+// objects of the commits. copyOf is the review_copy of the repository at an index of
+// steps.repos other than the run's, "" for none.
+func putBackFileOf(ctx context.Context, steps *stepsPlan, copyOf func(i int) (string, error)) (putBackFile, error) {
+	repos := steps.repos
+	listed, err := stepclone.PutBackList(ctx, steps.manifest, repos)
+	if err != nil {
+		return putBackFile{}, err
 	}
 	file := putBackFile{Repositories: []putBackRepository{}}
 	for _, l := range listed {
 		r := putBackRepository{Base: l.Base, Commit: l.Commit, CheckFolders: l.CheckFolders, FoldersAbove: l.FoldersAbove, Files: []putBackListing{}}
-		if dir := repos[l.Index].Dir; dir != "." {
+		if repos[l.Index].Dir != "." {
 			r.Repository = repos[l.Index].Name
-			if at := slices.IndexFunc(p.further, func(f furtherCopy) bool { return f.index == l.Index }); at >= 0 {
-				r.ReviewCopy = p.further[at].folder.Commit()
-			} else if p.listedAt(dir) < 0 {
-				return putBackStop(fmt.Errorf("the repository %s has no copy", strconv.Quote(repos[l.Index].Name)))
+			if r.ReviewCopy, err = copyOf(l.Index); err != nil {
+				return putBackFile{}, err
 			}
 		}
 		for _, f := range l.Files {
@@ -216,10 +243,7 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 		}
 		file.Repositories = append(file.Repositories, r)
 	}
-	if err := writePutBackFile(filepath.Join(p.stepResults, passSecond), file); err != nil {
-		return putBackStop(err)
-	}
-	return nil
+	return file, nil
 }
 
 // writePutBackFile writes file as put-back.json into dir, the folder second of the step

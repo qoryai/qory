@@ -130,6 +130,8 @@ func ledgerBase(found contracts.Findings, target contracts.Target, name string) 
 type stageNow struct {
 	id    string
 	round int
+	// canReturn is whether changes-requested returns the work item from the run's workflow.
+	canReturn bool
 	// outputs is the stage's outputs from the work item.
 	outputs []runapi.Output
 }
@@ -141,7 +143,7 @@ func stageOf(snapshot *runapi.Snapshot) (stageNow, bool) {
 	if s.ID == nil || s.Round == nil || *s.Round < 1 || (s.Rounds != nil && *s.Round > *s.Rounds) {
 		return stageNow{}, false
 	}
-	return stageNow{id: *s.ID, round: *s.Round, outputs: snapshot.Outputs}, true
+	return stageNow{id: *s.ID, round: *s.Round, canReturn: snapshot.Run.CanReturn, outputs: snapshot.Outputs}, true
 }
 
 // textNoStage starts the stop of a work item whose stage has no id or no valid round: the

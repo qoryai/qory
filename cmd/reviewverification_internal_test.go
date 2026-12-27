@@ -515,8 +515,8 @@ func TestTheStepsOfTheRunOutrankAnOlderMet(t *testing.T) {
 	}
 }
 
-// TestAChangedCauseClosesTheOpenFindingAndRaisesANewOne: an open finding of a criterion
-// whose proof is not the new cause closes as dismissed, with the reason "The cause
+// TestAChangedCauseClosesTheOpenFindingAndRaisesANewOne: an open finding of a criterion or a
+// scenario whose proof is not the new cause closes as dismissed, with the reason "The cause
 // changed.", and the new finding has the new cause as its proof; one whose proof is the
 // cause is repeated.
 func TestAChangedCauseClosesTheOpenFindingAndRaisesANewOne(t *testing.T) {
@@ -538,6 +538,17 @@ func TestAChangedCauseClosesTheOpenFindingAndRaisesANewOne(t *testing.T) {
 	if got, want := shownEvents(w.verificationEvents(&refs{}, found, row, verifiedCommit, runCriteria3, nil, notMet, causes)),
 		[]string{"repeat locked-checks f1"}; !slices.Equal(got, want) {
 		t.Errorf("the same cause gave %q, want %q", got, want)
+	}
+	f2 := openFinding("f2", sourceScenario, "scenario-1")
+	f2.Proof = "The page showed an error."
+	found = contracts.Findings{Findings: []contracts.Finding{f2}}
+	for cause, want := range map[string][]string{
+		f2.Proof:                 {"repeat demo-evidence f2"},
+		"The button is missing.": {"close_dismissed demo-evidence f2", "raise demo-evidence scenario/scenario-1"},
+	} {
+		if got := shownEvents(w.failureEvents(&refs{}, found, scenarioFailure("scenario-1", "Read the new hours", cause))); !slices.Equal(got, want) {
+			t.Errorf("the scenario's cause %q gave %q, want %q", cause, got, want)
+		}
 	}
 }
 

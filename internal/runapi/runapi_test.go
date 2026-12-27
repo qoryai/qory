@@ -330,6 +330,20 @@ func TestWorkItemReadsAStageWithMembersItDoesNotName(t *testing.T) {
 	}
 }
 
+// TestWorkItemReadsWhetherTheWorkItemCanReturn: a run with no can_return, or with null, is one
+// whose work item cannot return.
+func TestWorkItemReadsWhetherTheWorkItemCanReturn(t *testing.T) {
+	for member, want := range map[string]bool{"": false, `, "can_return": null`: false, `, "can_return": false`: false, `, "can_return": true`: true} {
+		snapshot, err := serve(t, respond(http.StatusOK, `{"version": 1, "run": {"id": "run-1"`+member+`}}`)).WorkItem(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.Run.CanReturn != want {
+			t.Errorf("a run with %q: CanReturn is %v, want %v", member, snapshot.Run.CanReturn, want)
+		}
+	}
+}
+
 func TestWorkItemReadsAWorkItemInNoStage(t *testing.T) {
 	snapshot, err := serve(t, respond(http.StatusOK, noStageExample)).WorkItem(context.Background())
 	if err != nil {

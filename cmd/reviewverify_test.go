@@ -173,6 +173,10 @@ type verifyReview struct {
 	// step of each name, such as "step second/ac-1-1".
 	exit     int
 	stepExit func(name string) int
+	// canReturn is [pushAPI]'s.
+	canReturn string
+	// ran, when set, gets the spec of each step container as it runs.
+	ran func(spec session.StepSpec)
 	// report is the report of code-reviewer, "" for [cleanReport].
 	report string
 	// joined gets the spec of each session as it joins.
@@ -235,6 +239,7 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 			}
 		},
 		beforeRun: func(p *pushRepo) {
+			p.api.canReturn = v.canReturn
 			if v.noCriteria {
 				return
 			}
@@ -251,6 +256,9 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 				s.mu.Lock()
 				s.specs = append(s.specs, spec)
 				s.mu.Unlock()
+				if v.ran != nil {
+					v.ran(spec)
+				}
 				exit := v.exit
 				if v.stepExit != nil {
 					exit = v.stepExit(spec.Name)

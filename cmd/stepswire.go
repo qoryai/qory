@@ -332,9 +332,10 @@ func putBackBases(m *stepmanifest.Manifest, r preparation.WorkRepository) []stri
 
 // runPlannedSteps runs the steps of p in run, see [runSteps], as session number, with the
 // Forager files, the written places and the limits of spec, on ctx, whose deadline is the
-// run's time limit. Each step that stopped gets its line through said; once the deadline
-// has passed the run ends, so the line does not say that the session starts. It returns
-// the folder of the step results.
+// run's time limit. Each step that stopped gets its line through said. The line does not say
+// that the session starts once the deadline has passed, as the run ends, or for a step that
+// the app stopped, as the work item can return then, see [failedOnTheChange]. It returns the
+// folder of the step results.
 //
 // Before the first step, the folders of the clones and of the results must lie outside
 // the checkout, spec.Dir, which the setup container writes, and outside every mount of
@@ -373,7 +374,9 @@ func runPlannedSteps(ctx context.Context, p *stepsPlan, run stepRunner, spec *ru
 		return "", err
 	}
 	for _, s := range stops {
-		said(stepStopLine(s, !pastDeadline(ctx)))
+		pass, _, _ := strings.Cut(s.step, "/")
+		first, _, _ := strings.Cut(s.line, "\n")
+		said(stepStopLine(s, !pastDeadline(ctx) && !stoppedByApp(folder, pass, first)))
 	}
 	return folder, nil
 }

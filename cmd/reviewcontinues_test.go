@@ -162,6 +162,26 @@ func TestARunThatPausedInTheReviewAfterVerifyContinuesWithTheReview(t *testing.T
 	}
 }
 
+// TestAContinuedReviewJoinsBesideAFailedCheck is a run that starts at a review after Verify
+// whose locked check fails: the review joins all the same, and its round has the finding.
+func TestAContinuedReviewJoinsBesideAFailedCheck(t *testing.T) {
+	l := &liveLedger{}
+	exit := 0
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, paused: 2, canReturn: "true",
+		lock: func(*pushRepo) string { return stepsLock(3, "ac-1-1") }, stepExit: func(string) int { return exit }})
+	pausedInReview(t, r, joins, p)
+	exit = 3
+	p.api.writerWorkflow = "hello"
+	r, joins = continueAtReview(t, p)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 1 {
+		t.Errorf("%d joins, want the review\n%s", len(joins), r.out)
+	}
+	if got, want := l.points(), []string{"locked-checks: AC-1 is not met.", "locked-checks: A check of AC-1 failed with exit status 3."}; !slices.Equal(got, want) {
+		t.Errorf("the raises are %q, want %q", got, want)
+	}
+}
+
 // TestAContinuedReviewWithNoVerificationGetsTheVerdictOfARunWithNoPause is a Verify run
 // whose first session stored no verification, with a locked check that failed: the review
 // that ran with no pause and the one that a run continued after its pause raise the same

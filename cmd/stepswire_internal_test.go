@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/preparation"
@@ -72,6 +73,24 @@ func TestAStepAtTheTimeLimitDoesNotSayTheSessionStarts(t *testing.T) {
 	want := []string{textStepTimeBefore + "\n  Step first/a stopped, and its result has this line."}
 	if !slices.Equal(said, want) || len(sc.run.specs) != 0 {
 		t.Errorf("said %q with %d steps run, want %q and none", said, len(sc.run.specs), want)
+	}
+}
+
+// TestAStepThatTheAppStoppedDoesNotSayTheSessionStarts: the app ends during the check, so the
+// work item returns, and the step's line leaves out that the session starts.
+func TestAStepThatTheAppStoppedDoesNotSayTheSessionStarts(t *testing.T) {
+	c := newAppCase(t, lockedChecks("ac-1-1"))
+	c.run.start = startsApp("qory-app:8080")
+	c.run.ended = appEnds(0, session.AppEnd{OOMKilled: true})
+	c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) { return exited(1, ""), nil }
+	spec := &runSpec{SessionSpec: c.s.spec}
+	spec.Wall = &wall.Docker{Helper: c.s.helper}
+	var said []string
+	if _, err := runPlannedSteps(context.Background(), stepsPlanOf(c), c.run, spec, 1, func(line string) { said = append(said, line) }); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{textAppMemory + "\n  Step first/ac-1-1 stopped, and its result has this line."}; !slices.Equal(said, want) {
+		t.Errorf("said %q, want %q", said, want)
 	}
 }
 

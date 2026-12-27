@@ -48,7 +48,8 @@ const (
 const shownConflicts = 10
 
 // errNoSession ends the steps before session 1 of a run whose request before the first
-// session got the end of the run: the run closes with no session.
+// session, or whose checks that failed, got the end of the run: the run closes with no
+// session.
 var errNoSession = errors.New("the run ends before the first session")
 
 // baseMerge is the merge of the base branch of a run's target into its work branch: before

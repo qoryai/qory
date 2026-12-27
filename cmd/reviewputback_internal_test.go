@@ -383,7 +383,7 @@ func TestTheReviewStopsWhenThePutBackFileCannotBeWritten(t *testing.T) {
 	// A write that fails twice keeps both causes; only an error of the list starts with a
 	// fix that the stop leaves out.
 	two := errors.Join(errors.New("rename failed"), errors.New("remove failed"))
-	if got, want := putBackStop(two).Error(), list+"rename failed remove failed"+codeUsed; got != want {
+	if got, want := putBackStop(textPutBackList, two).Error(), list+"rename failed remove failed"+codeUsed; got != want {
 		t.Errorf("a write that fails twice stops with %q, want %q", got, want)
 	}
 

@@ -1749,6 +1749,19 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- When a locked check or a demo scenario fails before Verify's first session, the work item
+  now returns to Build at once, with a finding for each failure. No session starts. Before,
+  every session of Verify ran first. The workflow's entry in `process.yaml` needs a
+  `return`: without one, the sessions start as before, and the review after them returns the
+  work item. See The steps before the session in `docs/run.md`.
+- The result file of a step with `harness: true` may have `failed_scenarios`, the demo
+  scenarios whose script failed. See The step manifest in `contracts/harness/v1/README.md`.
+- A demo that fails again for another cause gets a new finding with that cause. Before, the
+  open finding kept the earlier one.
+- Each finding in `open-findings.json` and `previous_findings` has `answered`: true when the
+  finding has a reply after it was last raised, repeated or reopened. A return before
+  Verify's first session closes no finding of a demo or a criterion, so `answered` tells a
+  repaired one from one that failed again.
 - In a stack with a `review_group`, a skill or a command may set `license`, `version` and
   `compatibility`. One refusal has every skill, command and agent of a module whose
   frontmatter the stack does not take, with the `exclude` that leaves them out.

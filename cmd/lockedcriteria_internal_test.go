@@ -57,16 +57,16 @@ func TestNotMetCriteriaJudgesBothPasses(t *testing.T) {
 		"ac-2": "Locked check ac-2-1 failed with exit status 1 in the put-back copy.",
 		"ac-3": "Locked check ac-3-1 has no result in the put-back copy.",
 	}
-	if got := notMetCriteria(results, m); !maps.Equal(got, want) {
+	if got, _ := notMetCriteria(results, m); !maps.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	writePassRecord(t, results, passFirst, "ac-1-2", 2)
 	want["ac-1"] = "Locked check ac-1-2 failed with exit status 2."
-	if got := notMetCriteria(results, m); !maps.Equal(got, want) {
+	if got, _ := notMetCriteria(results, m); !maps.Equal(got, want) {
 		t.Errorf("after a failure on the commit, got %q, want %q", got, want)
 	}
 	m.PutBack = nil
-	if got := notMetCriteria(results, m); !maps.Equal(got, map[string]string{"ac-1": want["ac-1"]}) {
+	if got, _ := notMetCriteria(results, m); !maps.Equal(got, map[string]string{"ac-1": want["ac-1"]}) {
 		t.Errorf("with no put-back pass, got %q", got)
 	}
 }
@@ -77,7 +77,8 @@ func TestNotMetCriteriaJudgesBothPasses(t *testing.T) {
 func TestTheRunRefusesAVerificationAboveTheSteps(t *testing.T) {
 	results, m := putBackRun(t)
 	p := &runPushChecks{}
-	p.setNotMet(notMetCriteria(results, m))
+	notMet, _ := notMetCriteria(results, m)
+	p.setNotMet(notMet)
 	file := func(state string) string {
 		return `{"target_version":"c0ffee","criteria_version":1,"matrix":[{"criterion":"ac-2","state":"` + state +
 			`","evidence":"e"}],"failed_scenarios":[],"model_families":["x"]}`

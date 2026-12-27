@@ -1405,6 +1405,13 @@ harness home, read-only, at `/opt/qory/harness`, and its installs do not. When t
 is hidden, its text is masked in the step's output as in a session's. A step without
 `harness` gets no harness home.
 
+The `result_file` of a step with `harness: true` may have `failed_scenarios`, each demo
+scenario whose script failed in the step: `[{"scenario", "title", "cause"}]`, with
+`scenario` and `cause` as in the [verification](#the-verification-format) and `title` the
+scenario's title. qory reads it and nothing else in that file. With an entry, qory can
+return the work item before the session, when the workflow's entry in the process has a
+`return` (docs/run.md, §The steps before the session).
+
 A step with `variables: true` gets run variables: its command gets each variable of the
 setup container whose name the top-level `variables` array of a JSON file of its inputs
 lists, a file directly in `/run/qory/inputs/<type>/<name>/v<n>/`. The files list at most 32
@@ -2096,9 +2103,11 @@ folder's `qory.yaml` sets `commands.test`. An entry with no `suite_result` had n
 suite. A finding there names its file `<name>: <path>` (docs/run.md, §A review session in a run that writes). The files of the findings that a session reads, `open-findings.json` of the
 inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
 writes no larger file, and stops the run before the session. `open-findings.json` has each
-open finding and each finding that a person accepted, whose `state` is `accepted`. In
-`previous_findings`, a finding that a person closed has `"closed_by": "person"`, and its
-`state` is `accepted` or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
+open finding and each finding that a person accepted, whose `state` is `accepted`.
+On an open finding, `answered` is true when it has a reply after it was last raised,
+repeated or reopened: Build has done its part, and the next review closes or repeats it.
+`previous_findings` has `answered` too. There, a finding that a person closed has
+`"closed_by": "person"`, and its `state` is `accepted` or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
 finding for the problem of such a finding: a run cannot open it again
 (docs/run.md, §The findings of a run). `qory.branch_base` is `{"commit": <id>, "tree": <id>}`:
 the commit where the work branch was cut from the target's history, and its tree id, or the

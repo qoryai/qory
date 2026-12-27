@@ -148,6 +148,10 @@ type pushAPI struct {
 	// round and rounds are the stage's round and number of rounds in the work item, left
 	// out when 0.
 	round, rounds int
+	// canReturn is the run's can_return, as JSON, left out when "", and workItems counts the
+	// GETs of the work item.
+	canReturn string
+	workItems int
 	// other, when set, responds to a request of no route above, and returns whether it did;
 	// a request it leaves gets 404.
 	other func(w http.ResponseWriter, r *http.Request) bool
@@ -176,6 +180,10 @@ func (a *pushAPI) serve(w http.ResponseWriter, r *http.Request) {
 		if a.number != 0 {
 			run = fmt.Sprintf(`{"id":%q,"number":%d}`, a.runID, a.number)
 		}
+		if a.canReturn != "" {
+			run = strings.TrimSuffix(run, "}") + `,"can_return":` + a.canReturn + `}`
+		}
+		a.workItems++
 		verdict := "null"
 		if a.verdict != "" {
 			verdict = fmt.Sprintf(`{"verdict":%q,"version":{"id":"vd_1","number":1}%s}`, a.verdict, a.verdictExtra)

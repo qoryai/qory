@@ -195,6 +195,9 @@ type Snapshot struct {
 		Number   int     `json:"number,case:strict"`
 		Workflow *string `json:"workflow,case:strict"`
 		Round    *int    `json:"round,case:strict"`
+		// CanReturn is whether the verdict changes-requested returns the work item from the
+		// run's workflow; false in a response with none.
+		CanReturn bool `json:"can_return,case:strict"`
 	} `json:"run,case:strict"`
 	// Name, Slug, Round, Rounds and State are nil for a work item that is in no stage.
 	// Rounds is the round limit of the loop the work item is in, or of the stage's last
