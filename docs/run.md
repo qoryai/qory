@@ -3285,15 +3285,15 @@ the built image.
    server's, of `--env` or of `wall.env`. It gets the proxy, without its password, and
    `QORY_RUN_ID`.
 5. qory checks the build's result, writes `dev.qory.run.built`, and switches the run to
-   the built image, `<build.image_destination>@<digest>`. While the gateway answers that
-   it may take the switch later, such as with 503, qory sends the same image again,
-   waiting longer each time, for up to 2 minutes. A switch still refused ends the run
-   `failed` with `build_platform_failed` and `The run built its image, and could not start
-   in that image; the code is used`. When a container of the run may still run after the
-   failed switch, the line is `The run built its image, and could not start in that image.
-   A container of the run may still run; the code is used`. Ask the instance admin to
-   remove that container. A switch to an image outside `wall.images_allow` ends it with
-   `machine_setup_invalid` and the line of step 1.
+   the built image, `<build.image_destination>@<digest>`. While the gateway does not
+   answer, or answers that it may take the switch later, such as with 503, qory sends the
+   same image again, waiting longer each time, for up to 2 minutes. A switch still refused
+   ends the run `failed` with `build_platform_failed` and `The run built its image, and
+   could not start in that image; the code is used`. When a container of the run may still
+   run after the failed switch, the line is `The run built its image, and could not start
+   in that image. A container of the run may still run; the code is used`. Ask the
+   instance admin to remove that container. A switch to an image outside
+   `wall.images_allow` ends it with `machine_setup_invalid` and the line of step 1.
 6. The run then goes on as any run, in the built image: the image's fetch, the hooks, the
    setup and the sessions.
 
@@ -5328,9 +5328,9 @@ that qory cuts at 65 s is still inside that wait. A cut send is sent again with 
 A repeated report is safe: Qory Apiary records the same commit for the same run and place
 once, and returns 204 again. A send that got no response within its 65 s, or a response
 with a status of 500 or above (the gateway's 502 `apiary_unavailable` and 503 among
-them) or 429, is sent again with the same body, 3 times, after 1 s, 2 s and 4 s. Qory
-Apiary's 401 does not pass the gateway, and its 410 arrives as 502
-`apiary_unavailable`: both are sent again. Then:
+them) or 429, is sent again with the same body, after 1, 2 and 4 seconds, then every
+8 seconds, for up to 2 minutes. Qory Apiary's 401 does not pass the gateway, and its 410
+arrives as 502 `apiary_unavailable`: both are sent again. Then:
 
 - 409 `run_ended` from Qory Apiary, or 410 from the gateway (the run ended during the call):
   qory pushes and reports nothing more, starts no later session, and prints one line. For

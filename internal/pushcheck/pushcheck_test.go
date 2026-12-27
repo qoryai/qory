@@ -896,6 +896,54 @@ func TestACheckPastItsLimitIsStopped(t *testing.T) {
 	}
 }
 
+// TestOnlyASessionsPushLimitsItsFetch is a fetch that takes longer than both times of a check,
+// as while the gateway is away: the push step's check passes, with the whole budget left for
+// the engine, and ends at once when the step is cancelled. A session's push stops at the
+// fetch's limit.
+func TestOnlyASessionsPushLimitsItsFetch(t *testing.T) {
+	const budget, fetchLimit, away = 2 * time.Second, 50 * time.Millisecond, 2500 * time.Millisecond
+	defer pushcheck.SetTimes(budget, fetchLimit)()
+	fetch := func(ctx context.Context, _ string, _ []string) error {
+		select {
+		case <-time.After(away):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	files := []pushcheck.File{{Name: "spec.md", Content: []byte("x")}}
+
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.c.Fetch, f.c.PushStep = fetch, true
+	var left time.Duration
+	f.c.Clone = func(ctx context.Context, _, _ string) (string, error) {
+		until, _ := ctx.Deadline()
+		left = time.Until(until)
+		return "", nil
+	}
+	if failed, err := f.c.Check(context.Background(), "spec", files); failed != nil || err != nil {
+		t.Errorf("the push step's check: %+v, %v", failed, err)
+	}
+	if left <= budget/2 || left > budget {
+		t.Errorf("the engine has %s after the fetch, want %s", left, budget)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	started := time.Now()
+	if _, err := f.c.Check(ctx, "spec", files); !errors.Is(err, context.Canceled) || time.Since(started) >= away {
+		t.Errorf("a cancelled step's check ended after %s with %v", time.Since(started), err)
+	}
+
+	f = newFixture(t, "#!/usr/bin/env node")
+	f.c.Fetch = fetch
+	started = time.Now()
+	r, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
+	if r != nil || !errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= budget {
+		t.Errorf("a session's push ended after %s with %+v, %v, want the fetch's limit", time.Since(started), r, err)
+	}
+}
+
 // TestAFailureOfQorysWorkIsAnError is a fetch that fails, an engine whose create or
 // inspect fails, a container whose init did not start, and a check whose caller's time ran out: errors, so the forwarder
 // returns 503, with the container removed.

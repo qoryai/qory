@@ -390,7 +390,7 @@ func redeemRunCode(ctx context.Context, k *accesskey.Key, c *runCode, name strin
 func transportFailed(err error) bool {
 	var ue *url.Error
 	var ne net.Error
-	return errors.As(err, &ue) || errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF)
+	return errors.As(err, &ue) || errors.As(err, &ne) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // redeemAgain reports whether a redemption that failed with err is sent again: Qory Apiary

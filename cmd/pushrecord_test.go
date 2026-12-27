@@ -3,10 +3,12 @@ package cmd_test
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -132,8 +134,8 @@ func commitFirst(t *testing.T) func(string) {
 }
 
 // TestAReportThatMayNotHaveArrivedIsSentAgain is a report that gets 503, 429, or a gateway 502 or
-// 503 before it is taken: each send has the same body, and the waits are 1 s, 2 s and 4 s. The
-// link has no Retry-After, so a Retry-After of Qory Apiary's does not change the waits.
+// 503, or no answer, before it is taken: each send has the same body, and the waits are 1 s,
+// 2 s and 4 s, then 8 s. A Retry-After of Qory Apiary's does not change the waits.
 func TestAReportThatMayNotHaveArrivedIsSentAgain(t *testing.T) {
 	for name, c := range map[string]struct {
 		respond func(n int, w http.ResponseWriter) bool
@@ -183,6 +185,12 @@ func TestAReportThatMayNotHaveArrivedIsSentAgain(t *testing.T) {
 			}
 			return nil
 		}, waits: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}, atApiary: 1},
+		"a gateway away for 23 s": {gateway: func(n int) error {
+			if n <= 5 {
+				return &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+			}
+			return nil
+		}, waits: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second}, atApiary: 1},
 		"an error with no status": {gateway: func(n int) error {
 			if n == 1 {
 				return errors.New("the pushed-commits request: the link closed")
@@ -242,7 +250,7 @@ func TestAReportWithNoResponseIsSentAgain(t *testing.T) {
 	}
 }
 
-// TestAReportThatIsNeverTakenEndsTheRun is a report that fails 4 times: the run closes
+// TestAReportThatIsNeverTakenEndsTheRun is a report that fails for 2 minutes: the run closes
 // failed before session 2 with the contract's first line, then the status and Qory Apiary's
 // text, and the commit stays on the forge.
 func TestAReportThatIsNeverTakenEndsTheRun(t *testing.T) {
@@ -260,7 +268,7 @@ func TestAReportThatIsNeverTakenEndsTheRun(t *testing.T) {
 	wants(t, r.out, "qory run: Qory Apiary did not record the last push.\n  qory pushed "+head+" to "+recordBranch+".\n  Qory Apiary returned 503: unavailable\n")
 	for _, retry := range []string{"Try again", "Run the command again"} {
 		if strings.Contains(r.out, retry) {
-			t.Errorf("the output has %q, but qory has sent the report again 3 times\n%s", retry, r.out)
+			t.Errorf("the output has %q, but qory has sent the report again\n%s", retry, r.out)
 		}
 	}
 	const line1 = "qory run: Qory Apiary did not record the last push."
@@ -276,12 +284,8 @@ func TestAReportThatIsNeverTakenEndsTheRun(t *testing.T) {
 	if !found {
 		t.Errorf("the output has no line 1 of the failed report\n%s", r.out)
 	}
-	if calls, _ := p.api.reports(); calls != 4 {
-		t.Errorf("%d reports, want 4", calls)
-	}
-	if !slices.Equal(p.waits, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
-		t.Errorf("the waits are %v", p.waits)
-	}
+	calls, _ := p.api.reports()
+	cmd.WantsTwoMinutes(t, calls, p.waits)
 	if secondRan {
 		t.Error("session 2 ran after the report failed")
 	}
@@ -294,16 +298,16 @@ func TestAReportThatIsNeverTakenEndsTheRun(t *testing.T) {
 }
 
 // TestAnInternalFailureOfTheRunAPIIsTheGatewaysLine is a 500 with the code internal, which the
-// link returns as a status with no refusal: sent 4 times, then the second line names the gateway.
+// link returns as a status with no refusal: sent for 2 minutes, then the second line names the
+// gateway.
 func TestAnInternalFailureOfTheRunAPIIsTheGatewaysLine(t *testing.T) {
 	p := newPushRepo(t, "write")
 	failsRecord(p, 1, http.StatusInternalServerError, "internal", "")
 	r := p.run(t, commitFirst(t), nil)
 	r.wantsClose(t, event.StateFailed, 1)
 	wants(t, r.out, "qory run: Qory Apiary did not record the last push.\n  qory pushed "+p.branchHead(t)+" to "+recordBranch+".\n  The gateway returned 500: internal\n")
-	if calls, _ := p.api.reports(); calls != 4 {
-		t.Errorf("%d reports, want 4", calls)
-	}
+	calls, _ := p.api.reports()
+	cmd.WantsTwoMinutes(t, calls, p.waits)
 }
 
 // TestAReportThatGetsAnother4xxEndsTheRunAtOnce is each other 4xx: no second send, and the run closes
@@ -339,8 +343,8 @@ func TestAReportThatGetsAnother4xxEndsTheRunAtOnce(t *testing.T) {
 }
 
 // TestWhatTheGatewayDoesNotPassOnIsA502AndIsSentAgain is Qory Apiary's 401 and 410: the gateway
-// returns each as 502 apiary_unavailable, so the report is sent 4 times, after 1 s, 2 s and
-// 4 s, and the run closes failed with the second line "The gateway returned 502".
+// returns each as 502 apiary_unavailable, so the report is sent for 2 minutes,
+// and the run closes failed with the second line "The gateway returned 502".
 func TestWhatTheGatewayDoesNotPassOnIsA502AndIsSentAgain(t *testing.T) {
 	for name, status := range map[string]int{"401": http.StatusUnauthorized, "410": http.StatusGone} {
 		t.Run(name, func(t *testing.T) {
@@ -351,12 +355,8 @@ func TestWhatTheGatewayDoesNotPassOnIsA502AndIsSentAgain(t *testing.T) {
 			r := p.run(t, commitFirst(t), nil)
 			r.wantsClose(t, event.StateFailed, 1)
 			wants(t, r.out, "qory run: Qory Apiary did not record the last push.\n  qory pushed "+p.branchHead(t)+" to "+recordBranch+".\n  The gateway returned 502: ")
-			if calls, _ := p.api.reports(); calls != 4 {
-				t.Errorf("%d reports, want 4", calls)
-			}
-			if !slices.Equal(p.waits, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
-				t.Errorf("the waits are %v", p.waits)
-			}
+			calls, _ := p.api.reports()
+			cmd.WantsTwoMinutes(t, calls, p.waits)
 			if secondRan {
 				t.Error("session 2 ran after the report failed")
 			}
@@ -398,9 +398,9 @@ func TestAGatewayRefusalOfA4xxEndsTheRunAtOnce(t *testing.T) {
 	}
 }
 
-// TestAGatewayThatStaysDownEndsTheRunAfterFourSends is a gateway 502 on every send: the run
-// closes failed with the not-recorded line and 502, after 1 s, 2 s and 4 s.
-func TestAGatewayThatStaysDownEndsTheRunAfterFourSends(t *testing.T) {
+// TestAGatewayThatStaysDownEndsTheRunAfterTwoMinutes is a gateway 502 on every send: the run
+// closes failed with the not-recorded line and 502, after 2 minutes.
+func TestAGatewayThatStaysDownEndsTheRunAfterTwoMinutes(t *testing.T) {
 	for name, down := range map[string]error{
 		"502": cmd.GatewayRefusal(http.StatusBadGateway, "apiary_unavailable"),
 		"503": cmd.GatewayBusy(),
@@ -417,9 +417,7 @@ func TestAGatewayThatStaysDownEndsTheRunAfterFourSends(t *testing.T) {
 			if strings.Contains(r.out, "Send the") {
 				t.Errorf("the output has a step to send the call again\n%s", r.out)
 			}
-			if p.linkCalls != 4 || !slices.Equal(p.waits, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}) {
-				t.Errorf("%d sends and the waits %v, want 4 and [1s 2s 4s]", p.linkCalls, p.waits)
-			}
+			cmd.WantsTwoMinutes(t, p.linkCalls, p.waits)
 			if secondRan {
 				t.Error("session 2 ran after the report failed")
 			}

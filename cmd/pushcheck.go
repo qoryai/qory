@@ -413,9 +413,10 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 	return refusal, err
 }
 
-// check is [pushcheck.Checker.Check] of the run's checker, after the rule of the types
-// that the session may not push, see [withheldTypes], and the rule of the step results,
-// see [pushcheck.VerificationAboveSteps], which apply with no checker too.
+// check is [pushcheck.Checker.Check] of the run's checker for the push step, see
+// [pushcheck.Checker.PushStep], after the rule of the types that the session may not push,
+// see [withheldTypes], and the rule of the step results, see
+// [pushcheck.VerificationAboveSteps], which apply with no checker too.
 func (p *runPushChecks) check(ctx context.Context, artifactType string, files []pushcheck.File) (*pushcheck.Failure, error) {
 	p.mu.Lock()
 	withheld, notMet := p.withheld, p.notMet
@@ -430,6 +431,7 @@ func (p *runPushChecks) check(ctx context.Context, artifactType string, files []
 	if c == nil {
 		return nil, nil
 	}
+	c.PushStep = true
 	return c.Check(ctx, artifactType, files)
 }
 

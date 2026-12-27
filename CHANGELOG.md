@@ -372,13 +372,13 @@ release may change what an existing document does, and states it under Upgrading
     by digest; with the environment image by digest when one was pushed or the build
     started from `environment_image`; and with the base image by digest when the build
     resolved the image its target step starts from. Then it switches the run to the
-    target image by digest. While the gateway answers that it may take the switch later,
-    such as with 503, qory sends the same image again, waiting longer each time, for up
-    to 2 minutes. A switch still refused closes the run `failed` with
-    `build_platform_failed` and `The run built its image, and could not start in that image;
-    the code is used`; a switch to an image outside `wall.images_allow` closes it with
-    `machine_setup_invalid`. The image's fetch, the hooks, the setup and the sessions follow in
-    it.
+    target image by digest. While the gateway does not answer, or answers that it may
+    take the switch later, such as with 503, qory sends the same image again, waiting
+    longer each time, for up to 2 minutes. A switch still refused closes the run
+    `failed` with `build_platform_failed` and `The run built its image, and could not start
+    in that image; the code is used`; a switch to an image outside `wall.images_allow`
+    closes it with `machine_setup_invalid`. The image's fetch, the hooks, the setup and the
+    sessions follow in it.
   - The fetch for the build may take 15 minutes and the build 30 minutes, and neither
     counts in the 30 minutes of the steps before the agent's start; the build's session,
     with the push, may take 40 minutes. Past its limit, the run closes `cancelled` with
@@ -1046,12 +1046,13 @@ release may change what an existing document does, and states it under Upgrading
   reopen of the run. A repeated report is safe: Qory Apiary records the same commit for the
   same run, system and path once. qory sends a call again after a send with no response, a
   status of 500 or above (the gateway's 502 `apiary_unavailable` and 503 among them)
-  or a 429, 3 times, after 1 s, 2 s and 4 s. On 409 `run_ended`, or when the gateway returns
-  410 because the run ended during the call, qory pushes nothing more and starts no later
-  session, and the run closes with the end that was recorded. qory prints `qory run: Qory
-  Apiary ended this run, so qory pushes nothing more and no later session starts.` when Qory
-  Apiary ended it, and `qory run: The run ended (<code>), so qory pushes nothing more and no
-  later session starts.` for a 410 of the gateway, with its code `run_closed`, `stopped`,
+  or a 429, after 1, 2 and 4 seconds, then every 8 seconds, for up to 2 minutes. On 409
+  `run_ended`, or when the gateway returns 410 because the run ended during the call, qory
+  pushes nothing more and starts no later session, and the run closes with the end that was
+  recorded. qory prints `qory run: Qory Apiary ended this run, so qory pushes nothing more
+  and no later session starts.` when Qory Apiary ended it, and `qory run: The run ended
+  (<code>), so qory pushes nothing more and no later session starts.` for a 410 of the
+  gateway, with its code `run_closed`, `stopped`,
   `session_lost` or `batch_refused`. A second line follows: `qory run: The last push is on
   the branch, and Qory Apiary did not record it.` On any other 4xx status, the gateway's 413
   `payload_too_large` among them, or when the retries are used up, the run ends `failed`
@@ -3404,6 +3405,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run now goes on when its gateway restarts between two sessions, as in an update.
+  Before, such a restart could end the run.
 - After a return that changed no code, the review can record `passed` again without
   starting its reviewers, also when a demo's verdict came after the review's. Before, all
   reviewers started again. This needs a Qory Apiary that returns `verdicts` with the work item.

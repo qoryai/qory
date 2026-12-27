@@ -284,17 +284,14 @@ func TestTheResponsesToAReportAreSortedByWhoReturnedThem(t *testing.T) {
 	}
 }
 
-// TestASendHas65SecondsAndTheWaitsAre1And2And4 are the bounds of the report: each send is cut at
-// 65 s, 5 s after the gateway's 60 s for a call ([server.HostCallTime]), and there are 3 waits.
-func TestASendHas65SecondsAndTheWaitsAre1And2And4(t *testing.T) {
+// TestASendHas65Seconds is the limit of a send of the report: 65 s, 5 s after the gateway's
+// 60 s for a call ([server.HostCallTime]).
+func TestASendHas65Seconds(t *testing.T) {
 	if recordAttemptLimit != 65*time.Second {
 		t.Errorf("a send has %s, want 65s", recordAttemptLimit)
 	}
 	if recordAttemptLimit <= server.HostCallTime {
 		t.Errorf("a send has %s, but the gateway waits %s for a call: the gateway's response must arrive first", recordAttemptLimit, server.HostCallTime)
-	}
-	if recordWaits != [3]time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
-		t.Errorf("the waits are %v, want [1s 2s 4s]", recordWaits)
 	}
 }
 
@@ -352,7 +349,7 @@ func TestAClosedRunInTheSecondCallOfThreeEndsTheReport(t *testing.T) {
 
 // TestAnErrorOfARunNotFromApiaryIsSentAgainAndFails is the error of [session.Run] for an
 // open run not from Qory Apiary, which does not wrap [session.ErrRunClosed]:
-// the call is sent 4 times, after 1 s, 2 s and 4 s, and the report fails with the line that Qory Apiary did not record the last push.
+// the call is sent for 2 minutes, and the report fails with the line that Qory Apiary did not record the last push.
 func TestAnErrorOfARunNotFromApiaryIsSentAgainAndFails(t *testing.T) {
 	var waits []time.Duration
 	before := submissionWait
@@ -367,7 +364,5 @@ func TestAnErrorOfARunNotFromApiaryIsSentAgainAndFails(t *testing.T) {
 	if ended != "" || err == nil || !strings.Contains(err.Error(), "qory run: Qory Apiary did not record the last push.") {
 		t.Errorf("ended = %q, err = %v, want no end and the not-recorded line", ended, err)
 	}
-	if want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}; sent != 4 || !slices.Equal(waits, want) {
-		t.Errorf("%d calls sent and the waits %v, want 4 and %v", sent, waits, want)
-	}
+	WantsTwoMinutes(t, sent, waits)
 }

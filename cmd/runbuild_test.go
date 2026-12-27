@@ -2,12 +2,16 @@ package cmd_test
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -939,16 +943,17 @@ func TestARunStoppedDuringItsBuildEndsAsAStop(t *testing.T) {
 // TestTheSwitchIsSentAgainWithTheSameImage is a run whose gateway answers the switch to the
 // built image in turn with errors, then with the image:
 //   - two 503s, as while the gateway reopens the run, or Forager's errors that ask for the
-//     same switch again, also when they wrap a 502 or a 429: the run sends the same image
-//     again, and goes on to its session;
+//     same switch again, also when they wrap a 502 or a 429, or requests with no answer, as
+//     while the gateway restarts: the run sends the same image again, and goes on to its
+//     session;
 //   - 503s until the time for the switch is over, or a send that gets no answer: the run
 //     closes failed build_platform_failed, with a line for the person, having sent the same
 //     image each time;
 //   - image_not_allowed: the run sends it once and closes failed machine_setup_invalid;
 //   - a 410: the run ended at Qory Apiary, and ends as a run it closed;
 //   - an error that may have left a container running, in Forager's words: qory's line
-//     says so, with none of Forager's words;
-//   - another error: the run sends it once and closes failed build_platform_failed.
+//     says so, with none of Forager's words, also when its cause is a timeout;
+//   - another error, as one of Forager's before the request: the run sends it once and closes failed build_platform_failed.
 func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	busy := &server.StatusError{What: "the switch", Status: http.StatusServiceUnavailable}
 	again := errors.New("Call SwitchImage again with the same reference: the wall did not start in the switched image.")
@@ -972,6 +977,14 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 		{"two 503s", []error{busy, busy}, false, 3, true, "", ""},
 		{"Forager's errors", []error{again, back}, false, 3, true, "", ""},
 		{"Forager's errors around a 502 and a 429", []error{wrapped, wrappedRefusal}, false, 3, true, "", ""},
+		{"a gateway that restarts", []error{
+			fmt.Errorf("the switch_image request: %w", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}),
+			fmt.Errorf("the switch_image request: %w", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}),
+			fmt.Errorf("the switch_image request: %w", io.EOF),
+			fmt.Errorf("the switch_image request: %w", context.DeadlineExceeded),
+			&server.GatewayKeyError{URL: "https://gateway.example.com", Unproven: true},
+		}, false, 6, true, "", ""},
+		{"an answer under another key", []error{&server.GatewayKeyError{URL: "https://gateway.example.com"}}, false, 1, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 		{"503s until the time is over", []error{busy}, true, 0, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 		{"a send with no answer", []error{hang}, false, 1, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 		{"a 410", []error{&accesskey.Refusal{Code: event.ReasonBatchRefused, Status: http.StatusGone, Text: "the image was not switched: the run has ended already"}}, false, 1, false, "",
@@ -982,8 +995,11 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 			string(contracts.EndCodeBuildPlatformFailed), keptLine},
 		{"a container of the opening wall kept", []error{wall.ContainerKeptError(errors.New("Close the run: a container of the opening image's wall could not be removed and may still run."))}, false, 1, false,
 			string(contracts.EndCodeBuildPlatformFailed), keptLine},
+		{"a container kept after a timeout", []error{wall.ContainerKeptError(fmt.Errorf("Close the run: a container of the run may still run: %w", context.DeadlineExceeded))}, false, 1, false,
+			string(contracts.EndCodeBuildPlatformFailed), keptLine},
 		{"image not allowed", []error{&accesskey.Refusal{Code: "image_not_allowed", Status: http.StatusForbidden}}, false, 1, false, string(contracts.EndCodeMachineSetupInvalid),
 			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
+		{"no build join", []error{errors.New("Join the build session first, with SessionSpec.Build, then switch the image: the run had no build join.")}, false, 1, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 		{"another error", []error{errors.New("Open a new run to switch to another image: the run switched to x, and switches once.")}, false, 1, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1027,6 +1043,56 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 			}
 			wants(t, r.out, c.want)
 			lacks(t, r.out, "SwitchImage", "Open a new run", "Close the run", "Forager", "kept container", ".;")
+		})
+	}
+}
+
+// TestASwitchAtAGatewayThatIsAwayIsSentAgain is the switch over Forager's link to a separate
+// gateway that is away: nothing listens, the connection closes before TLS, or it closes while
+// the gateway proves its key. The switch is sent again after each error.
+func TestASwitchAtAGatewayThatIsAwayIsSentAgain(t *testing.T) {
+	certified := httptest.NewTLSServer(nil)
+	defer certified.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	writeFile(t, ca, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certified.Certificate().Raw})))
+	for name, answer := range map[string]func(net.Conn){
+		"nothing listens":     nil,
+		"closed before TLS":   func(net.Conn) {},
+		"closed at the proof": func(c net.Conn) { _ = tls.Server(c, certified.TLS).Handshake() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			if answer == nil {
+				ln.Close()
+			}
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					answer(c)
+					c.Close()
+				}
+			}()
+			runID := event.NewRunID()
+			gateway := "https://" + ln.Addr().String()
+			link, err := server.NewRemoteLink(mintRunKey(t, runID, gateway), server.RemoteTLS{CAFile: ca}, "qory-test", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = link.SwitchImage(context.Background(), gateway+"/qory-link/v1/runs", runID, buildTarget+"@"+buildDigest)
+			if err == nil || !cmd.SwitchAgain(err) {
+				t.Errorf("the switch is not sent again after %v", err)
+			}
+			var key *server.GatewayKeyError
+			if errors.As(err, &key) != (name == "closed at the proof") {
+				t.Errorf("the error is %v", err)
+			}
 		})
 	}
 }

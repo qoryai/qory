@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
@@ -437,6 +438,20 @@ func SetBranchWait(f func(time.Duration)) func() {
 		return nil
 	}
 	return func() { submissionWait = before }
+}
+
+// WantsTwoMinutes fails the test unless sends and waits are those of a report of a push that
+// no send of 2 minutes gets through: after 1 s, 2 s and 4 s, then every 8 s.
+func WantsTwoMinutes(t *testing.T, sends int, waits []time.Duration) {
+	t.Helper()
+	var sum time.Duration
+	for _, d := range waits {
+		sum += d
+	}
+	first := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second}
+	if sends != len(waits)+1 || len(waits) < len(first) || !slices.Equal(waits[:len(first)], first) || sum > 2*time.Minute || sum < 110*time.Second {
+		t.Errorf("%d sends after the waits %v, %s in all, want 1s, 2s, 4s, then 8s for 2 minutes", sends, waits, sum)
+	}
 }
 
 // SetRecordAttemptLimit makes each send of the report of a push have d, and returns what
@@ -1981,6 +1996,15 @@ func SetBuildFetch(limit time.Duration, fetch func(ctx context.Context, dir stri
 	buildFetchLimit, buildFetch = limit, fetch
 	return func() { buildFetchLimit, buildFetch = beforeLimit, beforeFetch }
 }
+
+// LaunchSnapshot is [launchSnapshot] for a session of run whose plan type its stage writes
+// too, with the inputs folder in.
+func LaunchSnapshot(ctx context.Context, run *session.Run, in, plan string) (string, error) {
+	return launchSnapshot(ctx, foragerRun{run}, in, []string{plan}, []string{plan})
+}
+
+// SwitchAgain is [switchAgain].
+func SwitchAgain(err error) bool { return switchAgain(err) }
 
 // SetSwitchWait sets the first wait between two sends of the switch to the built image,
 // and how long the switch is sent again, and returns what restores the defaults.

@@ -1033,6 +1033,28 @@ func TestAPushCheckGetsTheWorkflowOfTheSessionThatRuns(t *testing.T) {
 	}
 }
 
+// TestThePushStepsCheckHasNoFetchLimit is the fetch of the check of an output that the push
+// step stores, which has no time limit, and of a session's push, which has one.
+func TestThePushStepsCheckHasNoFetchLimit(t *testing.T) {
+	stop := errors.New("the fetch ends here")
+	limited := false
+	p := &runPushChecks{checker: &pushcheck.Checker{
+		Checks: []compose.PushCheck{{Type: "spec", Command: []string{"/check"}}},
+		Fetch: func(ctx context.Context, _ string, _ []string) error {
+			_, limited = ctx.Deadline()
+			return stop
+		},
+	}}
+	push := runapi.Push{Type: "spec", Files: []runapi.PushFile{{Filename: "spec.md", Content: []byte("x")}}}
+	if err := checkOutputVersion(context.Background(), p, nil, push); err == nil || limited {
+		t.Errorf("the push step's fetch has a limit: %v, and the check ended with %v", limited, err)
+	}
+	body := `{"type":"spec","name":"main","files":[{"filename":"spec.md","content_type":"text/markdown","content_base64":"eA=="}]}`
+	if _, err := p.runAPICheck(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: []byte(body)}); !errors.Is(err, stop) || !limited {
+		t.Errorf("the fetch of a session's push has a limit: %v, and the check ended with %v", limited, err)
+	}
+}
+
 // TestAReviewSessionRecordsPassedOnAHeadThatHadPassed is the verdict rule of a review
 // session: passed is stored only when the newest verdict of the session's workflow is
 // passed, in the work item's current stage, on the head that the session reviews, and the
