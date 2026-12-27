@@ -638,7 +638,7 @@ func TestPushEndingLines(t *testing.T) {
 	} {
 		var out strings.Builder
 		err := c.ending.ended(ui.New(&out), func(string) {}, errors.New("cut"), &preparation.WorkBranch{}, sessionEnd)
-		if got := out.String(); !strings.Contains(got, c.cause+" during the push step") {
+		if got := out.String(); !strings.Contains(got, "The push step was cut: "+c.cause+", and the run's commits") {
 			t.Errorf("%s: %q, want %q", c.name, got, c.cause)
 		}
 		if got := ExitCode(err); got != c.code {

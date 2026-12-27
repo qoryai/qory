@@ -194,7 +194,7 @@ func TestAModuleThatSetsAModelVariablePrintsNoSecret(t *testing.T) {
 	machineConfig(t, "env:\n  CLAUDE_CONFIG_DIR: qak_dir\n")
 	out, err = run(t, "harness", "compose")
 	printsNoKey(t, out, err)
-	if err == nil || !strings.Contains(err.Error(), "and cannot check "+valueShown+".") {
+	if err == nil || !strings.Contains(err.Error(), " is "+valueShown+", and qory cannot check the ") {
 		t.Errorf("err = %v\n%s", err, out)
 	}
 }
