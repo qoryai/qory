@@ -20,6 +20,7 @@ import (
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
@@ -728,5 +729,211 @@ func TestTheSecondPassStartsItsAppAfterAFailedFirst(t *testing.T) {
 	}
 	if got := startJSON(t, folder, passSecond); !strings.HasPrefix(got, `{"pass":"second","result":"started",`) {
 		t.Errorf("start.json of the second pass %s", got)
+	}
+}
+
+// appEnds is the AppEnded of a [fakeStepRun] whose app runs at the first running questions
+// and has ended with end from then on.
+func appEnds(running int, end session.AppEnd) func(context.Context) (*session.AppEnd, error) {
+	return func(context.Context) (*session.AppEnd, error) {
+		if running--; running >= 0 {
+			return nil, nil
+		}
+		return &end, nil
+	}
+}
+
+// TestAnAppThatEndsStopsTheStepsLeft: once the app has ended, the check that failed and each
+// step left of the pass get its end as their stop line, and no step left runs. The check's
+// log stays, and start.json has the end, with result started. A memory kill counts before an
+// exit status of 0.
+func TestAnAppThatEndsStopsTheStepsLeft(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end        session.AppEnd
+		cause, raw string
+	}{
+		"exit":            {session.AppEnd{ExitCode: 3}, "Fix the app: it exited with 3 during the checks.", `"exit":3,"signal":null,"oom_killed":false}`},
+		"signal":          {session.AppEnd{ExitCode: 139, Signal: 11}, "Fix the app: signal SEGV stopped it during the checks.", `"exit":null,"signal":11,"oom_killed":false}`},
+		"memory, exit 0":  {session.AppEnd{OOMKilled: true}, "Make the app use less memory, or give the run more: it ran out during the checks.", `"exit":0,"signal":null,"oom_killed":true}`},
+		"memory, SIGKILL": {session.AppEnd{ExitCode: 137, Signal: 9, OOMKilled: true}, "Make the app use less memory, or give the run more: it ran out during the checks.", `"exit":null,"signal":9,"oom_killed":true}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAppCase(t, lockedChecks("ac-1-1", "ac-2-1", "ac-3-1"))
+			c.run.start = startsApp("qory-app:8080")
+			c.run.ended = appEnds(0, tc.end)
+			c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) {
+				return exited(1, "no answer\n"), nil
+			}
+			folder, stops, err := runSteps(context.Background(), c.s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"start app start/first", "step first/ac-1-1", "remove app"}; !slices.Equal(c.run.calls, want) {
+				t.Errorf("calls %q, want %q", c.run.calls, want)
+			}
+			if got, want := stopLines(stops), []string{tc.cause, tc.cause, tc.cause}; !slices.Equal(got, want) {
+				t.Errorf("stops %q, want %q", got, want)
+			}
+			for _, id := range []string{"ac-1-1", "ac-2-1", "ac-3-1"} {
+				if rec, raw := record(t, folder, passFirst, id); rec.State != "stopped" || rec.Stop == nil || *rec.Stop != tc.cause || rec.Exit != nil {
+					t.Errorf("result.json %s, want the stop line %q", raw, tc.cause)
+				}
+			}
+			if log, _ := os.ReadFile(filepath.Join(folder, passFirst, "ac-1-1", "log")); string(log) != "no answer\n" {
+				t.Errorf("log %q, want the check's", log)
+			}
+			want := `{"pass":"first","result":"started","seconds":0,"cause":null,"exit":null,"signal":null,"skipped":[],"pulled":[],"ended":{"cause":"` + tc.cause + `",` + tc.raw + `}`
+			if got := startJSON(t, folder, passFirst); got != want {
+				t.Errorf("start.json %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// TestAnAppThatIsStillEndingIsReadAgain: an app that counts as running after a check's first
+// run and has ended after its second stops that check and the next.
+func TestAnAppThatIsStillEndingIsReadAgain(t *testing.T) {
+	c := newAppCase(t, lockedChecks("ac-1-1", "ac-2-1"))
+	c.run.start = startsApp("qory-app:8080")
+	c.run.ended = appEnds(1, session.AppEnd{ExitCode: 3})
+	c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) { return exited(1, ""), nil }
+	_, stops, err := runSteps(context.Background(), c.s)
+	if err != nil || len(stops) != 2 {
+		t.Fatalf("runSteps: %v, stops %q, want both checks", err, stops)
+	}
+	if want := []string{"start app start/first", "step first/ac-1-1", "step first/ac-1-1", "remove app"}; !slices.Equal(c.run.calls, want) || c.run.asked != 2 {
+		t.Errorf("calls %q, asked %d times, want %q and 2", c.run.calls, c.run.asked, want)
+	}
+}
+
+// TestAStepThatPassedKeepsItsResultWhenTheAppEnds: a check that passed, and one whose install
+// failed so that it never reached the app, keep their results; the next step is stopped. An
+// app that never ends gets no ended.
+func TestAStepThatPassedKeepsItsResultWhenTheAppEnds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		install []stepmanifest.Install
+		exit    int
+	}{"passed": {nil, 0}, "failed install": {[]stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}, 1}} {
+		t.Run(name, func(t *testing.T) {
+			m := lockedChecks("ac-1-1", "ac-2-1")
+			m.Install = tc.install
+			c := newAppCase(t, m)
+			c.run.start = startsApp("qory-app:8080")
+			c.run.ended = appEnds(0, session.AppEnd{ExitCode: 3})
+			c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) { return exited(tc.exit, ""), nil }
+			folder, stops, err := runSteps(context.Background(), c.s)
+			if err != nil || len(stops) != 1 || stops[0].step != "first/ac-2-1" {
+				t.Fatalf("runSteps: %v, stops %q, want the second check alone", err, stops)
+			}
+			if rec, raw := record(t, folder, passFirst, "ac-1-1"); rec.State != "ran" {
+				t.Errorf("result.json %s, want state ran", raw)
+			}
+		})
+	}
+	c := newAppCase(t, lockedChecks("ac-1-1"))
+	c.run.start = startsApp("qory-app:8080")
+	folder, _, err := runSteps(context.Background(), c.s)
+	if got := startJSON(t, folder, passFirst); err != nil || strings.Contains(got, "ended") {
+		t.Errorf("runSteps: %v, start.json %s, want no ended", err, got)
+	}
+}
+
+// TestTheSecondPassStartsItsAppAfterOneThatEnded: the app of the first pass ended, and
+// the second pass starts its app and runs its step. With no start, qory asks for no app.
+func TestTheSecondPassStartsItsAppAfterOneThatEnded(t *testing.T) {
+	c := newAppCase(t, putBackManifest())
+	c.run.start = startsApp("qory-app:8080")
+	c.run.ended = func(context.Context) (*session.AppEnd, error) {
+		if len(c.run.apps) == 1 {
+			return &session.AppEnd{ExitCode: 3}, nil
+		}
+		return nil, nil
+	}
+	folder, stops, err := runSteps(context.Background(), c.s)
+	if err != nil || len(stops) != 1 || stops[0].step != "first/b" {
+		t.Fatalf("runSteps: %v, stops %q, want first/b alone", err, stops)
+	}
+	want := []string{"start app start/first", "step first/a", "remove app", "start app start/second", "step second/b", "remove app"}
+	if !slices.Equal(c.run.calls, want) {
+		t.Errorf("calls %q, want %q", c.run.calls, want)
+	}
+	if got := startJSON(t, folder, passSecond); strings.Contains(got, "ended") {
+		t.Errorf("start.json of the second pass %s, want no ended", got)
+	}
+
+	c = newAppCase(t, oneStep())
+	c.s.manifest.Start = nil
+	if _, _, err := runSteps(context.Background(), c.s); err != nil || c.run.asked != 0 {
+		t.Errorf("runSteps: %v, asked %d times with no app, want 0", err, c.run.asked)
+	}
+}
+
+// TestTheRunsTimeLimitIsNoEndOfTheApp: a step that the run's time limit stopped keeps the
+// time's stop line, and start.json gets no ended.
+func TestTheRunsTimeLimitIsNoEndOfTheApp(t *testing.T) {
+	c := newAppCase(t, oneStep())
+	c.run.start = startsApp("qory-app:8080")
+	c.run.ended = appEnds(0, session.AppEnd{ExitCode: 3})
+	ctx := newLimitCtx()
+	c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) {
+		ctx.end()
+		return exited(-1, ""), context.DeadlineExceeded
+	}
+	folder, stops, err := runSteps(ctx, c.s)
+	if err != nil || !slices.Equal(stopLines(stops), []string{textStepTimeDuring}) {
+		t.Fatalf("runSteps: %v, stops %q, want %q", err, stops, textStepTimeDuring)
+	}
+	if got := startJSON(t, folder, passFirst); strings.Contains(got, "ended") {
+		t.Errorf("start.json %s, want no ended", got)
+	}
+}
+
+// TestAnAppWhoseStateCannotBeReadChangesNothing: the steps go on with their results, and the
+// run prints one line.
+func TestAnAppWhoseStateCannotBeReadChangesNothing(t *testing.T) {
+	c := newAppCase(t, oneStep())
+	c.run.start = startsApp("qory-app:8080")
+	c.run.ended = func(context.Context) (*session.AppEnd, error) { return nil, errors.New("no state\nno answer") }
+	folder, stops, err := runSteps(context.Background(), c.s)
+	if err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	if rec, raw := record(t, folder, passFirst, "a"); rec.State != "ran" {
+		t.Errorf("result.json %s, want state ran", raw)
+	}
+	want := []string{"qory could not read whether the app still runs, so the checks go on:\n" +
+		"  The step is first/a.\n  no state\n  no answer"}
+	if !slices.Equal(c.said, want) {
+		t.Errorf("printed %q, want %q", c.said, want)
+	}
+}
+
+// TestTheReviewSendsAnAppThatEndedToBuild: with a verification that has the criterion as not
+// met, the review raises blocking findings with the app's end, and none that Verify itself
+// failed.
+func TestTheReviewSendsAnAppThatEndedToBuild(t *testing.T) {
+	m := lockedChecks("ac-1-1")
+	c := newAppCase(t, m)
+	c.run.start = startsApp("qory-app:8080")
+	c.run.ended = appEnds(0, session.AppEnd{OOMKilled: true})
+	c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) { return exited(1, ""), nil }
+	folder, _, err := runSteps(context.Background(), c.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := where{stage: "verify"}
+	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"not_met","evidence":"The app stopped during the checks."}`, "")
+	events := w.verificationEvents(&refs{}, contracts.Findings{}, data, verifiedCommit, runCriteria3, nil, notMetCriteria(folder, m), criterionCauses(folder, m))
+	events = append(events, w.stepEvents(&refs{}, contracts.Findings{}, folder, []string{"ac-1-1"})...)
+	if got, want := shownEvents(events), []string{"raise locked-checks criterion/ac-1", "raise locked-checks check/locked-check-ac-1-1"}; !slices.Equal(got, want) {
+		t.Fatalf("events %q, want %q", got, want)
+	}
+	const point = " did not run to its end."
+	if e := events[0]; e.Severity != "blocking" || e.Proof != "Locked check ac-1-1"+point+" "+textAppMemory {
+		t.Errorf("the criterion's finding is %+v", e)
+	}
+	if e := events[1]; e.Severity != "blocking" || e.Point != "A check of AC-1"+point || e.Problem != textAppMemory ||
+		e.Fix != "Follow the first sentence of the problem, then push the change." {
+		t.Errorf("the check's finding is %+v", e)
 	}
 }

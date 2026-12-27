@@ -109,7 +109,8 @@ func (f *fakeClones) make(pass, id, dir string) (*stepclone.Clone, error) {
 
 // fakeStepRun is a run whose RunStep records each spec and calls do. StartApp records each
 // spec and calls start; calls has each step's name, "start <name>" of each StartApp and
-// "remove app" of each RemoveApp, in order. SetupEnv returns env.
+// "remove app" of each RemoveApp, in order. SetupEnv returns env. AppEnded counts its calls
+// in asked and calls ended; with none, the app runs.
 type fakeStepRun struct {
 	specs []session.StepSpec
 	do    func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
@@ -117,6 +118,8 @@ type fakeStepRun struct {
 	start func(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
 	calls []string
 	env   []string
+	asked int
+	ended func(ctx context.Context) (*session.AppEnd, error)
 }
 
 func (r *fakeStepRun) StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error) {
@@ -126,6 +129,14 @@ func (r *fakeStepRun) StartApp(ctx context.Context, spec session.AppSpec) (*sess
 		return nil, errors.New("this test starts no app")
 	}
 	return r.start(ctx, spec)
+}
+
+func (r *fakeStepRun) AppEnded(ctx context.Context) (*session.AppEnd, error) {
+	r.asked++
+	if r.ended == nil {
+		return nil, nil
+	}
+	return r.ended(ctx)
 }
 
 func (r *fakeStepRun) RemoveApp(context.Context) error {
@@ -162,8 +173,10 @@ func writeIn(t *testing.T, dir, rel, text string) {
 	}
 }
 
-// stepCase is a run of steps: a manifest, its clones, and the folders they use.
+// stepCase is a run of steps: a manifest, its clones, the folders they use, and the lines
+// that it printed.
 type stepCase struct {
+	said   []string
 	run    *fakeStepRun
 	clones *fakeClones
 	s      stepsRun
@@ -177,10 +190,11 @@ func newStepCase(t *testing.T, m *stepmanifest.Manifest) *stepCase {
 	under, clonesDir := t.TempDir(), t.TempDir()
 	t.Cleanup(func() { makeWritable(under) })
 	c := &stepCase{run: &fakeStepRun{}, clones: &fakeClones{files: map[string]string{}}}
+	said := func(line string) { c.said = append(c.said, line) }
 	c.s = stepsRun{run: c.run, clones: c.clones, manifest: m,
 		repos:  []stepclone.Repository{{Dir: ".", Commit: strings.Repeat("a", 40), Source: "/source"}},
 		source: stepSource{Artifact: "example-lock", Version: 2, File: "example-lock.json", Data: []byte(`{"lock":1}`)},
-		under:  under, number: 1, clonesDir: clonesDir}
+		under:  under, number: 1, clonesDir: clonesDir, said: said}
 	return c
 }
 

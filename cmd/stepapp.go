@@ -84,7 +84,8 @@ const (
 // step of the pass got, null when the app started. Exit and Signal are as in [stepRecord],
 // of the app's command when it ended before its port opened, and null otherwise. Skipped
 // are the names that the image resolver skipped, and Pulled the images that the app
-// container pulled, with their digests; [] for none. The app's variables are never in it.
+// container pulled, with their digests; [] for none. Ended is how an app that started ended
+// before its pass did, absent otherwise. The app's variables are never in it.
 type startRecord struct {
 	Pass    string        `json:"pass"`
 	Result  string        `json:"result"`
@@ -94,6 +95,16 @@ type startRecord struct {
 	Signal  *int          `json:"signal"`
 	Skipped []skippedName `json:"skipped"`
 	Pulled  []pulledImage `json:"pulled"`
+	Ended   *appEndRecord `json:"ended,omitempty"`
+}
+
+// appEndRecord is how the app of a pass ended after it started: Cause is the stop line that
+// the steps got, and Exit, Signal and OOMKilled are as in [stepRecord], of the app's command.
+type appEndRecord struct {
+	Cause     string `json:"cause"`
+	Exit      *int   `json:"exit"`
+	Signal    *int   `json:"signal"`
+	OOMKilled bool   `json:"oom_killed"`
 }
 
 // pulledImage is one image that the app container pulled: its name, as images.json has it,
@@ -104,13 +115,62 @@ type pulledImage struct {
 }
 
 // passApp is the app of a pass: address, its <host>:<port> on the run's network, when it
-// started; otherwise cause, the stop line of each step of the pass, which starts with its
-// fix.
-type passApp struct{ address, cause string }
+// started; cause, the stop line of each step left of the pass, which starts with its fix,
+// when it did not start or has ended; and start, its start.json.
+type passApp struct {
+	address, cause string
+	start          startRecord
+}
+
+// The stop lines of the steps of a pass whose app ended after it started.
+const (
+	textAppMemory = "Make the app use less memory, or give the run more: it ran out during the checks."
+	textAppSignal = "Fix the app: signal %s stopped it during the checks."
+	textAppExit   = "Fix the app: it exited with %d during the checks."
+)
+
+// textAppUnread is the line of an app whose state qory could not read after a run of the
+// step %s/%s; the last %s is the error.
+const textAppUnread = "qory could not read whether the app still runs, so the checks go on:\n" +
+	"  The step is %s/%s.\n  %s"
+
+// readAppEnd reads whether app has ended, after a run of a step of its pass gave rec. When
+// it has, app gets the cause and the end, and rec becomes a stopped record with the cause if
+// the step's command ran and did not succeed. A memory kill counts before the exit status,
+// which can be 0 then. An app that is still ending counts as running. Once the run's time
+// limit has passed, readAppEnd reads nothing: the limit's stop is no fault of the app. A
+// state that cannot be read changes nothing, and prints a line.
+func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord) {
+	if app.address == "" || ctx.Err() != nil {
+		return
+	}
+	end, err := s.run.AppEnded(ctx)
+	if err != nil && ctx.Err() == nil {
+		s.said(fmt.Sprintf(textAppUnread, rec.Pass, stepText(rec.ID), strings.ReplaceAll(err.Error(), "\n", "\n  ")))
+	}
+	if err != nil || end == nil {
+		return
+	}
+	exit, signal := exitOrSignal(end.ExitCode, end.Signal)
+	switch {
+	case end.OOMKilled:
+		app.cause = textAppMemory
+	case signal != nil:
+		app.cause = fmt.Sprintf(textAppSignal, stepSignal(*signal))
+	default:
+		app.cause = fmt.Sprintf(textAppExit, end.ExitCode)
+	}
+	app.start.Ended = &appEndRecord{Cause: app.cause, Exit: exit, Signal: signal, OOMKilled: end.OOMKilled}
+	// TimedOut is nil when an install failed: the command, which reaches the app, did not run.
+	if rec.State == "ran" && rec.TimedOut != nil && (*rec.TimedOut || rec.OOMKilled || rec.Exit == nil || *rec.Exit != 0) {
+		*rec = stoppedRecord(rec.ID, rec.Pass, app.cause)
+	}
+}
 
 // startApp starts the app of s.manifest's start for pass, whose steps are ids, and writes
-// start.json, start.log and resolve.log to out, the pass's folder of the step results. The
-// caller runs the pass's steps with the app's address, then removes the app container.
+// start.log and resolve.log to out, the pass's folder of the step results. The caller runs
+// the pass's steps with the app's address, writes app.start to start.json, then removes the
+// app container.
 //
 // It makes the app copy at <pass>.app in clonesDir, which [runSteps] resolved: an absolute,
 // clean path, as each step's clone has. The copy lies outside each step's clone of the
@@ -127,7 +187,7 @@ type passApp struct{ address, cause string }
 // Once ctx's deadline, the run's time limit, has passed, the cause is the time stop. An
 // error of StartApp that matches [wall.ErrContainerKept], an app container that may still
 // run, is the error, also with an AppError, as is any other error of StartApp, of SetupEnv
-// or of this machine. On an error, start.json is not written.
+// or of this machine.
 func (s stepsRun) startApp(ctx context.Context, pass string, ids []string, out, clonesDir string) (app passApp, err error) {
 	start := s.manifest.Start
 	rec := startRecord{Pass: pass, Result: appFailed, Skipped: []skippedName{}, Pulled: []pulledImage{}}
@@ -143,7 +203,7 @@ func (s stepsRun) startApp(ctx context.Context, pass string, ids []string, out, 
 			first, _, _ := strings.Cut(app.cause, "\n")
 			rec.Cause = &first
 		}
-		err = writeJSONFile(filepath.Join(out, "start.json"), rec)
+		app.start = rec
 	}()
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return passApp{}, fmt.Errorf(textStepDisk+"qory could not write the step results.\n%w", err)

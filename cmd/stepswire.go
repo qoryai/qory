@@ -357,7 +357,7 @@ func runPlannedSteps(ctx context.Context, p *stepsPlan, run stepRunner, spec *ru
 		run: run, clones: p.clones, manifest: p.manifest, repos: p.repos, source: p.source,
 		under: p.under, number: number, clonesDir: p.clonesDir,
 		foragerFiles: spec.ForagerFiles, written: spec.Written, limits: spec.Limits, spec: spec.SessionSpec,
-		snapshot: p.snapshot, helper: helper,
+		snapshot: p.snapshot, helper: helper, said: said,
 	})
 	if ctx.Err() != nil && !pastDeadline(ctx) {
 		if folder != "" {

@@ -540,3 +540,32 @@ func TestAChangedCauseClosesTheOpenFindingAndRaisesANewOne(t *testing.T) {
 		t.Errorf("the same cause gave %q, want %q", got, want)
 	}
 }
+
+// TestTheFixOfACheckThatTheAppStopped: a check whose stop line is the cause of an app that
+// did not start, or that ended, is fixed with a push. Any other stopped check, also in such a
+// pass, and a check in a pass with no start.json, needs the stage again.
+func TestTheFixOfACheckThatTheAppStopped(t *testing.T) {
+	const push = "Follow the first sentence of the problem, then push the change."
+	const again = "Follow the first sentence of the problem, then start the stage again from the work item."
+	const failed = `{"pass":"first","result":"failed","cause":"Fix the app."}`
+	const ended = `{"pass":"first","result":"started","cause":null,"ended":{"cause":"Fix the app.","exit":3,"signal":null,"oom_killed":false}}`
+	for name, tc := range map[string]struct{ start, stop, fix string }{
+		"did not start":              {failed, "Fix the app.", push},
+		"ended":                      {ended, "Fix the app.", push},
+		"another stop, no start":     {failed, "Give the run more time.", again},
+		"another stop, ended":        {ended, "Give the run more time.", again},
+		"the app started and stayed": {`{"pass":"first","result":"started","cause":null}`, "Fix the app.", again},
+		"no start.json":              {"", "Fix the app.", again},
+	} {
+		results := t.TempDir()
+		writeStepRecord(t, results, "ac-1-1", `{"id":"ac-1-1","pass":"first","state":"stopped","stop":"`+tc.stop+`","install":[]}`)
+		if tc.start != "" {
+			if err := os.WriteFile(filepath.Join(results, passFirst, "start.json"), []byte(tc.start), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, _ := lockedCheckFailure(results, passFirst, "ac-1-1"); got.fix != tc.fix {
+			t.Errorf("%s: the fix is %q, want %q", name, got.fix, tc.fix)
+		}
+	}
+}

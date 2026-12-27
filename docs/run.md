@@ -9162,9 +9162,9 @@ A locked check of the first pass gets one finding, for the first cause in this o
 
 1. `A check of <ID> has no result.`: qory found no `result.json` of the step, or could
    not read it.
-2. `A check of <ID> did not run to its end.`: the step did not run, or qory stopped it.
-   The problem of the finding is the step's stop line, and the first sentence of that line
-   is the fix.
+2. `A check of <ID> did not run to its end.`: the step did not run, qory stopped it, or it
+   failed and the app of its pass had ended. The problem of the finding is the step's stop
+   line, and the first sentence of that line is the fix.
 3. `An install before a check of <ID> failed, so the check did not run.`
 4. `A check of <ID> was stopped at its time limit.`
 5. `A check of <ID> was stopped because it used more memory than the run allows.`
@@ -9846,6 +9846,19 @@ When Forager could not remove the app container that did not start, the run stop
 Forager's line, as the container may still run. The run's image must allow Docker: on an
 image without Docker, the run stops at the app's start with Forager's line.
 
+When the app started and ends during the pass, no step left of the pass runs. After each run
+of a step, qory reads whether the app has ended. Each step left gets the cause as its stop
+line, and so does the step that ran, unless it succeeded or an install failed before it:
+
+- `Make the app use less memory, or give the run more: it ran out during the checks.`
+- `Fix the app: signal SEGV stopped it during the checks.`
+- `Fix the app: it exited with 3 during the checks.`
+
+`start.json` then has `ended`, with the cause. The second pass starts an app again. When qory
+cannot read whether the app runs, the step keeps its result, the steps go on, and qory prints
+`qory could not read whether the app still runs, so the checks go on:`, then the step and the
+error.
+
 **A second run of a locked check.** In a pass whose app started, a locked check whose
 command exits with a status other than 0 runs once more, on the same app: the first request
 to an app that just started can take longer than the check allows. A locked check is a step
@@ -9854,7 +9867,7 @@ and output folder, runs the installs again, and has the step's `minutes` again. 
 is the step's result, green or red. The step's folder in the results has only the second
 run, only its output counts in the 256 MiB of the run, and the run's log has both runs. A
 check that ran past its `minutes`, ran out of memory, ended on a signal or had a failed
-install runs once.
+install runs once, and so does one after which the app has ended.
 
 **The home folder of a step.** A step's installs and its command share one home folder,
 `/home/qory-step`, which is `HOME` in each of their containers. The folder is empty at the
@@ -9899,13 +9912,14 @@ from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`,
 of `put_back.steps`, run again on its put-back copy. When the installs wrote more than
 1 MiB, `install.log` has the first 1 MiB, then the
 line `[qory] The installs wrote more than 1 MiB of output: the run's log has all of it.`
-With the manifest's `start`, each pass's folder has `start.json`, how the app's start ended;
-`start.log`, the app's output until its port opened, when the app container ran; and
-`resolve.log`, when the image resolver ran (see [The app start of the step
-manifest](../contracts/harness/v1/README.md#the-app-start-of-the-step-manifest)). Each log has
-at most 1 MiB, with the run's secret values masked. The app's variables are in no file of the
-results. Before a review after Verify, qory adds `second/put-back.json`, see [The list of
-changed check files](#the-list-of-changed-check-files).
+With the manifest's `start`, each pass's folder has `start.json`, how the app's start ended,
+and how the app ended when it did so before the pass; `start.log`, the app's output until
+its port opened, when the app container ran; and `resolve.log`, when the image resolver ran
+(see [The app start of the step
+manifest](../contracts/harness/v1/README.md#the-app-start-of-the-step-manifest)). Each log
+has at most 1 MiB, with the run's secret values masked. The app's variables are in no file
+of the results. Before a review after Verify, qory adds `second/put-back.json`, see [The
+list of changed check files](#the-list-of-changed-check-files).
 
 **The judgement of the criteria.** Once the steps end, qory judges each acceptance
 criterion from their results, outside every session, and keeps the judgement in the
@@ -9931,8 +9945,9 @@ also reads the judgement, see [A review after Verify](#a-review-after-verify). A
 a row of `matrix`, that has a member twice or a member name in another case is refused as
 a push that cannot be read: `Send each member of the push once, in lower case`.
 
-**A step that stops.** A step that qory did not run, or stopped, gets its stop line in its
-`result.json`; the run goes on, and qory prints:
+**A step that stops.** A step that qory did not run, or stopped, or that failed when the
+app of its pass had ended, gets its stop line in its `result.json`; the run goes on, and
+qory prints:
 
 ```
 qory run: <the stop line>

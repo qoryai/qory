@@ -1412,7 +1412,7 @@ read-only, with folders of mode 0555 and files of mode 0444:
 | `first/<id>/result` | a copy of the step's `result_file`, a regular file of at most the size qory copies, when the step wrote one |
 | `first/<id>/output/` | a copy of the step's output folder, when its command ran and qory copied the folder (see [The folders of a step's command](#the-folders-of-a-steps-command)) |
 | `second/<id>/…` | the same for each step of `put_back.steps`, run again on its put-back copy |
-| `first/start.json`, `second/start.json` | with the manifest's `start`: how the app's start of the pass ended (see [The app start of the step manifest](#the-app-start-of-the-step-manifest)) |
+| `first/start.json`, `second/start.json` | with the manifest's `start`: how the app's start of the pass ended, and how the app ended when it did so before the pass (see [The app start of the step manifest](#the-app-start-of-the-step-manifest)) |
 | `first/start.log`, `second/start.log` | the app's output until its port opened, at most 1 MiB, then a line from qory when it was cut, when the app container ran |
 | `first/resolve.log`, `second/resolve.log` | the image resolver's output, at most 1 MiB, then a line from qory when it was cut, when the resolver ran |
 | `second/put-back.json` | the list of changed check files. qory writes it before a review session that follows Verify starts; an earlier session does not have it |
@@ -1571,6 +1571,10 @@ waits until a connection to `port` opens, within what the image resolver left of
   after the pass's last step.
 - When it did not, no step of the pass runs. Each step's `result.json` has `state`
   `stopped`, and `stop` has the cause, a line that starts with its fix.
+- When the app started and ended before the pass did, no step left of the pass runs. Each of
+  them, and the step during which qory found the end, has `state` `stopped` and the cause in
+  `stop`. A step that succeeded, or whose install failed, keeps its result. `start.json` has
+  the end in `ended`. The second pass starts an app again.
 
 `start.json` in the pass's folder of the step results has:
 
@@ -1583,6 +1587,17 @@ waits until a connection to `port` opens, within what the image resolver left of
 | `exit`, `signal` | the exit status, or the signal, of `command` when it ended before its port opened; `null` otherwise |
 | `skipped` | the names of `skipped.json`; `[]` for none |
 | `pulled` | `[{"image", "digest"}]`: each image that the app container pulled, in the order of `images.json`; `[]` for none |
+| `ended` | how an app that started ended before the pass did: `{"cause", "exit", "signal", "oom_killed"}`; absent when it did not end |
+
+In `ended`, `cause` is the steps' stop line, `exit` and `signal` are the exit status or the
+signal of `command`, one of them `null`, and `oom_killed` is `true` when the app ran out of
+memory: `exit` can then be 0. `result` stays `started`. A step that the run's time limit
+stopped is `stopped` too, and gives no `ended`:
+
+```json
+{"pass": "first", "result": "started", "seconds": 42, "cause": null, "exit": null, "signal": null, "skipped": [], "pulled": [],
+ "ended": {"cause": "Make the app use less memory, or give the run more: it ran out during the checks.", "exit": 0, "signal": null, "oom_killed": true}}
+```
 
 The app's variables are in no file of the step results.
 

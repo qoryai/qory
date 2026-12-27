@@ -442,9 +442,9 @@ const maxStepRecord = 1 << 20
 // lockedCheckFailure is the point and the problem of the finding of the step id of pass,
 // passFirst or passSecond, from its result.json in results, the folder of the step results;
 // ok is false for a step whose command ran and exited with 0. One step has one finding, of the first cause
-// in this order: no result that qory can read, a step that did not run or that qory
-// stopped, a failed install, the step's time limit, out of memory, a signal, and an exit
-// status other than 0.
+// in this order: no result that qory can read, a step that did not run, that qory stopped,
+// or that failed when the app of its pass had ended, a failed install, the
+// step's time limit, out of memory, a signal, and an exit status other than 0.
 func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 	fix := fmt.Sprintf("Fix the cause, then push the change so that locked check %s runs on the new commit.", id)
 	const again = "Start the stage again from the work item so that qory runs the locked checks again."
@@ -485,8 +485,13 @@ func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 		if rec.Stop == nil || strings.TrimSpace(*rec.Stop) == "" {
 			return checkText{point: fmt.Sprintf("Locked check %s did not run to its end.", id), fix: again}, true
 		}
+		then := "start the stage again from the work item."
+		if stoppedByApp(results, pass, *rec.Stop) {
+			// The work item goes back to Build.
+			then = "push the change."
+		}
 		return checkText{point: fmt.Sprintf("Locked check %s did not run to its end.", id), problem: *rec.Stop,
-			fix: "Follow the first sentence of the problem, then start the stage again from the work item."}, true
+			fix: "Follow the first sentence of the problem, then " + then}, true
 	case failedInstall:
 		return checkText{point: fmt.Sprintf("An install before locked check %s failed, so the check did not run.", id), fix: fix}, true
 	case rec.TimedOut != nil && *rec.TimedOut:
