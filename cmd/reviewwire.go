@@ -27,6 +27,7 @@ import (
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
+	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/reviewcopy"
 	"github.com/qoryai/qory/internal/runapi"
@@ -502,7 +503,8 @@ func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, syst
 // through the run's host proxy and the git that fetched the checkout. Before that, a base
 // that Qory Apiary stores is replaced with the newer of it and cut, see
 // [preparation.NewerBase]. The run has no session or setup container when it is called.
-func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
+// stderr gets the line of a fetch that is tried again.
+func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun, stderr io.Writer) error {
 	if !p.fromLedger && !p.pushedBase && !slices.ContainsFunc(p.listed, func(l listedReview) bool { return l.fromLedger }) {
 		return nil
 	}
@@ -512,6 +514,7 @@ func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 	}
 	secretmask.Default().AddURLPassword(h.proxy.URL)
 	defer h.close()
+	h.proxy.Notice = proxygit.NewNotice(stderr)
 	if p.fromLedger {
 		newer, err := preparation.NewerBase(ctx, os.Environ(), p.system, p.path, p.base, p.cut, p.commit, h.proxy)
 		if err != nil {

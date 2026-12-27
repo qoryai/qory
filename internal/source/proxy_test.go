@@ -1,6 +1,9 @@
 package source_test
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net"
 	"os"
@@ -10,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/stack"
@@ -57,6 +61,68 @@ func TestResolveGitThroughTheHostProxy(t *testing.T) {
 		return nil
 	})
 }
+
+// TestAFetchThatFailsForAMomentIsFetchedAgain is a transfer that a restarting gateway cuts,
+// and a 502 of the host's: the source is fetched again once the proxy answers, at its
+// commit, one line says so, and the cache keeps no folder of the failed fetch.
+func TestAFetchThatFailsForAMomentIsFetchedAgain(t *testing.T) {
+	hermetic(t)
+	// Hex of random bytes, so git's pack stays larger than where the transfer is cut.
+	large := make([]byte, 1<<20)
+	rand.Read(large)
+	for name, fail := range map[string]func(*proxygittest.Server){
+		"cut": func(s *proxygittest.Server) { s.CutOnce(256<<10, time.Second) },
+		"502": func(s *proxygittest.Server) { s.FailOnce(502, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := proxygittest.Start(t)
+			commit := s.Repository(t, "acme/harness", "main", map[string]string{"AGENTS.md": "# Core\n", "large.txt": hex.EncodeToString(large)})
+			fail(s)
+			cache := t.TempDir()
+			var lines strings.Builder
+			proxy := s.Proxy
+			proxy.Notice = proxygit.NewNotice(&lines)
+			r, err := source.Resolve(t.TempDir(), stack.Source{Git: s.URL("acme/harness"), Ref: "main"}, source.Options{Cache: cache, Git: &source.Git{Proxy: proxy}})
+			if err != nil {
+				t.Fatalf("the source was not fetched: %v", err)
+			}
+			if r.Commit != commit {
+				t.Errorf("the commit is %s, want %s", r.Commit, commit)
+			}
+			if name == "cut" && !s.Cut() {
+				t.Error("the transfer was not cut")
+			}
+			if want := "qory run: a download failed; trying again for up to 2 minutes\n"; lines.String() != want {
+				t.Errorf("the lines are %q, want %q", lines.String(), want)
+			}
+			if left, _ := filepath.Glob(filepath.Join(cache, "*", "fetch-*")); len(left) != 0 {
+				t.Errorf("the cache keeps %q", left)
+			}
+		})
+	}
+}
+
+// TestAStopEndsTheWaitOfAFetch is a compose stopped while a fetch waits to run again: the
+// wait ends at once, and the error is the stop, not the fetch's failure.
+func TestAStopEndsTheWaitOfAFetch(t *testing.T) {
+	hermetic(t)
+	s := proxygittest.Start(t)
+	s.Repository(t, "acme/harness", "main", map[string]string{"AGENTS.md": "# Core\n"})
+	s.FailOnce(502, false)
+	stopped := errors.New("the run was stopped")
+	ctx, stop := context.WithCancelCause(t.Context())
+	proxy := s.Proxy
+	proxy.Notice = proxygit.NewNotice(stopWriter{func() { stop(stopped) }})
+	_, err := source.Resolve(t.TempDir(), stack.Source{Git: s.URL("acme/harness"), Ref: "main"}, source.Options{Cache: t.TempDir(), Context: ctx, Git: &source.Git{Proxy: proxy}})
+	if !errors.Is(err, stopped) || strings.Contains(err.Error(), "502") {
+		t.Errorf("%v, want the stop", err)
+	}
+}
+
+// stopWriter calls stop when something is written to it.
+type stopWriter struct{ stop func() }
+
+func (w stopWriter) Write(b []byte) (int, error) { w.stop(); return len(b), nil }
 
 // TestResolveGitThroughTheHostProxyFails is a ref the remote does not have, a fetch the
 // proxy denies, and sources that are not https: a GoneError, a FetchError whose output

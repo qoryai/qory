@@ -181,7 +181,7 @@ func fetchListed(ctx context.Context, git gitRunner, dest, system string, l List
 	}
 	if _, err := git(ctx, dest, "fetch", "--quiet", "--depth", "1", "origin", "--", head); err != nil {
 		var ge *gitError
-		if errors.As(err, &ge) && notOurRef.MatchString(ge.line) {
+		if errors.As(err, &ge) && proxygit.NotOurRef.MatchString(ge.line) {
 			return "", branchNoCommit(l.Path, system, head, ge.line)
 		}
 		return "", notAtCommit(l.Path, system, head, err)

@@ -9,6 +9,8 @@ import (
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/integrations/contracts"
+
+	"github.com/qoryai/qory/internal/again"
 )
 
 // The functions of this file send the findings of a round to Qory Apiary and read them
@@ -116,7 +118,7 @@ const (
 //
 // shortcut: two errors of Forager's run have no type: a run not from Qory Apiary, and a
 // POST body over 8 MiB. Neither has a status, so both are [fateMaybe]. The first stops the
-// GET before the first POST after 5 tries, with nothing posted. The second cannot occur,
+// GET before the first POST after 2 minutes, with nothing posted. The second cannot occur,
 // since [postBatches] makes bodies of at most 8 MiB. Replace both when Forager's errors
 // have a type.
 func fateOf(err error) callFate {
@@ -249,9 +251,9 @@ func (p *findingsPoster) sentBases(ctx context.Context, what string) (bool, erro
 	return p.basesSent, nil
 }
 
-// read is the findings of the work item: one GET, sent again up to [maxSubmissionTries]
-// times after a failure that leaves nothing stored, or after a 429. The error is in the
-// form of [reviewStop], with what the caller did not do as the end of its first line.
+// read is the findings of the work item: one GET, sent again as [findingsPoster.get] sends
+// it. The error is in the form of [reviewStop], with what the caller did not do as the end
+// of its first line.
 func (p *findingsPoster) read(ctx context.Context, what string) (contracts.Findings, error) {
 	if err := p.acquire(ctx); err != nil {
 		return contracts.Findings{}, readFailure(err, what)
@@ -264,29 +266,29 @@ func (p *findingsPoster) read(ctx context.Context, what string) (contracts.Findi
 	return found, nil
 }
 
-// get is the GET of the findings, for a caller that has the lock. It sends the request
-// again, after Retry-After or 1 second, when the call has no response, returns a status of
-// 500 or above, or returns 429, at most [maxSubmissionTries] times in all.
+// get is the GET of the findings, for a caller that has the lock. While the call has no
+// response, returns a status of 500 or above, or returns 429, get sends it again for
+// [again.Limit], as the run's gateway may restart. It waits longer when a Retry-After asks
+// for it, and prints one line, see said.
 func (p *findingsPoster) get(ctx context.Context) (contracts.Findings, error) {
-	var last error
-	for try := 1; try <= maxSubmissionTries; try++ {
-		if try > 1 {
-			if err := submissionWait(ctx, retryAfter(last)); err != nil {
-				return contracts.Findings{}, err
+	var data []byte
+	err := again.Loop{Limit: again.Limit, First: again.FirstWait, Max: again.MaxWait, Sleep: submissionWait, After: retryAfter,
+		Again: func(err error) bool { return fateOf(err) != fateStop },
+		Waiting: func(error) {
+			if p.said != nil {
+				p.said(again.Line)
 			}
-		}
+		},
+	}.Do(ctx, func() (err error) {
 		one, cancel := context.WithTimeout(ctx, runAPITimeout)
-		data, err := p.calls.Findings(one)
-		cancel()
-		if err == nil {
-			return readFindings(data)
-		}
-		last = err
-		if ctx.Err() != nil || fateOf(err) == fateStop {
-			return contracts.Findings{}, err
-		}
+		defer cancel()
+		data, err = p.calls.Findings(one)
+		return err
+	})
+	if err != nil {
+		return contracts.Findings{}, err
 	}
-	return contracts.Findings{}, last
+	return readFindings(data)
 }
 
 // post sends the events of the occasion, bases with the first batch, as [postBatches]
@@ -308,7 +310,7 @@ func (p *findingsPoster) get(ctx context.Context) (contracts.Findings, error) {
 //   - A 410 or a closed run is the end of the run; any other status below 500 stops.
 //     Neither is sent again.
 //
-// Each batch has [maxSubmissionTries] sends, and each GET has as many tries.
+// Each batch has [maxSubmissionTries] sends, and each GET goes on as [findingsPoster.get] has it.
 func (p *findingsPoster) post(ctx context.Context, occasion int, what string, bases []contracts.FindingBase, events []contracts.FindingsPostEvent) (*contracts.FindingsPostAnswer, contracts.Findings, error) {
 	if err := p.acquire(ctx); err != nil {
 		return nil, contracts.Findings{}, &findingsError{reviewStop(fmt.Sprintf(textFindingsNoPost, what), findingsCause(err)).Error(), err}

@@ -3371,6 +3371,20 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- `qory run --run-code-file` now goes on when Qory Apiary is away for a moment, as in an
+  update: it sends the run code again for up to 15 minutes, and one line says so. Before, one
+  504 of the gateway ended the run. Each request now has a newer timestamp: before, the one
+  repeat after a lost answer had the same one, and Qory Apiary returned 401 to it.
+- A git fetch through a run's proxy that fails for a moment, as when the gateway restarts,
+  no longer ends the run: qory runs it again for up to 2 minutes, and one line says so. The
+  same goes for the install of the runtime when its download is cut, and for the read of the
+  work item's findings, which stopped after 5 tries.
+- The start of a run no longer ends when Qory Apiary, a separate gateway or the image's
+  registry is away for a moment: the requests for the run's secrets, for the gateway's
+  description of itself and for the image's manifest and pull token are sent again for up to
+  2 minutes. A registry host name that does not resolve now fails after those 2 minutes.
+- An app that exits before its port opens gives the line with its exit status. Before, the
+  line could be `docker exec --user: exit status 137`.
 - A run that Qory Apiary starts to continue a review, such as one that stopped at the limit
   of its model key, starts that session as a review again, with `qory.review_session`, and
   after Verify with the results of the locked checks. Before, the session was a plain

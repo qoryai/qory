@@ -1015,8 +1015,36 @@ func cacheName(v string) string {
 // [proxygit.Hardened] and [proxygit.HTTPSOnly] and the environment [proxygit.Env]
 // makes for the run's stack proxy, for fetch and ls-remote alone, and with
 // GIT_CEILING_DIRECTORIES set to dir's parent; its folder is one of the run's cache, which
-// nothing but this compose writes. The output has the proxy's password hidden.
+// nothing but this compose writes. The output has the proxy's password hidden. A fetch and
+// an ls-remote run again while the remote does not answer, see [proxygit.Remote].
 func git(dir string, opts Options, args ...string) ([]byte, error) {
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var p *proxygit.Proxy
+	if opts.Git != nil {
+		p = &opts.Git.Proxy
+	}
+	var out []byte
+	failed := false
+	err := proxygit.Remote(ctx, p, args[0], func() (string, error) {
+		var err error
+		if out, failed, err = gitOnce(dir, opts, args...); !failed {
+			return "", err
+		}
+		return string(out), err
+	})
+	if failed && ctx.Err() != nil {
+		// ctx ended while git waited to run again.
+		return nil, fmt.Errorf("git %s was stopped: %w", args[0], context.Cause(ctx))
+	}
+	return out, err
+}
+
+// gitOnce is one run of [git]. failed is true when git, run through a run's proxy, ended
+// with a failure of its own, not at a limit or a stop.
+func gitOnce(dir string, opts Options, args ...string) (out []byte, failed bool, err error) {
 	timeout := opts.Timeout
 	parent := opts.Context
 	if parent == nil {
@@ -1042,7 +1070,7 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 		full := append(append(append([]string{}, proxygit.Hardened...), proxygit.HTTPSOnly...), args...)
 		cmd, err := command(ctx, dir, os.Environ(), full...)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		// dir is a clone being fetched or, for ls-remote, a new empty folder: git looks
 		// for a repository no higher than dir, so the configuration of a repository
@@ -1052,23 +1080,23 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 		// waited for past a second.
 		cmd.WaitDelay = time.Second
 		hostgit.Group(cmd)
-		out, err := cmd.CombinedOutput()
+		out, err = cmd.CombinedOutput()
 		hostgit.StopGroup(cmd)
 		out = []byte(proxygit.Hide(string(out), p))
 		if parent.Err() != nil {
-			return out, fmt.Errorf("git %s was stopped: %w", args[0], context.Cause(parent))
+			return out, false, fmt.Errorf("git %s was stopped: %w", args[0], context.Cause(parent))
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return out, fmt.Errorf("git %s ran past %s and was stopped", args[0], timeout)
+			return out, false, fmt.Errorf("git %s ran past %s and was stopped", args[0], timeout)
 		}
 		if err != nil {
 			err = errors.New(proxygit.Hide(err.Error(), p))
 		}
-		return out, err
+		return out, err != nil, err
 	}
 	cmd, err := command(ctx, dir, hostgit.Base(ctx), args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
@@ -1076,15 +1104,15 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 	}
 	cmd.WaitDelay = time.Second
 	hostgit.Group(cmd)
-	out, err := cmd.CombinedOutput()
+	out, err = cmd.CombinedOutput()
 	hostgit.StopGroup(cmd)
 	if parent.Err() != nil {
-		return out, fmt.Errorf("git %s was stopped: %w", args[0], context.Cause(parent))
+		return out, false, fmt.Errorf("git %s was stopped: %w", args[0], context.Cause(parent))
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return out, fmt.Errorf("git %s ran past %s and was stopped", args[0], timeout)
+		return out, false, fmt.Errorf("git %s ran past %s and was stopped", args[0], timeout)
 	}
-	return out, err
+	return out, false, err
 }
 
 // dirty reports whether git sees uncommitted changes under dir, untracked files included.

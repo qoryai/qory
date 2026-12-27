@@ -1675,7 +1675,7 @@ func RedeemRunCode(ctx context.Context, k *accesskey.Key, file, gatewayURL strin
 	if err != nil {
 		return "", "", err
 	}
-	got, _, err := redeemRunCode(ctx, k, &runCode{code: code, gateway: gatewayURL}, "run-01", now)
+	got, _, err := redeemRunCode(ctx, k, &runCode{code: code, gateway: gatewayURL}, "run-01", func() time.Time { return now }, io.Discard)
 	if err != nil {
 		return "", "", err
 	}
@@ -1690,12 +1690,13 @@ func GiveRunCode(file string) (bool, error) {
 	return c != nil && c.stdin, err
 }
 
-// SetRunCodePause makes qory run pause for d, in place of a second, before it sends a
-// redemption whose answer was lost again, and returns what restores the default.
-func SetRunCodePause(d time.Duration) func() {
-	before := runCodePause
-	runCodePause = d
-	return func() { runCodePause = before }
+// SetRunCodeWait makes qory run wait for first, in place of a second, before it sends a
+// redemption without an answer again, and send it for limit in place of 15 minutes. It
+// returns what restores the defaults.
+func SetRunCodeWait(first, limit time.Duration) func() {
+	beforeWait, beforeLimit := runCodeWait, runCodeLimit
+	runCodeWait, runCodeLimit = first, limit
+	return func() { runCodeWait, runCodeLimit = beforeWait, beforeLimit }
 }
 
 // SetBuildPrebuildStep makes qory run prebuild-step build its image with f, in place of

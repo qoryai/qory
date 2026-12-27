@@ -475,7 +475,7 @@ func TestALinkLeftAfterTheReviewPlanStopsItsReads(t *testing.T) {
 	listed := []listedReview{{name: "r-35", dir: folder, path: "acme/shop", commit: base, base: base, fromLedger: true,
 		source: filepath.Join(cwd, filepath.FromSlash(folder), ".git"), copy: copied}}
 	p := &reviewJoinPlan{cwd: cwd, system: "git.example.com", listed: listed}
-	if err := p.fetchBase(t.Context(), proxyRun{}); err == nil || err.Error() != reviewLinkStop(folder) {
+	if err := p.fetchBase(t.Context(), proxyRun{}, io.Discard); err == nil || err.Error() != reviewLinkStop(folder) {
 		t.Errorf("the fetch of the base: %v, want %s", err, reviewLinkStop(folder))
 	}
 	was := runGitContainer

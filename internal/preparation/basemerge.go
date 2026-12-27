@@ -764,7 +764,7 @@ func (h *mergeHistory) copyInto(ctx context.Context, folder string, wants []stri
 // failure to reach it.
 func forgeFetch(err error) error {
 	var ge *gitError
-	if errors.As(err, &ge) && (notOurRef.MatchString(ge.line) || notOurRef.MatchString(ge.output)) {
+	if errors.As(err, &ge) && (proxygit.NotOurRef.MatchString(ge.line) || proxygit.NotOurRef.MatchString(ge.output)) {
 		return err
 	}
 	return &forgeError{err}

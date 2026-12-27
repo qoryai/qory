@@ -3,11 +3,14 @@ package runtimeinstall
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,6 +67,21 @@ func send(client *http.Client, req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = &stallBody{body: resp.Body, cancel: cancel, idle: stallLimit}
 	return resp, nil
+}
+
+// Cut reports whether err, an error of [Install], is of a connection that broke or got no
+// response, as when the run's gateway restarts: the same install may succeed a moment later.
+// A proxy that refused the host, a certificate that does not verify and a redirect to
+// another host stay the same.
+func Cut(err error) bool {
+	var cert *tls.CertificateVerificationError
+	if refusedConnect(err) || errors.As(err, &cert) || errors.Is(err, errOtherHost) {
+		return false
+	}
+	var request *url.Error
+	var connection *net.OpError
+	var stalled *stalledError
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &request) || errors.As(err, &connection) || errors.As(err, &stalled)
 }
 
 // GatewayPrefix starts each line that the run's gateway writes in the body of a request

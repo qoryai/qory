@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,7 +135,7 @@ func TestAFoldersReviewStartsAtTheStoredBaseOfItsName(t *testing.T) {
 	if l := p.listed[1]; l.base != headB || l.fromLedger {
 		t.Errorf("r-36's base is %s (stored %v), want its own", l.base, l.fromLedger)
 	}
-	err := (&reviewJoinPlan{base: headA, listed: p.listed}).fetchBase(t.Context(), stoppedRun{})
+	err := (&reviewJoinPlan{base: headA, listed: p.listed}).fetchBase(t.Context(), stoppedRun{}, io.Discard)
 	if !hasStop(err, "The host proxy did not start, so the review did not start") {
 		t.Errorf("a folder's stored base with no host proxy returned %v", err)
 	}
@@ -143,6 +144,7 @@ func TestAFoldersReviewStartsAtTheStoredBaseOfItsName(t *testing.T) {
 // TestAReviewPlanStopsWhenTheFindingsAreNotRead: a GET that fails stops the plan with the
 // text of the poster, and a plan that was not stopped has the findings it read.
 func TestAReviewPlanStopsWhenTheFindingsAreNotRead(t *testing.T) {
+	noWaits(t, nil)
 	fake := newFakeApiary()
 	fake.getFate = func(int) error { return errors.New("no route") }
 	p := &reviewJoinPlan{base: headA}
@@ -151,8 +153,8 @@ func TestAReviewPlanStopsWhenTheFindingsAreNotRead(t *testing.T) {
 	if !hasStop(err, "The findings of the work item are not read, so the review did not start") {
 		t.Errorf("a failed GET returned %v", err)
 	}
-	if fake.gets != maxSubmissionTries {
-		t.Errorf("%d GETs, want %d tries", fake.gets, maxSubmissionTries)
+	if fake.gets != findingsGets {
+		t.Errorf("%d GETs, want %d", fake.gets, findingsGets)
 	}
 }
 
@@ -215,10 +217,10 @@ func (stoppedRun) HostProxy() (hostProxy, error) { return hostProxy{}, errors.Ne
 // TestFetchBaseTouchesTheCheckoutOnlyForAStoredBase: a base that is the run's start needs
 // no host proxy, and a stored base whose proxy does not start stops the review.
 func TestFetchBaseTouchesTheCheckoutOnlyForAStoredBase(t *testing.T) {
-	if err := (&reviewJoinPlan{base: headA}).fetchBase(t.Context(), stoppedRun{}); err != nil {
+	if err := (&reviewJoinPlan{base: headA}).fetchBase(t.Context(), stoppedRun{}, io.Discard); err != nil {
 		t.Errorf("the run's start was fetched: %v", err)
 	}
-	err := (&reviewJoinPlan{base: headB, fromLedger: true}).fetchBase(t.Context(), stoppedRun{})
+	err := (&reviewJoinPlan{base: headB, fromLedger: true}).fetchBase(t.Context(), stoppedRun{}, io.Discard)
 	if !hasStop(err, "The host proxy did not start, so the review did not start") || !strings.Contains(err.Error(), "a session runs") {
 		t.Errorf("a stored base with no host proxy returned %v", err)
 	}

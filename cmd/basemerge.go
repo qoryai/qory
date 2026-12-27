@@ -218,6 +218,7 @@ func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 			}
 			secretmask.Default().AddURLPassword(h.proxy.URL)
 			defer h.close()
+			h.proxy.Notice = proxygit.NewNotice(w)
 			if err := m.merge(ctx, w, i, os.Environ(), h.proxy); err != nil {
 				return &runLineError{err}
 			}

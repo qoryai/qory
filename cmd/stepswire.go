@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -98,6 +99,8 @@ func (p *stepsPlan) removeClones() {
 type stepsSetup struct {
 	run    openedRun
 	branch *preparation.WorkBranch
+	// stderr gets the line of a fetch that is tried again.
+	stderr io.Writer
 	// cwd is the working folder, which has the run's checkouts; in the run's inputs
 	// folder, whose parent no mount reaches.
 	cwd, in string
@@ -164,6 +167,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 	}
 	secretmask.Default().AddURLPassword(h.proxy.URL)
 	defer h.close()
+	h.proxy.Notice = proxygit.NewNotice(s.stderr)
 	var repos []stepclone.Repository
 	for i, r := range s.branch.Repositories {
 		locked := lockCommits(m, src, r)

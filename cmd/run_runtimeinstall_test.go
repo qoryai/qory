@@ -361,6 +361,52 @@ func TestAWalledRunWithNoRegistryInstallsFromNpm(t *testing.T) {
 	}
 }
 
+// TestATarballThatARestartingGatewayCutsIsReadAgain cuts the first tarball in its middle, as
+// the run's gateway does when it restarts, from the registry and from npm: qory prints one
+// line, reads the tarball again and installs it.
+func TestATarballThatARestartingGatewayCutsIsReadAgain(t *testing.T) {
+	for _, from := range []string{"registry", "npm"} {
+		t.Run(from, func(t *testing.T) {
+			npm, proxy := rt.StartNpm(t), rt.StartProxy(t)
+			npm.Publish("2.1.320")
+			s := installSetup{npm: npm, proxy: proxy, walled: true}
+			gets := npm.TarballGets
+			if from == "registry" {
+				s.reg = rt.StartRegistry(t)
+				s.reg.PublishPlain("2.1.320")
+				gets = s.reg.BlobGets
+			}
+			proxy.Cut(1)
+			r := runInstalling(t, s)
+			r.joined(t)
+			if n := gets(); n != 2 {
+				t.Errorf("the tarball was read %d times, want 2", n)
+			}
+			if n := strings.Count(r.out, "qory run: a download failed; trying again for up to 2 minutes\n"); n != 1 {
+				t.Errorf("the run printed the waiting line %d times:\n%s", n, r.out)
+			}
+		})
+	}
+}
+
+// TestATarballThatIsAlwaysCutStopsAtTheSetupLimit is a gateway that cuts every tarball: the
+// steps before the session reach their limit while qory waits, and the run ends with the
+// limit's line, exit 124, not with the download's failure.
+func TestATarballThatIsAlwaysCutStopsAtTheSetupLimit(t *testing.T) {
+	defer cmd.SetSetupLimit(3 * time.Second)()
+	npm, proxy := rt.StartNpm(t), rt.StartProxy(t)
+	npm.Publish("2.1.320")
+	proxy.Cut(-1)
+	r := endsWithin(t, 30*time.Second, func() installRun {
+		return runInstalling(t, installSetup{npm: npm, proxy: proxy, walled: true})
+	})
+	if cmd.ExitCode(r.err) != 124 || len(r.joins) != 0 {
+		t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+	}
+	wants(t, r.out, "✗ the run was cancelled during the install of the runtime:\n  the steps before claude starts may take at most 3s\n")
+	lacks(t, r.out, "Run again\n", "installed claude")
+}
+
 // TestAnUnwalledRunInstallsFromNpmThroughTheHostProxy runs claude with a run key and no
 // wall: the install goes through the run's host proxy, and the session joins.
 func TestAnUnwalledRunInstallsFromNpmThroughTheHostProxy(t *testing.T) {

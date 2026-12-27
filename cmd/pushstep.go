@@ -23,6 +23,7 @@ import (
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
+	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/stack"
@@ -401,6 +402,7 @@ func pushWorkBranch(ctx context.Context, run openedRun, w io.Writer, branch *pre
 	}
 	secretmask.Default().AddURLPassword(read.proxy.URL)
 	defer read.close()
+	read.proxy.Notice = proxygit.NewNotice(w)
 	message := fmt.Sprintf(textChangesLeft, runNumber)
 	if end != "" {
 		message += "\n\n" + end

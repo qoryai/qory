@@ -1109,17 +1109,32 @@ func hasRemote(p *proxygit.Proxy) bool { return p != nil && p != noRemote }
 var remoteCommands = []string{"clone", "fetch", "ls-remote", "push"}
 
 // hostRunnerOf is [hostRunnerWith] with options added to git's options, and with remote for
-// whether the subcommands of [remoteCommands] run through [hostgit.Remote].
+// whether the subcommands of [remoteCommands] run through [hostgit.Remote]. A clone, a fetch
+// or an ls-remote through a run's proxy runs again while the remote does not answer, see
+// [proxygit.Remote].
 func hostRunnerOf(p *proxygit.Proxy, remote bool, options []string, input string, env []string) gitRunner {
 	return func(ctx context.Context, dir string, args ...string) (string, error) {
-		return runGit(ctx, p, func(ctx context.Context) (*exec.Cmd, error) {
-			cmd, err := hostCommand(ctx, p, remote && slices.Contains(remoteCommands, args[0]), dir, options, env, args)
-			if err != nil {
-				return nil, err
+		var out string
+		err := proxygit.Remote(ctx, p, args[0], func() (string, error) {
+			var err error
+			out, err = runGit(ctx, p, func(ctx context.Context) (*exec.Cmd, error) {
+				cmd, err := hostCommand(ctx, p, remote && slices.Contains(remoteCommands, args[0]), dir, options, env, args)
+				if err != nil {
+					return nil, err
+				}
+				cmd.Stdin = strings.NewReader(input)
+				return cmd, nil
+			}, args[0])
+			if ge := (*gitError)(nil); errors.As(err, &ge) {
+				return ge.output, err
 			}
-			cmd.Stdin = strings.NewReader(input)
-			return cmd, nil
-		}, args[0])
+			return "", err
+		})
+		if ge := (*gitError)(nil); err != nil && !errors.As(err, &ge) {
+			// ctx ended while git waited to run again.
+			err = &gitError{line: fmt.Sprintf(textCut, args[0]), exit: -1}
+		}
+		return out, err
 	}
 }
 
@@ -1216,7 +1231,7 @@ func notFetched(path, system string, err error) error {
 	switch {
 	case !errors.As(err, &ge):
 		return lineOf(textNoBranch, shown, host, cause)
-	case answered.MatchString(ge.line):
+	case proxygit.NoAccess.MatchString(ge.line):
 		return lineOf(textNotFetched, host, shown, shown, cause)
 	}
 	return lineOf(textNotReached, host, shown, cause)
@@ -1235,8 +1250,8 @@ func notAtCommit(path, system, commit string, err error) error {
 	}
 	text := textNoCommit
 	switch {
-	case notOurRef.MatchString(ge.line):
-	case unadvertised.MatchString(ge.line):
+	case proxygit.NotOurRef.MatchString(ge.line):
+	case proxygit.Unadvertised.MatchString(ge.line):
 		text = textNoFetchByID
 	default:
 		return notFetched(path, system, err)
@@ -1247,27 +1262,11 @@ func notAtCommit(path, system, commit string, err error) error {
 	return fmt.Errorf(text, commit[:12], shown, host, cause)
 }
 
-// notOurRef and unadvertised match git's lines for a fetch of a commit by its id: a
-// remote that does not have the commit, and one that serves no fetch of a commit it did
-// not list.
-var (
-	notOurRef    = regexp.MustCompile(`(?i)not our ref`)
-	unadvertised = regexp.MustCompile(`(?i)does not allow request for unadvertised object`)
-)
-
 // CommitID reports whether v is a full commit id: forty hex characters for SHA-1, or
 // sixty-four for SHA-256, in either case.
 func CommitID(v string) bool { return commitID.MatchString(v) }
 
 var commitID = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
-
-// answered matches git's line for a host that answered a fetch: that it needs a
-// credential, that the credential it got does not read the repository, or that it has
-// no such repository, which a host also answers for a private one without a credential,
-// and git's line for a path with no repository, as a test's local remote has it.
-// A proxy's answer, such as "Received HTTP code 403 from proxy after CONNECT", is not
-// one: the run's policy decides it.
-var answered = regexp.MustCompile(`(?i)authentication failed|could not read (username|password)|repository .*not found|does not appear to be a git repository|returned error: (401|403|404)|invalid username or password|permission denied`)
 
 // gitFailed is [textGitFailed] with git's line, or what kept git from running, made
 // printable.

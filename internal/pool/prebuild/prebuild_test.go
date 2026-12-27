@@ -28,6 +28,7 @@ import (
 	"github.com/qoryai/integrations/contracts"
 	"golang.org/x/sys/unix"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/pool/explore"
 	"github.com/qoryai/qory/internal/pool/prebuild"
 	devimage "github.com/qoryai/qory/internal/prebuild"
@@ -1008,6 +1009,8 @@ func TestHostProgramsByNameAreFoundOnTheCleanedPATH(t *testing.T) {
 // of the pool's commands, and the fetch through the closed proxy port fails after
 // git on the cleaned PATH ran.
 func TestTheFetchRunsNoGitFromTheRunsFolder(t *testing.T) {
+	defer func(d time.Duration) { again.Limit = d }(again.Limit)
+	again.Limit = 0
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("no git on this machine")
@@ -1071,7 +1074,7 @@ func TestBuildCommands(t *testing.T) {
 	// The fetch takes the documents' target alone, and no getenv value lists a repository.
 	if len(e.fetched) != 1 || e.fetched[0].dir != work || e.fetched[0].system != "github.com" || e.fetched[0].list != "" ||
 		e.fetched[0].at.System != "github.com" || e.fetched[0].at.Path != "acme/shop" || e.fetched[0].at.Reads != nil ||
-		e.fetched[0].proxy != (proxygit.Proxy{URL: fakeProxy, CABundle: "/run/ca-bundle.pem"}) || e.run.proxies != 1 {
+		e.fetched[0].proxy.URL != fakeProxy || e.fetched[0].proxy.CABundle != "/run/ca-bundle.pem" || e.run.proxies != 1 {
 		t.Errorf("the fetch was given %+v", e.fetched)
 	}
 	for _, kv := range e.fetched[0].base {

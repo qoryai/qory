@@ -23,6 +23,7 @@ import (
 	"github.com/qoryai/forager/runkey"
 	"github.com/qoryai/forager/server"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/runtimeinstall"
@@ -60,12 +61,17 @@ const maxRunCodeFile = 1 << 10
 const runCodeTimeout = 10 * time.Second
 
 // The seams a test replaces: the gateway a run code is redeemed through, with its trust,
-// the system's roots; and the pause before the one retry of a redemption whose answer
-// was lost.
+// the system's roots; the first wait before a redemption without an answer is sent again,
+// which doubles up to a minute; and how long it is sent again, the life of a run code.
 var (
 	runCodeVia   = func(gatewayURL string) server.Via { return server.Via{URL: gatewayURL} }
-	runCodePause = time.Second
+	runCodeWait  = time.Second
+	runCodeLimit = 15 * time.Minute
 )
+
+// textRedeemWaits is the line of a redemption that Qory Apiary does not answer, printed
+// once, with the HTTP status of the gateway or nothing, and then [runCodeLimit].
+const textRedeemWaits = "qory run: Qory Apiary does not answer yet%s; trying again for up to %s\n"
 
 // runCode is a run code read from the file of --run-code-file, normalised, and the URL
 // that --gateway is set to. It is a secret: fmt prints a runCode by its gateway alone,
@@ -308,52 +314,63 @@ func namesStdin(file string) bool {
 }
 
 // redeem makes a key pair in memory and redeems c with it, as name, through c's
-// gateway, see [redeemRunCode].
-func (c *runCode) redeem(ctx context.Context, name string) (*runKey, json.RawMessage, error) {
+// gateway, see [redeemRunCode]. While Qory Apiary does not answer, one line on stderr says
+// that qory tries again.
+func (c *runCode) redeem(ctx context.Context, name string, stderr io.Writer) (*runKey, json.RawMessage, error) {
 	k, err := generateKey()
 	if err != nil {
 		return nil, nil, err
 	}
-	return redeemRunCode(ctx, k, c, name, keyClock())
+	return redeemRunCode(ctx, k, c, name, keyClock, stderr)
 }
 
-// redeemRunCode sends c's code with a proof under k, made at now, to the server's
-// enrolment endpoint through c's gateway's relay, and returns the run key of the
-// verified answer, parsed as --run-key-fd parses one, and the answer's documents, see
-// [codeDocumentsOf]. The run key's gateway must be c's gateway, compared as [sameGateway]
-// compares them. A send that fails in transport, and so may have lost an answer, is sent
-// again once, the same request with the same key: the contract gives that key the same
-// run key within the code's 15 minutes. k, the code and the run key stay in memory, and
-// no error contains the code or the run key.
-func redeemRunCode(ctx context.Context, k *accesskey.Key, c *runCode, name string, now time.Time) (*runKey, json.RawMessage, error) {
+// redeemRunCode sends c's code with a proof under k to the server's enrolment endpoint
+// through c's gateway's relay, and returns the run key of the verified answer, parsed as
+// --run-key-fd parses one, and the answer's documents, see [codeDocumentsOf]. The run key's
+// gateway must be c's gateway, compared as [sameGateway] compares them.
+//
+// A send that [redeemAgain] is true for is followed by another, for [runCodeLimit] in all.
+// An answer may have been lost, so each has the same key: the contract gives that key the
+// same run key within the code's 15 minutes. Each has a newer timestamp, read from clock:
+// Qory Apiary returns 401 to one that is not newer than the last it accepted. k, the code
+// and the run key stay in memory, and no line or error contains the code or the run key.
+func redeemRunCode(ctx context.Context, k *accesskey.Key, c *runCode, name string, clock func() time.Time, stderr io.Writer) (*runKey, json.RawMessage, error) {
 	if accesskey.CheckName(name) != nil {
 		// The name is the access key's, and a run code makes no access key: a host name
 		// that does not fit stops nothing.
 		name = "qory-run"
-	}
-	req, err := accesskey.NewEnrolmentRequest(k, c.code, name, now)
-	if err != nil {
-		return nil, nil, hiddenRunSecrets(err)
 	}
 	t, err := runCodeVia(c.gateway).Transport()
 	if err != nil {
 		return nil, nil, input(fmt.Errorf("set --%s to a gateway that qory can reach: %w", gatewayFlag, hiddenRunSecrets(err)))
 	}
 	hc := &http.Client{Transport: t, Timeout: runCodeTimeout}
-	// Forager's errors contain the endpoint under the server's URL. qory has the gateway's
-	// URL alone, and the request goes to the gateway, so the errors contain the gateway's.
-	ans, err := req.PostRunVia(ctx, hc, c.gateway, c.gateway, userAgent())
-	retried := false
-	if err != nil && ctx.Err() == nil && transportFailed(err) {
-		retried = true
-		select {
-		case <-ctx.Done():
-		case <-time.After(runCodePause):
-			ans, err = req.PostRunVia(ctx, hc, c.gateway, c.gateway, userAgent())
+	var ans *accesskey.RunAnswer
+	var last time.Time
+	err = again.Loop{Limit: runCodeLimit, First: runCodeWait, Max: time.Minute, Again: redeemAgain, Waiting: func(err error) {
+		status := ""
+		if ref := (*accesskey.Refusal)(nil); errors.As(err, &ref) {
+			status = fmt.Sprintf(" (HTTP %d)", ref.Status)
 		}
-	}
+		fmt.Fprintf(stderr, textRedeemWaits, status, limitText(runCodeLimit))
+	}}.Do(ctx, func() error {
+		// A proof has whole seconds.
+		now := clock()
+		if next := last.Add(time.Second); !last.IsZero() && now.Before(next) {
+			now = next
+		}
+		last = now
+		req, err := accesskey.NewEnrolmentRequest(k, c.code, name, now)
+		if err != nil {
+			return err
+		}
+		// Forager's errors contain the endpoint under the server's URL. qory has the gateway's
+		// URL alone, and the request goes to the gateway, so the errors contain the gateway's.
+		ans, err = req.PostRunVia(ctx, hc, c.gateway, c.gateway, userAgent())
+		return err
+	})
 	if err != nil {
-		return nil, nil, redeemFailed(ctx, c, err, retried)
+		return nil, nil, redeemFailed(ctx, c, err)
 	}
 	value := strings.TrimSpace(ans.RunKey)
 	documents := runAnswerDocuments(ans)
@@ -376,20 +393,40 @@ func transportFailed(err error) bool {
 	return errors.As(err, &ue) || errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
+// redeemAgain reports whether a redemption that failed with err is sent again: Qory Apiary
+// did not answer. No answer came, or the gateway returned a status of 500 or above or 429
+// itself, with no signature of Qory Apiary's. A gateway whose TLS certificate does not
+// verify stays that way, so it is not one.
+func redeemAgain(err error) bool {
+	var ref *accesskey.Refusal
+	if errors.As(err, &ref) {
+		return ref.Code == accesskey.CodeAnswerUnsigned && (ref.Status >= http.StatusInternalServerError || ref.Status == http.StatusTooManyRequests)
+	}
+	var cert *tls.CertificateVerificationError
+	return transportFailed(err) && !errors.As(err, &cert)
+}
+
 // againWithin starts the fix of a redemption that may not have used the code: run qory
 // again, and the code may be used already, if the answer was lost on its way back.
 const againWithin = "run qory run again within the run code's 15 minutes, and ask for a new run code if the redemption then returns 401: "
 
 // redeemFailed is the error of a redemption that did not return a verified run key,
-// after ctx ended or not, and after one retry or none. Each line starts with its fix.
+// after ctx ended or not. Each line starts with its fix.
 // What needs a new run code is input, exit 2: a 401, and a signed answer that used the
 // code. The rest exit 1. None contains the code or the run key.
-func redeemFailed(ctx context.Context, c *runCode, err error, retried bool) error {
+func redeemFailed(ctx context.Context, c *runCode, err error) error {
+	away := redeemAgain(err)
 	err = hiddenRunSecrets(err)
 	var ref *accesskey.Refusal
 	var kind *accesskey.KindError
 	var cert *tls.CertificateVerificationError
 	switch {
+	case away && ctx.Err() != nil:
+		return redeemStopped(ctx)
+	case away && errors.As(err, &ref):
+		return fmt.Errorf("%s\n  the gateway %s returned HTTP %d to the last redemption", redeemGaveUp(), gatewayHost(c.gateway), ref.Status)
+	case away:
+		return fmt.Errorf("%s\n  the last redemption through the gateway %s failed: %w", redeemGaveUp(), gatewayHost(c.gateway), err)
 	case errors.As(err, &kind):
 		// Forager's line starts with its fix: use another run code.
 		return input(err)
@@ -413,16 +450,25 @@ func redeemFailed(ctx context.Context, c *runCode, err error, retried bool) erro
 	case strings.Contains(err.Error(), "with a code this package does not read"):
 		return fmt.Errorf("update qory, then run qory run again within the run code's 15 minutes: Qory Apiary returned a signed refusal whose code this qory does not read: %w", err)
 	case ctx.Err() != nil:
-		return fmt.Errorf("%sqory run stopped before the redemption completed: %w", againWithin, context.Cause(ctx))
-	case retried && errors.As(err, &cert):
+		return redeemStopped(ctx)
+	case errors.As(err, &cert):
 		// The gateway's certificate does not verify: an authority that is not trusted,
 		// another host name, a time outside its validity or a key usage that does not
-		// allow a server. A second send fails the same way.
-		return fmt.Errorf("check that --%s is the run's gateway, then %sthe redemption through the gateway %s failed twice: %w", gatewayFlag, againWithin, gatewayHost(c.gateway), err)
-	case retried:
-		return fmt.Errorf("%sthe redemption through the gateway %s failed twice: %w", againWithin, gatewayHost(c.gateway), err)
+		// allow a server.
+		return fmt.Errorf("check that --%s is the run's gateway, then %sthe redemption through the gateway %s failed: %w", gatewayFlag, againWithin, gatewayHost(c.gateway), err)
 	}
 	return fmt.Errorf("%sthe redemption through the gateway %s did not complete: %w", againWithin, gatewayHost(c.gateway), err)
+}
+
+// redeemStopped is the error of a redemption that ctx's end stopped, in a send or in a wait.
+func redeemStopped(ctx context.Context) error {
+	return fmt.Errorf("%sqory run stopped before the redemption completed: %w", againWithin, context.Cause(ctx))
+}
+
+// redeemGaveUp starts the error of a redemption sent again for [runCodeLimit]: the code has
+// expired by then.
+func redeemGaveUp() string {
+	return "ask for a new run code: Qory Apiary did not answer within " + limitText(runCodeLimit)
 }
 
 // sameGateway reports whether the gateway URLs a and b are one gateway, as Forager's

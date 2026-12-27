@@ -326,7 +326,7 @@ func fetchBranchCommit(ctx context.Context, git gitRunner, dest, system, path st
 	}
 	if _, err := git(ctx, dest, "fetch", "--quiet", "--depth", "1", "origin", "--", commit); err != nil {
 		var ge *gitError
-		if errors.As(err, &ge) && notOurRef.MatchString(ge.line) {
+		if errors.As(err, &ge) && proxygit.NotOurRef.MatchString(ge.line) {
 			return branchNoCommit(path, system, commit, ge.line)
 		}
 		return notAtCommit(path, system, commit, err)
@@ -371,7 +371,7 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 		gone := ""
 		if errors.As(err, &ge) {
 			for line := range strings.Lines(ge.output) {
-				if notOurRef.MatchString(line) {
+				if proxygit.NotOurRef.MatchString(line) {
 					gone = strings.TrimSpace(line)
 				}
 			}

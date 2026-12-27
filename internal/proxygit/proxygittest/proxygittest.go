@@ -18,6 +18,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -60,6 +61,13 @@ type Server struct {
 	stackSets    *Credential
 	refused      string
 	gitAuth      int
+	// cutAfter and away are what [Server.CutOnce] set, cutAfter 0 once the cut is done,
+	// and back is when the proxies answer again after it.
+	cutAfter int64
+	away     time.Duration
+	back     time.Time
+	// failing and failingProxy are what [Server.FailOnce] set, 0 once it is done.
+	failing, failingProxy int
 }
 
 // Credential is a basic credential for the repositories whose path starts with Prefix,
@@ -102,6 +110,65 @@ func (s *Server) StackSets(c Credential) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stackSets = &c
+}
+
+// CutOnce makes the proxies cut one transfer, as a run's gateway does when it restarts:
+// the first connection that led n bytes from the server closes there, and no connection
+// gets an answer for away after it, while the proxies hold it open.
+func (s *Server) CutOnce(n int64, away time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cutAfter, s.away = n, away
+}
+
+// FailOnce makes one request fail with status: the next one that reaches the server, or,
+// with proxy set, the next CONNECT, which a proxy then answers itself.
+func (s *Server) FailOnce(status int, proxy bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if proxy {
+		s.failingProxy = status
+		return
+	}
+	s.failing = status
+}
+
+// Cut reports whether the cut of [Server.CutOnce] happened.
+func (s *Server) Cut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.back.IsZero()
+}
+
+// lead copies what the server sends on up to c, until the cut of [Server.CutOnce] when
+// this connection is the first to reach it.
+func (s *Server) lead(c io.Writer, up io.Reader) {
+	s.mu.Lock()
+	n := s.cutAfter
+	s.mu.Unlock()
+	if n > 0 {
+		if _, err := io.CopyN(c, up, n); err != nil {
+			return
+		}
+		s.mu.Lock()
+		cut := s.cutAfter > 0
+		if cut {
+			s.cutAfter, s.back = 0, time.Now().Add(s.away)
+		}
+		s.mu.Unlock()
+		if cut {
+			return
+		}
+	}
+	io.Copy(c, up)
+}
+
+// hold waits until the proxies answer again after a cut.
+func (s *Server) hold() {
+	s.mu.Lock()
+	back := s.back
+	s.mu.Unlock()
+	time.Sleep(time.Until(back))
 }
 
 // GitAuthorizations is how many requests reached the server, or the stand-in stack
@@ -205,8 +272,13 @@ func (s *Server) countGitAuthorization(r *http.Request) {
 // of [Server.Require] without its credential.
 func (s *Server) check(git http.Handler, w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	c, refused := s.required, s.refused
+	c, refused, failing := s.required, s.refused, s.failing
+	s.failing = 0
 	s.mu.Unlock()
+	if failing != 0 {
+		w.WriteHeader(failing)
+		return
+	}
 	if refused != "" && r.URL.Path == refused {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -271,6 +343,15 @@ func (s *Server) serveProxy(ln net.Listener, addr func() string, tunnels *int) {
 				io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 				return
 			}
+			s.hold()
+			s.mu.Lock()
+			failing := s.failingProxy
+			s.failingProxy = 0
+			s.mu.Unlock()
+			if failing != 0 {
+				fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", failing, http.StatusText(failing))
+				return
+			}
 			up, err := net.Dial("tcp", addr())
 			if err != nil {
 				return
@@ -282,7 +363,7 @@ func (s *Server) serveProxy(ln net.Listener, addr func() string, tunnels *int) {
 			io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
 			done := make(chan struct{}, 2)
 			go func() { io.Copy(up, br); done <- struct{}{} }()
-			go func() { io.Copy(c, up); done <- struct{}{} }()
+			go func() { s.lead(c, up); done <- struct{}{} }()
 			<-done
 		}()
 	}

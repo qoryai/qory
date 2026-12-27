@@ -493,7 +493,7 @@ func (s Settings) FetchHead(ctx context.Context, h session.HostProxy, system str
 	// The fetch's lines and errors start with qory run's prefix, which Log adds.
 	log := s.logf()
 	lines, flush := maskedLines(child.NewLineWriter("", func(line string) { log(strings.TrimPrefix(line, fetchPrefix)) }))
-	p := proxygit.Proxy{URL: h.ProxyURL, CABundle: h.CABundle}
+	p := proxygit.Proxy{URL: h.ProxyURL, CABundle: h.CABundle, Notice: proxygit.NewNotice(lines)}
 	fetched, err := fetch(ctx, work, child.Env(s.RunConfig, state, explore.RunsDir(s.State)), values, at, p, lines)
 	flush()
 	switch {
