@@ -154,10 +154,10 @@ func TestExtendExcludesABaseEntry(t *testing.T) {
 	}
 }
 
-// TestExtendSuggestsTheExcludeOfABaseEntry is the checkout's skill colliding with the
-// base's: the message and Suggest give the exclude for core, the base's module, and say
-// it goes in qory.yaml.
-func TestExtendSuggestsTheExcludeOfABaseEntry(t *testing.T) {
+// TestExtendSuggestsTheExcludeOfTheAddedEntry is the checkout's skill colliding with the
+// base's: the message and Suggest give the exclude for app, the checkout's module, and
+// the message says where it goes.
+func TestExtendSuggestsTheExcludeOfTheAddedEntry(t *testing.T) {
 	_, err := composeExtending(t, excludeBaseTree(t, ""))
 	var collision *compose.CollisionError
 	if !errors.As(err, &collision) {
@@ -166,14 +166,14 @@ func TestExtendSuggestsTheExcludeOfABaseEntry(t *testing.T) {
 	want := "Keep skills/explore-a-ticket in one module, and exclude it from the others.\n" +
 		"  2 modules provide skills/explore-a-ticket: core@working-tree, app@working-tree\n" +
 		"  For example:\n" +
-		"    core: exclude: {skills: [explore-a-ticket]}\n" +
-		"  write the exclude for a module of the base stack web@working-tree in qory.yaml, under harness.modules"
+		"    app:  exclude: {skills: [explore-a-ticket]}\n" +
+		"  write the exclude in qory.yaml, under harness.modules"
 	if err.Error() != want {
 		t.Fatalf("got\n%s\nwant\n%s", err, want)
 	}
 	modules, excludes := collision.Suggest(collision.Order)
-	if len(modules) != 1 || modules[0] != "core" || len(excludes["core"]["skills"]) != 1 || excludes["core"]["skills"][0] != "explore-a-ticket" {
-		t.Fatalf("suggest = %v, %v; want core excluding skills/explore-a-ticket", modules, excludes)
+	if len(modules) != 1 || modules[0] != "app" || len(excludes["app"]["skills"]) != 1 || excludes["app"]["skills"][0] != "explore-a-ticket" {
+		t.Fatalf("suggest = %v, %v; want app excluding skills/explore-a-ticket", modules, excludes)
 	}
 	if !collision.InBase["core"] || collision.InBase["app"] {
 		t.Fatalf("in base = %v, want core alone", collision.InBase)
@@ -210,10 +210,10 @@ func baseStackWith(core string) string {
 	return "apiVersion: qory.dev/v1alpha1\nname: web\nextending:\n  kinds: [skills]\nmodules:\n" + core
 }
 
-// TestExtendKeepsRenameForABaseModuleByPath is a base that lists core by a path alone:
-// the checkout's qory.yaml cannot list core, so the collision message is to rename the
-// entry, with no exclude suggested.
-func TestExtendKeepsRenameForABaseModuleByPath(t *testing.T) {
+// TestExtendSuggestsTheAddedEntryForABaseModuleByPath is a base that lists core by a path
+// alone, which the checkout's qory.yaml cannot list: the collision message has the
+// exclude of app, the checkout's module, and does not ask to rename the entry.
+func TestExtendSuggestsTheAddedEntryForABaseModuleByPath(t *testing.T) {
 	dir := excludeBaseTree(t, "")
 	if err := os.WriteFile(filepath.Join(dir, "base", stack.FileName), []byte(baseStackWith("  - source: {path: modules/core}\n")), 0o644); err != nil {
 		t.Fatal(err)
@@ -223,20 +223,22 @@ func TestExtendKeepsRenameForABaseModuleByPath(t *testing.T) {
 	if !errors.As(err, &collision) {
 		t.Fatalf("err = %v, want a collision", err)
 	}
-	want := "Rename your skills/explore-a-ticket.\n" +
+	want := "Keep skills/explore-a-ticket in one module, and exclude it from the others.\n" +
 		"  2 modules provide skills/explore-a-ticket: core@working-tree, app@working-tree\n" +
-		"  skills/explore-a-ticket belongs to the base stack web@working-tree."
+		"  For example:\n" +
+		"    app:  exclude: {skills: [explore-a-ticket]}\n" +
+		"  write the exclude in qory.yaml, under harness.modules"
 	if err.Error() != want {
 		t.Fatalf("got\n%s\nwant\n%s", err, want)
 	}
-	if modules, _ := collision.Suggest(collision.Order); len(modules) != 0 || collision.InBase["core"] || !collision.Collisions[0].Rename {
-		t.Fatalf("suggest = %v, in base = %v, rename = %v; want no exclude for core", modules, collision.InBase, collision.Collisions[0].Rename)
+	if modules, _ := collision.Suggest(collision.Order); len(modules) != 1 || modules[0] != "app" || collision.InBase["core"] || collision.Collisions[0].Rename {
+		t.Fatalf("suggest = %v, in base = %v, rename = %v; want the exclude of app", modules, collision.InBase, collision.Collisions[0].Rename)
 	}
 }
 
 // TestExtendSuggestsTheExportNameOfABaseModule is a base that lists its module by the
-// export core of a git source whose manifest declares core-x: the suggested exclude and
-// the error of an exclude that composes nothing use core, the name qory.yaml lists it by.
+// export core of a git source whose manifest declares core-x: the collision error and the
+// error of an exclude that composes nothing use core, the name qory.yaml lists it by.
 func TestExtendSuggestsTheExportNameOfABaseModule(t *testing.T) {
 	isolateAll(t)
 	url := gitRepo(t, "", map[string]string{
@@ -269,8 +271,8 @@ func TestExtendSuggestsTheExportNameOfABaseModule(t *testing.T) {
 	if !errors.As(err, &collision) {
 		t.Fatalf("err = %v, want a collision", err)
 	}
-	if !strings.Contains(err.Error(), "\n    core: exclude: {skills: [explore-a-ticket]}\n") || collision.ExcludeName("core-x") != "core" {
-		t.Fatalf("the exclude for core-x is not written under core:\n%s", err)
+	if !strings.Contains(err.Error(), "\n    app:  exclude: {skills: [explore-a-ticket]}\n") || collision.ExcludeName("core-x") != "core" {
+		t.Fatalf("the exclude is not for app, or core-x is not listed as core:\n%s", err)
 	}
 	app := "apiVersion: qory.dev/v1alpha1\nharness:\n  extends: {path: ../base}\n  target: {runtime: claude}\n  modules:\n    - name: app\n    - name: core\n      exclude: {skills: [explore-a-ticket, triage]}\n"
 	if err := os.WriteFile(filepath.Join(dir, "app", config.FileName), []byte(app), 0o644); err != nil {
@@ -307,11 +309,10 @@ func TestExtendSaysWhichExcludeLeftARequirementOut(t *testing.T) {
 	}
 }
 
-// TestExtendSuggestsTheWholeExcludeOfAListedBaseModule is the checkout's qory.yaml
+// TestExtendSuggestsTheAddedEntryBesideAListedBaseModule is the checkout's qory.yaml
 // listing core with an exclude already when its skill collides with core's: the
-// suggestion is the whole exclude, the listed entry and the colliding one, to write in
-// place of the one qory.yaml lists.
-func TestExtendSuggestsTheWholeExcludeOfAListedBaseModule(t *testing.T) {
+// suggestion is the exclude for app, and core's stays as qory.yaml lists it.
+func TestExtendSuggestsTheAddedEntryBesideAListedBaseModule(t *testing.T) {
 	dir := excludeBaseTree(t, "    - name: core\n      exclude: {skills: [triage]}\n")
 	triage := filepath.Join(dir, "base", "modules", "core", "skills", "triage")
 	if err := os.MkdirAll(triage, 0o755); err != nil {
@@ -328,8 +329,8 @@ func TestExtendSuggestsTheWholeExcludeOfAListedBaseModule(t *testing.T) {
 	want := "Keep skills/explore-a-ticket in one module, and exclude it from the others.\n" +
 		"  2 modules provide skills/explore-a-ticket: core@working-tree, app@working-tree\n" +
 		"  For example:\n" +
-		"    core: exclude: {skills: [triage, explore-a-ticket]}\n" +
-		"  write the exclude for a module of the base stack web@working-tree in qory.yaml, under harness.modules, in place of the exclude qory.yaml lists for core"
+		"    app:  exclude: {skills: [explore-a-ticket]}\n" +
+		"  write the exclude in qory.yaml, under harness.modules"
 	if err.Error() != want {
 		t.Fatalf("got\n%s\nwant\n%s", err, want)
 	}

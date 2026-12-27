@@ -329,8 +329,8 @@ func TestExtendsGovernsFilesByPrefix(t *testing.T) {
 }
 
 // TestExtendsExcludesABaseEntry is the consumer shipping review, a skill the base's core
-// ships too: the compose fails and prints the exclude for core in qory.yaml; with that
-// exclude, the consumer's skill is composed, the link leads to it, and the report and
+// ships too: the compose fails and prints the exclude for app in qory.yaml; with one for
+// core in its place, the consumer's skill is composed, the link leads to it, and the report and
 // inspect list the base's skill as left out of core; an exclude of a skill core does not
 // ship fails with status 2.
 func TestExtendsExcludesABaseEntry(t *testing.T) {
@@ -341,8 +341,8 @@ func TestExtendsExcludesABaseEntry(t *testing.T) {
 	if err == nil || cmd.ExitCode(err) != cmd.ExitCollision {
 		t.Fatalf("err = %v, exit %d; want a collision\n%s", err, cmd.ExitCode(err), out)
 	}
-	wants(t, out, "skills/review is provided by 2 modules", "Module core belongs to the base stack nextjs-15@", "Keep one and exclude it from the others. For example, in qory.yaml, under harness.modules:", "- name: core\n", "  exclude:\n", "    skills: [review]")
-	if strings.Contains(out, "rename yours") || strings.Contains(out, "- name: core\n  ...") {
+	wants(t, out, "skills/review is provided by 2 modules", "Module core belongs to the base stack nextjs-15@", "Keep one and exclude it from the others. For example, in qory.yaml, under harness.modules:", "- name: app\n", "  exclude:\n", "    skills: [review]")
+	if strings.Contains(out, "rename yours") || strings.Contains(out, "- name: core\n") {
 		t.Fatalf("the fix for a base module:\n%s", out)
 	}
 	writeFile(t, filepath.Join(root, "qory.yaml"), strings.Replace(consumerCompose(url), "    - name: app\n", "    - name: app\n    - name: core\n      exclude: {skills: [review]}\n", 1))

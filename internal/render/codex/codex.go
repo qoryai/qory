@@ -252,7 +252,7 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 // description, its body as developer_instructions, the model and effort of its tier when
 // the tier has a map, and features.shell_tool = false when it declares no shell tool.
 func roleOf(res *compose.Result, e compose.Entry) (map[string]any, error) {
-	doc, err := render.ReadDocument(res, render.Bare, e.Path)
+	doc, err := render.ReadDocument(res, render.Bare, e)
 	if err != nil {
 		return nil, err
 	}

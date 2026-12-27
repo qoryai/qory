@@ -108,7 +108,7 @@ func (gemini) Render(res *compose.Result, dir, home string) error {
 		if e.Kind != "commands" {
 			continue
 		}
-		doc, err := render.ReadDocument(res, render.Bare, e.Path)
+		doc, err := render.ReadDocument(res, render.Bare, e)
 		if err != nil {
 			return err
 		}

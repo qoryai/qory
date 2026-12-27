@@ -176,11 +176,18 @@ func ExtendOn(p, base *stack.Stack, pin string) (*stack.Stack, *Base, error) {
 // checkExtending refuses what an extending module ships beyond what the base allows: an
 // entry of a kind outside extending.kinds, a file outside the extending.files prefixes,
 // AGENTS.md without extending.instructions, and a settings fragment setting a key outside
-// extending.settings. Each message names the module, what it ships and the base.
-func checkExtending(l *module.Module, base *Base) error {
+// extending.settings. Each message names the module, what it ships and the base. For a
+// plugin, whose files the person does not edit, it has the exclude to write in file, the
+// name of the file that lists the module.
+func checkExtending(l *module.Module, base *Base, file string) error {
 	allowed := map[string]bool{}
 	for _, k := range base.Extending.Kinds {
 		allowed[k] = true
+	}
+	if l.Manifest != nil && l.Manifest.Plugin {
+		if err := checkPluginExtending(l, base, allowed, file); err != nil {
+			return err
+		}
 	}
 	for _, e := range l.Entries {
 		if e.Kind == "files" {

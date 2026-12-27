@@ -20,8 +20,9 @@
 //
 //  1. Resolves the source to a directory and a pin with [source.Resolve]: a path as it
 //     stands, or a git ref resolved to a commit, fetched into the cache and pinned by it.
-//  2. Reads the module's qory-module.yaml with [module.ReadManifest], which defines the
-//     module's name; a directory without one is not a module. An entry that lists the
+//  2. Reads the module's qory-module.yaml, or a plugin's plugin.json, with
+//     [module.ReadManifest], which defines the module's name; a directory with neither is
+//     not a module. An entry that lists the
 //     module by name must use the manifest's name, and a name composes once.
 //  3. Picks the variant with [module.SelectVariant]: the stack's forced variant, else the
 //     one named like the target runtime, else the manifest's default, else the module
@@ -37,6 +38,10 @@
 //     $QORY_HARNESS_HOME/modules/<name>/<path>, or an absolute path, as written. Two modules exporting one name with
 //     different values fail the compose, unless [Options.Env] lists it; the
 //     configuration's variables are written over the modules' at the end.
+//
+// A plugin has no settings file for the rules that let a run use its entries. After the
+// collision check, Compose adds an allow rule to the merged Claude Code settings for each
+// skill, command and agent that it composed from the plugin.
 //
 // After the last module, Compose refuses a collision: a kind and name that more than one
 // module provides after its excludes fails with a [*CollisionError]. There is no

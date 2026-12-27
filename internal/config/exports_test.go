@@ -22,7 +22,7 @@ func TestExportsOfTheRootFileAreReadAndChecked(t *testing.T) {
 	}
 	write(t, filepath.Join(root, "harness", "stacks", "nextjs", "qory-stack.yaml"), "")
 	_, err = config.Load(root, true)
-	if want := "exports.modules lists core, and harness/modules/core contains no qory-module.yaml."; err == nil || !strings.Contains(err.Error(), want) {
+	if want := "exports.modules lists core, and harness/modules/core contains neither qory-module.yaml nor .claude-plugin/plugin.json."; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("a missing module: %v\nwant %s", err, want)
 	}
 	write(t, filepath.Join(root, "harness", "modules", "core", "qory-module.yaml"), "name: core\n")

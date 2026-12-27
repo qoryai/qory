@@ -31,7 +31,6 @@ func TestAnAgentCannotTakeTheNameOfAReviewer(t *testing.T) {
 	} {
 		res := agentFixture(t, plainReviewer, map[string]string{c.file: c.entry}, nil)
 		entry := strings.TrimSuffix(c.file, ".md")
-		path := agentPath(res, entry)
 		for _, w := range agentWrites(t) {
 			dir := t.TempDir()
 			err := w.run(res, dir)
@@ -39,8 +38,8 @@ func TestAnAgentCannotTakeTheNameOfAReviewer(t *testing.T) {
 				t.Errorf("%s, %s: no error", name, w.name)
 				continue
 			}
-			if line, _, _ := strings.Cut(err.Error(), "\n"); !strings.HasPrefix(line, c.fix) || !strings.Contains(line, " agent "+path+",") {
-				t.Errorf("%s, %s: line 1 is %q, want %q and the fix for %s", name, w.name, line, c.fix, path)
+			if !strings.HasPrefix(refusedEdit(err, "agents/"+entry), c.fix) {
+				t.Errorf("%s, %s: %v, want %q", name, w.name, err, c.fix)
 			}
 			for _, f := range w.files(entry) {
 				if _, err := os.Lstat(filepath.Join(dir, f)); err == nil {

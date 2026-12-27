@@ -72,6 +72,11 @@ type Module struct {
 	// it declares none, empty when it declares that it reaches nothing. An exclude or
 	// an only leaves it as it is: a module composed at all declares.
 	Egress []string
+	// Unread are the parts of a plugin that qory does not read, see [module.Module.Unread];
+	// nil for none.
+	Unread []string
+	// ListedIn is the name of the file that lists the module, where an exclude for it goes.
+	ListedIn string
 	// Copy marks a module whose directory lies in the checkout, as written or with every
 	// link resolved, composed into a home outside the checkout, and every module of a
 	// walled run or of a run whose harness is hidden: the home contains copies of its
@@ -138,6 +143,9 @@ type Entry struct {
 	// Note is the note a skill is, see [module.Note]; nil for a skill without the
 	// frontmatter key notes_for and for every other kind.
 	Note *module.Note
+	// PluginRoot is set for an entry with [module.PluginRoot] in one of its documents, which
+	// [Result.Document] replaces.
+	PluginRoot bool
 }
 
 // Exclude is one entry a module left out.
@@ -279,6 +287,9 @@ type Result struct {
 	// Agent is the agent that the session of the home runs as, set by [Result.ForAgent];
 	// "" for a home that a workflow starts in.
 	Agent string
+	// Home is the home that the tree is rendered for, as a session sees it; "" before a
+	// build. [Result.Document] writes it into the documents of a plugin.
+	Home string
 	// roots are the module roots the compose opened, which [Result.Close] closes.
 	roots []*os.Root
 	// setBy is the module that set each settings leaf, keyed
@@ -433,8 +444,8 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 			afterManifest(src.Dir)
 		}
 		if pl.Name != "" && o.m.Name != pl.Name {
-			return openedModule{}, exports.Refuse(fmt.Sprintf("Use one name for the module in %s and in its %s.", listedIn(p, pl), module.ManifestName),
-				fmt.Sprintf("The module %s at %s has the name %s in its %s.", accesskey.ShownName(pl.Name, false), ps.Shown(), accesskey.ShownName(o.m.Name, false), module.ManifestName))
+			return openedModule{}, exports.Refuse(fmt.Sprintf("Use one name for the module in %s and in its %s.", listedIn(p, pl), o.m.NameFile()),
+				fmt.Sprintf("The module %s at %s has the name %s in its %s.", accesskey.ShownName(pl.Name, false), ps.Shown(), accesskey.ShownName(o.m.Name, false), o.m.NameFile()))
 		}
 		return o, nil
 	}
@@ -502,7 +513,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 			return nil, err
 		}
 		read[name] = l
-		rl := Module{Name: name, Description: m.Description, Dir: l.Dir, Source: ps.String(), Pin: src.Pin, Commit: src.Commit, Ref: ps.Ref, Previous: src.Previous, Warning: src.Warning, Dirty: src.Dirty, Variant: variant, Link: pl.Link, Base: pl.Base, BaseName: pl.BaseName, RetiredAPIVersion: m.RetiredAPIVersion, Egress: m.Egress, Copy: copied, Walled: copied && opts.Walled, Hidden: copied && opts.Hidden, Root: root, RealDir: realDir, DirInfo: rootInfo}
+		rl := Module{Name: name, Description: m.Description, Dir: l.Dir, Source: ps.String(), Pin: src.Pin, Commit: src.Commit, Ref: ps.Ref, Previous: src.Previous, Warning: src.Warning, Dirty: src.Dirty, Variant: variant, Link: pl.Link, Base: pl.Base, BaseName: pl.BaseName, RetiredAPIVersion: m.RetiredAPIVersion, Egress: m.Egress, Unread: l.Unread, ListedIn: listedIn(p, pl), Copy: copied, Walled: copied && opts.Walled, Hidden: copied && opts.Hidden, Root: root, RealDir: realDir, DirInfo: rootInfo}
 		requires[name] = needs(l, m.Requires, res.Bind, res.Groups)
 		// The selection comes first, so that what the base allows and what the module
 		// exports are checked on what the module contributes, not on what it ships.
@@ -524,9 +535,12 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 			checkoutExcludes[name] = pl.CheckoutExclude.Kinds
 		}
 		if !pl.Base && opts.Base != nil {
-			if err := checkExtending(l, opts.Base); err != nil {
+			if err := checkExtending(l, opts.Base, listedIn(p, pl)); err != nil {
 				return nil, err
 			}
+		}
+		if err := checkPluginServers(l, listedIn(p, pl)); err != nil {
+			return nil, err
 		}
 		if err := exportEnv(res, exporters, name, env, opts.Env); err != nil {
 			return nil, err
@@ -594,6 +608,11 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 				}
 			}
 		}
+		if l.Hooks != nil {
+			if err := mergePlugin(res, name, map[string]any{"hooks": l.Hooks}, !pl.Base && opts.Base != nil); err != nil {
+				return nil, module.Prefixed("module "+shown(name), err)
+			}
+		}
 		if l.Instructions != "" {
 			data, err := readFile(l.Instructions)
 			if err != nil {
@@ -610,7 +629,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	}
 	for key, ls := range owners {
 		kind, name, _ := strings.Cut(key, "/")
-		res.Entries = append(res.Entries, Entry{Kind: kind, Name: name, Module: ls[0], Path: paths[key+"@"+ls[0]], For: fors[key+"@"+ls[0]], References: refs[key+"@"+ls[0]], Tier: tiers[key+"@"+ls[0]], Front: sites[key+"@"+ls[0]].Front, In: sites[key+"@"+ls[0]].In, Paths: sites[key+"@"+ls[0]].Paths, Note: sites[key+"@"+ls[0]].Note})
+		res.Entries = append(res.Entries, Entry{Kind: kind, Name: name, Module: ls[0], Path: paths[key+"@"+ls[0]], For: fors[key+"@"+ls[0]], References: refs[key+"@"+ls[0]], Tier: tiers[key+"@"+ls[0]], Front: sites[key+"@"+ls[0]].Front, In: sites[key+"@"+ls[0]].In, Paths: sites[key+"@"+ls[0]].Paths, Note: sites[key+"@"+ls[0]].Note, PluginRoot: sites[key+"@"+ls[0]].PluginRoot})
 		if tier := tiers[key+"@"+ls[0]]; tier != "" {
 			if t, ok := opts.Tiers[tier]; ok {
 				if res.Tiers == nil {
@@ -629,6 +648,9 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 		}
 		return res.Entries[i].Name < res.Entries[j].Name
 	})
+	if err := allowPlugins(res, opened, opts.Base); err != nil {
+		return nil, err
+	}
 	// The roles again, now that the selection is known: a provided entry that a block
 	// left out provides nothing.
 	composed := map[string]bool{}
@@ -1504,6 +1526,16 @@ func (r *Result) Substitute(text string, address func(kind, name string) string)
 	})
 }
 
+// Document is text, a document of the entry e, for [Result.Home]: its references are
+// replaced as [Result.Substitute] replaces them, and in a plugin's entry each
+// [module.PluginRoot] with the module's folder in the home.
+func (r *Result) Document(e Entry, text string, address func(kind, name string) string) string {
+	if e.PluginRoot {
+		text = strings.ReplaceAll(text, module.PluginRoot, r.Home+"/modules/"+e.Module)
+	}
+	return r.Substitute(text, address)
+}
+
 // applySelection applies the module's exclude and only blocks, reducing the module in
 // place to what it contributes and recording every entry and part left out in res. It
 // returns the exported variables that remain and, for each entry an only block brought
@@ -1606,6 +1638,9 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 			fragments[runtime+"/"+file] = true
 		}
 	}
+	if l.Hooks != nil {
+		fragments[module.PluginSettings] = true
+	}
 	if sel.Settings.All && len(fragments) == 0 {
 		return nil, nil, exports.Errorf("Remove settings from the %s of module %s.\n  Module %s has no settings fragment.", block, shown(l.Name), shown(l.Name))
 	}
@@ -1619,8 +1654,15 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 		if keep == only {
 			continue
 		}
+		if name == module.PluginSettings && l.Hooks != nil {
+			res.Excludes = append(res.Excludes, Exclude{Module: l.Name, Kind: "settings", Name: name, Path: l.HooksFile})
+			l.Hooks = nil
+		}
 		runtime, file, _ := strings.Cut(name, "/")
-		path := l.Settings[runtime][file]
+		path, ok := l.Settings[runtime][file]
+		if !ok {
+			continue
+		}
 		delete(l.Settings[runtime], file)
 		if len(l.Settings[runtime]) == 0 {
 			delete(l.Settings, runtime)
@@ -1718,10 +1760,23 @@ type Collision struct {
 	// exclude that resolves the collision for a base module goes in the checkout's
 	// qory.yaml, on an entry that lists the base module by its name.
 	Base string
-	// Rename is set when a module to exclude the entry from is a base module the
-	// checkout's qory.yaml cannot list, [Module.BaseName] "": no exclude resolves the
-	// collision, and the extending module renames its entry.
+	// Added are the modules a checkout adds to the base, in stack order, when one of the
+	// modules is the base's.
+	Added []string
+	// Rename is set for a collision of base modules alone when one to exclude the entry from
+	// is a module the checkout's qory.yaml cannot list, [Module.BaseName] "": no exclude
+	// resolves the collision.
 	Rename bool
+}
+
+// excluding are the modules that the suggested excludes leave the entry out of: the
+// modules a checkout adds when the base ships the entry too, since the base's workflows
+// use it, and every module but the last otherwise.
+func (c Collision) excluding() []string {
+	if len(c.Added) > 0 {
+		return c.Added
+	}
+	return c.Modules[:len(c.Modules)-1]
 }
 
 // CollisionError is the compose refusing an undeclared collision. [Compose] returns it
@@ -1752,7 +1807,7 @@ type CollisionError struct {
 }
 
 // Suggest returns, per module, the excludes that resolve every collision by keeping the
-// last module that ships each. The modules result contains the names that need an
+// base's entry when the base ships it, and the last module's otherwise. The modules result contains the names that need an
 // exclude, in the order of the order argument, which a caller passes in stack order. The
 // excludes result is keyed by module name, then by kind, and contains the entry names
 // that module excludes. A collision with [Collision.Rename] set has no exclude.
@@ -1762,7 +1817,7 @@ func (e *CollisionError) Suggest(order []string) (modules []string, excludes map
 		if c.Rename {
 			continue
 		}
-		for _, l := range c.Modules[:len(c.Modules)-1] {
+		for _, l := range c.excluding() {
 			if excludes[l] == nil {
 				excludes[l] = map[string][]string{}
 			}
@@ -1838,7 +1893,7 @@ func (e *CollisionError) Error() string {
 		}
 		fmt.Fprintf(&b, "Keep %s in one module, and exclude it from the others.\n%s  For example:\n", entry, provide)
 		var replaced []string
-		for _, l := range c.Modules[:len(c.Modules)-1] {
+		for _, l := range c.excluding() {
 			block := "{" + shown(c.Kind) + ": [" + shown(c.Name) + "]}"
 			if e.InBase[l] {
 				block = flowBlock(e.ExcludeOf(l, excludes))
@@ -1849,7 +1904,7 @@ func (e *CollisionError) Error() string {
 			fmt.Fprintf(&b, "    %-*s exclude: %s\n", width, shown(e.ExcludeName(l))+":", block)
 		}
 		if c.Base != "" {
-			fmt.Fprintf(&b, "  write the exclude for a module of the base stack %s in %s, under harness.modules", shown(c.Base), file)
+			fmt.Fprintf(&b, "  write the exclude in %s, under harness.modules", file)
 			if len(replaced) > 0 {
 				fmt.Fprintf(&b, ", in place of the exclude %s lists for %s", file, strings.Join(replaced, ", "))
 			}
@@ -1907,14 +1962,21 @@ func collisions(owners map[string][]string, modules []Module, base *Base, checko
 	for _, key := range keys {
 		kind, name, _ := strings.Cut(key, "/")
 		c := Collision{Kind: kind, Name: name, Modules: owners[key]}
+		unlisted := false
 		for i, l := range owners[key] {
-			if inBase[l] && base != nil {
+			switch {
+			case base == nil:
+			case !inBase[l]:
+				c.Added = append(c.Added, l)
+			default:
 				c.Base = base.String()
-				if i < len(owners[key])-1 && !listable[l] {
-					c.Rename = true
-				}
+				unlisted = unlisted || i < len(owners[key])-1 && !listable[l]
 			}
 		}
+		if c.Base == "" {
+			c.Added = nil
+		}
+		c.Rename = unlisted && len(c.Added) == 0
 		e.Collisions = append(e.Collisions, c)
 	}
 	return e
@@ -1951,6 +2013,11 @@ func mergeFile(res *Result, runtime, file, path, modName string, decided map[str
 		return exports.Refuse(fmt.Sprintf("Rename the settings fragment of module %s to end in .json or .toml.", shown(modName)),
 			"The file is "+exports.HidePath(path)+".")
 	}
+	return mergeFragment(res, runtime, file, modName, src, decided, checkout)
+}
+
+// mergeFragment is [mergeFile] for the decoded fragment src.
+func mergeFragment(res *Result, runtime, file, modName string, src map[string]any, decided map[string]string, checkout bool) error {
 	if checkout {
 		if res.CheckoutFragments == nil {
 			res.CheckoutFragments = map[string]map[string][]map[string]any{}

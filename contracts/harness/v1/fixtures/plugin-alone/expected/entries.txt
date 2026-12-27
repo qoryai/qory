@@ -1,0 +1,5 @@
+agents/note-writer acme-notes
+commands/draft acme-notes
+mcp/notes acme-notes
+output-styles/terse acme-notes
+skills/release-notes acme-notes

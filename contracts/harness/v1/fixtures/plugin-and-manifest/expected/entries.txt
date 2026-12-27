@@ -1,0 +1,3 @@
+mcp/issues acme-notes
+mcp/notes acme-notes
+skills/release-notes acme-notes

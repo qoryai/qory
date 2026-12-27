@@ -340,7 +340,7 @@ func TestReadManifestRefusesADirectoryWithoutOne(t *testing.T) {
 	if err == nil {
 		t.Fatalf("read %+v from a directory without a manifest", m)
 	}
-	want := "Add qory-module.yaml to the module directory.\n  " + dir + " has no qory-module.yaml, and a module has one that defines its name."
+	want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  " + dir + " has neither, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."
 	if err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}

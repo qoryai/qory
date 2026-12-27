@@ -1,0 +1,6 @@
+apiVersion: qory.dev/v1alpha1
+env:
+  ACME_NOTES: scripts
+requires:
+  - skill: release-notes
+    mcp: [notes]

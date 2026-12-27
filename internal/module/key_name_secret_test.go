@@ -221,7 +221,7 @@ func TestAManifestThatIsNotThereLeavesOutASecretInItsDirectory(t *testing.T) {
 		root := tree(t, map[string]string{name + "/AGENTS.md": "# M\n"})
 		_, err := ReadManifest(filepath.Join(root, name))
 		shown := strings.Replace(name, "qak_m", accessKeyPhrase, 1)
-		if want := "Add qory-module.yaml to the module directory.\n  " + filepath.Join(root, shown) + " has no qory-module.yaml, and a module has one that defines its name."; err == nil || err.Error() != want {
+		if want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  " + filepath.Join(root, shown) + " has neither, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."; err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %q", name, err, want)
 		}
 	}

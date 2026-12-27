@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Agent(harness:note-writer)",
+      "Skill(harness:draft)",
+      "Skill(harness:release-notes)"
+    ]
+  }
+}

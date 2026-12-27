@@ -1,0 +1,13 @@
+apiVersion: qory.dev/v1alpha1
+harness:
+  extends: {path: stack}
+  target:
+    runtime: claude
+  modules:
+    - name: acme-notes
+      source: {path: modules/acme-notes}
+      exclude:
+        skills: [deploy]
+        agents: [helper]
+        mcp: [notes]
+        settings: [claude/settings.json]
