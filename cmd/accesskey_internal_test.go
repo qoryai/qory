@@ -299,8 +299,7 @@ func TestARefusalMovesAsideOnlyTheKeyMadeForTheCode(t *testing.T) {
 }
 
 // TestHeldSecretFailsClosed is heldSecret on a directory that cannot be searched, where
-// no file can be looked at: access-key-secret counts as held, as the stored-secrets
-// marker does, never as no secret.
+// no file can be looked at: access-key-secret counts as held, never as no secret.
 func TestHeldSecretFailsClosed(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root searches a directory it may not")

@@ -279,7 +279,7 @@ func discover(ctx context.Context, client *server.Client, key *accessKey, verb s
 	if err != nil {
 		return nil, err
 	}
-	if err := onDiscovery(dir, key, client.InstanceID, verb, report, gateway.Discovery{NodeID: conf.NodeID, Secrets: conf.Secrets != nil}); err != nil {
+	if err := onDiscovery(dir, key, client.InstanceID, verb, report, gateway.Discovery{NodeID: conf.NodeID}); err != nil {
 		return nil, err
 	}
 	return conf, nil

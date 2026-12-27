@@ -68,7 +68,7 @@ func verifiesAsReview(workflows map[string]stack.Workflow, name, got, level stri
 
 // textReviewersWrite is the stop of a session whose workflow, %s, starts reviewers at
 // access write-no-push, see [verifiesAsReview].
-const textReviewersWrite = "Remove review_group from this workflow, and start its reviewers from a later workflow at read.\n" +
+const textReviewersWrite = "Remove review_group from this workflow, and start its reviewers from a later workflow with `access: read`.\n" +
 	"  The workflow %s starts reviewers in a write-no-push session, so the session did not start" + codeUsed
 
 // textReviewNoSteps is the stop of a review after Verify in a run whose session 1 ran no

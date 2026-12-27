@@ -2224,16 +2224,9 @@ Qory Apiary revoke the key qory printed the fingerprint of, should Qory Apiary s
 
 #### Stored secrets
 
-When the server lists stored secrets for the machine's access key, qory keeps a marker, the
-file `stored-secrets` beside `forager.yaml`. The marker stops no run. Stored secrets reach
-only a run that signs with this machine's access key, and on a machine that holds that
-key, qory starts no run without a wall: see [An access key
-needs a wall](#an-access-key-needs-a-wall). With the secret from `access-key-secret`, a
-server's configuration that lists no stored secrets removes the marker. With the secret
-from `QORY_ACCESS_KEY_SECRET` or `--access-key-secret-fd`, the marker stays as it is.
-
-`qory access-key enrol` writes the marker before it makes a key, unless `--print`, since
-the new key may receive stored secrets. It is removed as above.
+Stored secrets reach only a run that signs with this machine's access key. On a machine
+that holds that key, qory starts no run without a wall: see [An access key needs a
+wall](#an-access-key-needs-a-wall).
 
 #### An access key needs a wall
 

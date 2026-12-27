@@ -239,29 +239,11 @@ func TestANewSecretDeletedIsGone(t *testing.T) {
 	}
 }
 
-// TestTheMarkerAndThePendingEnrolment are the stored-secrets marker, written 0600 and
-// kept when written twice, and enrolment-pending, which holds the key's fingerprint and
+// TestThePendingEnrolment is enrolment-pending, which holds the key's fingerprint and
 // not its secret, and matches its code and its key for 15 minutes; a record without a
 // key's fingerprint matches nothing.
-func TestTheMarkerAndThePendingEnrolment(t *testing.T) {
+func TestThePendingEnrolment(t *testing.T) {
 	d := newDir(t)
-	if has, err := d.HasMarker(); has || err != nil {
-		t.Fatalf("no marker: %v, %v", has, err)
-	}
-	if err := d.WriteMarker(); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.WriteMarker(); err != nil {
-		t.Errorf("a second marker: %v", err)
-	}
-	if has, _ := d.HasMarker(); !has || mode(t, d.Path(foragerdir.MarkerFile)) != 0o600 {
-		t.Error("the marker")
-	}
-	d.RemoveMarker()
-	if has, _ := d.HasMarker(); has {
-		t.Error("the marker stayed")
-	}
-
 	const code = "qecn_F1XT0RE0000000000000000000.uoES-kuj1vk0sq0qoGlmAg"
 	now := time.Unix(1700000000, 0)
 	k, other := newKey(t), newKey(t)

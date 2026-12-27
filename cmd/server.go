@@ -322,9 +322,7 @@ func heldSecret(dir foragerdir.Dir) (string, error) {
 // Linux from the program that started qory, even once qory unset it; and while
 // dir holds an access key's secret. The descriptor --access-key-secret-fd names is read
 // and closed, so a run that contacts no server may have it. Without a directory there
-// is no secret file. The stored-secrets marker stops no run. Stored secrets reach only
-// a run that signs with this machine's access key, and on a machine that holds that
-// key, qory starts no run without a wall.
+// is no secret file.
 func refuseUnwalled(dir foragerdir.Dir, id *serverIdentity) error {
 	source, path, err := unwalledKey(dir, id)
 	if err != nil || source == 0 {
@@ -385,11 +383,9 @@ func startRun(dir foragerdir.Dir, runID string, walled bool, id *serverIdentity)
 // is read, before the run's registration: it prints the node, after "qory <verb>:", and
 // refuses qory run under a gateway's access key, whose node is a gateway's. When the run's secret is the one in
 // access-key-secret, still there, it then, under the key lock held exclusively, deletes
-// every secret moved aside, since the key's signed discovery succeeded; writes the
-// stored-secrets marker when discovery lists secrets, a marker it cannot write being no
-// run; and removes it when discovery lists none and that secret is the directory's only
-// one. Only qory gateway and a walled run get here: [startRun] refuses an unwalled run
-// against the server.
+// every secret moved aside, since the key's signed discovery succeeded. Only qory
+// gateway and a walled run get here: [startRun] refuses an unwalled run against the
+// server.
 func discovered(dir foragerdir.Dir, id *serverIdentity, verb string, report io.Writer) func(gateway.Discovery) error {
 	return func(d gateway.Discovery) error {
 		return onDiscovery(dir, id.key, id.instanceID, verb, report, d)
@@ -400,7 +396,7 @@ func discovered(dir foragerdir.Dir, id *serverIdentity, verb string, report io.W
 // discovery d is read under key, signing as the instance instance: see [discovered].
 // Besides qory run, it refuses as input qory run register and qory run end under a
 // gateway's access key, which registers no run and gives no run's outcome. Those two
-// write nothing on this machine: the marker is a run's to settle.
+// delete nothing on this machine.
 func onDiscovery(dir foragerdir.Dir, key *accessKey, instance, verb string, report io.Writer, d gateway.Discovery) error {
 	fmt.Fprintf(report, "qory %s: node %s, instance %s\n", verb, d.NodeID, instance)
 	starter := verb == verbRegister || verb == verbEnd
@@ -417,7 +413,7 @@ func onDiscovery(dir foragerdir.Dir, key *accessKey, instance, verb string, repo
 		return input(gatewayNeedsGatewayKey(d.NodeID))
 	}
 	if key.source == fromFile && !starter {
-		return settleMarker(dir, key.key, d.Secrets)
+		return deleteOldSecrets(dir, key.key)
 	}
 	return nil
 }
@@ -439,16 +435,12 @@ const gatewayNodePrefix = "ng_"
 // discovery tells by its node, before the run registers.
 const gatewayRunsNoSessions = "this machine's gateway serves other machines and runs no sessions; give this machine a separate node"
 
-// settleMarker is the marker rule of a signed discovery under the secret of
-// access-key-secret, under the key lock held exclusively.
-func settleMarker(dir foragerdir.Dir, key *accesskey.Key, secrets bool) error {
+// deleteOldSecrets deletes every secret moved aside once a signed discovery under key
+// succeeded, under the key lock held exclusively, when key is still the one in
+// access-key-secret. In a directory qory cannot write, it deletes nothing.
+func deleteOldSecrets(dir foragerdir.Dir, key *accesskey.Key) error {
 	lock, err := dir.LockKey(true)
 	if errors.Is(err, foragerdir.ErrReadOnly) {
-		if secrets {
-			if err := dir.WriteMarker(); err != nil {
-				return err
-			}
-		}
 		return nil
 	}
 	if err != nil {
@@ -460,12 +452,6 @@ func settleMarker(dir foragerdir.Dir, key *accesskey.Key, secrets bool) error {
 	}
 	if err := dir.DeleteOldSecrets(); err != nil {
 		return fmt.Errorf("delete the secrets moved aside: %w", err)
-	}
-	if secrets {
-		return dir.WriteMarker()
-	}
-	if old, err := dir.OldSecrets(); err == nil && len(old) == 0 {
-		return dir.RemoveMarker()
 	}
 	return nil
 }

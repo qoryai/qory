@@ -296,7 +296,7 @@ func keyLock(dir foragerdir.Dir, print bool) (*foragerdir.Lock, error) {
 }
 
 // prepareDir makes the directory of forager.yaml mode 0700, saying so when it changes
-// it, and writes the stored-secrets marker: a marker that cannot be written is no key.
+// it.
 func prepareDir(dir foragerdir.Dir, out io.Writer) error {
 	changed, err := dir.Ensure()
 	if err != nil {
@@ -447,9 +447,6 @@ func enrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode string
 			if !takesKind(ans) {
 				return refuseKind(dir, k, false, true, ans.NodeKind, ans.AccessKeyID)
 			}
-			if err := dir.WriteMarker(); err != nil {
-				return err
-			}
 			fmt.Fprintf(info, "access key fingerprint %s\n", k.Fingerprint())
 			printEnrolled(info, ans)
 			return finishEnrolment(dir, info, r, server, pin, written, k, ans)
@@ -470,9 +467,6 @@ func enrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode string
 			case !replace:
 				return input(fmt.Errorf("%s already holds this machine's access key secret: to move this machine to a new key, run qory access-key enrol --replace %s <code>; for a key kept elsewhere, use --print", dir.Path(foragerdir.SecretFile), server))
 			}
-		}
-		if err := dir.WriteMarker(); err != nil {
-			return fmt.Errorf("%w; no key was made", err)
 		}
 	}
 	switch {
