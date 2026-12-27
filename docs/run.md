@@ -4971,9 +4971,9 @@ still closes `harness_invalid`. In qory's output, the fault's lines come before 
 the cut step. The log of a cut step has neither.
 
 A run that closes `harness_invalid` on a fault file that qory read, or on a reviewer with no
-valid report in [the review after Verify](#a-review-after-verify), has `fault` in its
-`dev.qory.run.exited`: `module`, the file's module or the module of the reviewer's agent,
-and `from`. `from` is `qory` when the module's git source is the Qory harness,
+valid report (see [A reviewer with no valid report](#a-reviewer-with-no-valid-report)),
+has `fault` in its `dev.qory.run.exited`: `module`, the file's module or the module of the
+reviewer's agent, and `from`. `from` is `qory` when the module's git source is the Qory harness,
 `github.com/qoryai/harness`, at any ref, and `workspace` for any other module, a path module included. `core` and the modules of the
 stack that `qory.yaml` extends count by the source of that stack. A module that the
 session's compose did not list is `qory`. Any other close has no `fault`.
@@ -8627,6 +8627,14 @@ session as in [A run of several sessions](#a-run-of-several-sessions). A review 
 raises the level, and the session after it is at the run's level again, so a session at
 `write` can follow a review join and push.
 
+A run of several sessions can also start at a review: Qory Apiary starts it to continue a
+run that ended in that review, such as one whose model key reached its limit. Its session 1
+is a review join too. It reads the commit that the work branch is at. The suite of that
+commit ran in the earlier run, so `qory.review_session` has no `suite_result`. The first
+session above `read` after it sets the run's level. Until then, the level is the access of
+the run documents. For a review after Verify, it is the lower of that access and the access
+of the workflow whose locked checks run again.
+
 Before a review join, qory checks what needs no folder: a wall, a setup outside the agent's
 container, a runtime that qory has a tool limit for (Claude Code), no copy of the checkout for the run, a branch with a pushed commit, a suite result
 file of that commit when the working folder's `qory.yaml` sets `commands.test`, a run API,
@@ -8839,12 +8847,12 @@ qory sends no verdict after a post that failed.
   and each member with an open finding of the stage. A finding with no `id` is raised, one
   with an `id` is repeated, and each `closes` entry closes its finding. A report is
   invalid when it has more than 100 findings or more than 100 closes, or an `id` twice in
-  its findings or twice in its closes. A role with no valid report gets a blocking check
-  finding `report-<role>`, raised, or repeated while it is open; a valid report closes
-  it. In the review after Verify, a role with no valid report ends the run instead, see [A
-  review after Verify](#a-review-after-verify). When the work item has a base for the target and qory read the list of changed
-  files in full, the `report-<role>` finding of a role that is not expected is closed as
-  fixed with the reason `No file of the change needs a report of <role>.`.
+  its findings or twice in its closes. A role with no valid report ends the run, see
+  [A reviewer with no valid report](#a-reviewer-with-no-valid-report). An open check finding
+  `report-<role>` is from a run of an earlier release: a valid report closes it. When the
+  work item has a base for the target and qory read the list of changed files in full, the
+  `report-<role>` finding of a role that is not expected is closed as fixed with the reason
+  `No file of the change needs a report of <role>.`.
 - qory masks the point, the problem, the fix, the proof, the reason and the place of each
   event before it posts, as it masks the text that it prints: the values of the run's
   secrets and the shapes of a key. The reports and the build ledger are files that the
@@ -8888,8 +8896,8 @@ qory sends no verdict after a post that failed.
   `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`.
 - When the session recorded `changes-requested` or `escalate`, qory posts the events and
   sends no verdict; after a `passed`, it sends the verdict of the round too. When the
-  session recorded a verdict and left no report, the round has no event of a report: no
-  `report-<role>` finding is raised or repeated. A `report-<role>` finding of a role that
+  session recorded a verdict and left no report, the round has no event of a report, and
+  the missing reports do not end the run. A `report-<role>` finding of a role that
   is no longer expected still closes, and so do the other findings of the round.
 - The full suite of a session raises the check finding `suite` when it is red, did not
   start or was stopped, repeats it while it is open, and closes it as fixed when the suite
@@ -8993,7 +9001,11 @@ The review after Verify differs from the review of a write run in what it reads:
   as one file with a plain name, then start the stage again` on line 1 and `The newest
   verification, the version <id>, has <n> files, so the review did not start` on line 2.
 - **The step results.** `qory.step_results` is the folder of the results of the locked
-  checks, at the path where the sessions before read it, bound read-only. A run whose
+  checks, at the path where the sessions before read it, bound read-only. A run that
+  starts at this review, see [A review session in a run that
+  writes](#a-review-session-in-a-run-that-writes), runs the locked checks again before it:
+  the steps of the workflow that wrote the newest `verification` of the stage, or, when the
+  stage has none, of the first workflow of the stage that has `before_session`. A run whose
   session 1 ran no steps stops before the review: `Declare before_session on the workflow
   of session 1 in the harness, then start the stage again.` on line 1 and `The review
   after Verify reads the results of the steps before session 1, and this run ran none, so
@@ -9178,9 +9190,12 @@ recorded `changes-requested` or `escalate`. A review session that recorded a ver
 left no report still gets the findings above, raised and closed, with no finding of a
 report.
 
-In any other review after Verify, an expected role with no valid report ends the run, since
-Build has nothing to repair. qory posts the findings of the round, with none for the report,
-sends no verdict and starts no later session. The run closes `failed` with `harness_invalid`
+#### A reviewer with no valid report
+
+In a review after Build or after Verify, an expected role with no valid report ends the run,
+since Build has nothing to repair. A review session that recorded `changes-requested` or
+`escalate` and left no report at all is no such case. qory posts the findings of the round,
+with none for the report, sends no verdict and starts no later session. The run closes `failed` with `harness_invalid`
 and exit 1, and `fault` in its `dev.qory.run.exited` has the module that provides the role's
 agent, or the workflow's module when the compose lists no such agent (see [A fault file of
 the harness](#a-fault-file-of-the-harness)). With more than one such role, `fault` has the

@@ -448,17 +448,10 @@ func (w where) checkPassed(found contracts.Findings, name, reason string) []cont
 
 // reportEvents is the events of the report of one expected role. A valid report becomes
 // a raise for each finding with no id, a repeat for each finding with an id, and a close
-// for each close, and closes an open check finding report-<role>. A role with no valid
-// report gets a blocking check finding report-<role>: a raise, or a repeat while one is
-// open.
+// for each close, and closes an open check finding report-<role>, which an earlier release
+// raised for a missing report. rr has a valid report, see [findingsRun.roundEvents].
 func (w where) reportEvents(r *refs, rr roleReport, found contracts.Findings) []contracts.FindingsPostEvent {
-	name := reportCheck + rr.Role
-	if rr.Report == nil {
-		why := rr.cause()
-		return w.checkFailed(r, found, name, checkText{point: why, problem: why, proof: why,
-			fix: "Write report.json of " + rr.Role + " in the review report format, then run the review again."})
-	}
-	events := w.checkPassed(found, name, "The report of "+rr.Role+" is valid.")
+	events := w.checkPassed(found, reportCheck+rr.Role, "The report of "+rr.Role+" is valid.")
 	return append(events, w.reportedEvents(r, rr.Role, sourceReviewer, *rr.Report)...)
 }
 

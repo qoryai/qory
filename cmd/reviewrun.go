@@ -703,11 +703,11 @@ const codeOpenBlocking = "open_blocking_findings"
 
 // roundEvents are the events of the review round of p, from found, the findings of the
 // work item: with reports, the report of each expected role, read from the reports folder;
-// and the closing of the missing-report finding of a role that is no longer expected. The
-// round of the review join after Verify also has the findings from the verification and
-// from the step results, see [where.verificationEvents] and [where.stepEvents]. A role
-// with no valid report has no event there: it is in missing, since Build has nothing to
-// repair, and the run ends with [reportFault].
+// and the closing of the missing-report finding of a role that is no longer expected. A role
+// with no valid report has no event: it is in missing, since Build has nothing to repair,
+// and the run ends with [reportFault]. The round of the review join after Verify also has
+// the findings from the verification and from the step results, see
+// [where.verificationEvents] and [where.stepEvents].
 func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, reports bool) (events []contracts.FindingsPostEvent, missing []roleReport, err error) {
 	w := where{f.target, p.stage}
 	// A changed-files list that was not read makes every role of the group expected.
@@ -721,7 +721,7 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, r
 		for _, role := range expectedRoles(p.roles, byPath, found, p.stage) {
 			report, err := reviewround.Read(p.reports, role+".json", role, maskText)
 			rr := readRoleReport(role, report, err, found, p.stage)
-			if p.verify && rr.Report == nil {
+			if rr.Report == nil {
 				missing = append(missing, rr)
 				continue
 			}
@@ -746,15 +746,14 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, r
 // finishReview posts the findings of the review round and sends its verdict, after the
 // review session ended and succeeded. It reads the report of each expected role and posts
 // the events. If the session recorded a verdict and left no report, the round has no
-// events of a report: a lead that starts no reviewer on purpose gets no missing-report
-// finding, and the other findings of the round are raised and closed all the same. If it
-// recorded a verdict other than passed, qory sends none. Otherwise the verdict is
-// passed when no open blocking finding of the stage is left, and changes-requested when
-// one is: a passed that the session recorded came before the findings of its reports. The
-// round of the review join after Verify sends no base, since its run pushed nothing. When an
-// expected role left no valid report there, the round is posted, qory sends no verdict, and
-// the error is a [*harnessFault], see [reportFault], with rep, the report of the session's
-// compose.
+// events of a report: a lead that starts no reviewer on purpose is no fault, and the other
+// findings of the round are raised and closed all the same. If it recorded a verdict other
+// than passed, qory sends none. Otherwise the verdict is passed when no open blocking
+// finding of the stage is left, and changes-requested when one is: a passed that the
+// session recorded came before the findings of its reports. When an expected role left no
+// valid report, the round is posted, qory sends no verdict, and the error is a
+// [*harnessFault], see [reportFault], with rep, the report of the session's compose. The
+// round of the review join after Verify sends no base, since its run pushed nothing.
 func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan, rep report.Report) error {
 	if f == nil || p.findings == nil {
 		return nil

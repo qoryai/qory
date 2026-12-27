@@ -46,6 +46,14 @@ func joinsAsReview(workflows map[string]stack.Workflow, name, got, level string)
 		startsReviewers(workflows, name)
 }
 
+// startsAtReview reports whether the run from the run code r starts at a review of what an
+// earlier run left: its documents set shared_run, and its first session would join as a
+// review, see [joinsAsReview], in a run at the documents' access. Qory Apiary starts such a
+// run to continue one that ended in the review, as at the limit of a model key.
+func startsAtReview(r *codeRun, workflows map[string]stack.Workflow) bool {
+	return r != nil && r.shared && joinsAsReview(workflows, r.workflow, accessOf(r, workflows), r.access)
+}
+
 // verifiesAsReview reports whether a session of the workflow name, whose level is got, see
 // [accessOf], in a run at level, would start reviewers in a session that writes the
 // checkout: the run and the session are at level write-no-push, and the entry of the

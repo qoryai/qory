@@ -41,7 +41,7 @@ const textFaultReport = "Fix the harness's %s module: %s"
 const textReadTooBig = "the output has more than %d bytes"
 
 // harnessFault is the error of a session that left a fault file in the outbox, or of a review
-// after Verify with a reviewer that left no valid report, see [reportFault]: its line, and
+// with a reviewer that left no valid report, see [reportFault]: its line, and
 // the end code harness_invalid. fault is the module that wrote a fault file that qory read,
 // or the module of the reviewer's agent, with its from by [faultFrom], which the run's close
 // gets; nil for a file that qory cannot read and for a full suite that could not run. push is
@@ -129,7 +129,7 @@ func readFault(root, did string, rep report.Report) error {
 }
 
 // reportFault is the [*harnessFault] of missing, the expected reviewers of the workflow that
-// left no valid report in the review after Verify, nil for none: a line for each, with the
+// left no valid report, nil for none: a line for each, with the
 // module that provides the reviewer's agent by rep, the report of the session's compose, or
 // the module of the workflow when rep has no such agent. The close gets the first one's
 // module.

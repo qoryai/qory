@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // The review after Verify is a review join in a run at write-no-push, see [joinsAsReview]:
@@ -111,6 +112,50 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		return nil, err
 	}
 	return p, nil
+}
+
+// continuedReview is what the review that the run from the run code r starts at reads, see
+// [startsAtReview]: the level of the run that ended in it, and steps, the workflow whose
+// before_session has the steps of the review after Verify, whose level is the run's. The
+// results of its steps were on the machine of the run that ended, so they run again.
+//
+// The review is one after Verify when the stage has a verification, or when its outputs
+// have the type. steps is then the workflow that wrote the newest verification. With none
+// stored, it is the first workflow of stage, the workflows of the run's stage, that has
+// before_session, and the round raises the finding that Verify stored no verification. Any
+// other review reads a pushed commit and no steps, at the documents' level. ok is false for
+// a review after Verify with no such workflow, and for another review in a run that is not
+// at write: it then starts as in a read run, and qory sends no verdict. The error is that of
+// the launch snapshot, which reads the same index next.
+func continuedReview(ctx context.Context, run openedRun, r *codeRun, workflows map[string]stack.Workflow, stage []string) (level, steps string, ok bool, err error) {
+	var v *runapi.Version
+	if hasRunAPI(run) && r.snapshot != nil && r.snapshot.Stage.ID != nil {
+		client, err := reviewClient(run)
+		if err != nil {
+			return "", "", false, err
+		}
+		index, err := client.Artifacts(ctx)
+		if err != nil && !featureOff(err) {
+			return "", "", false, startArtifactsFailed(err)
+		}
+		if err == nil {
+			v = newestOfType(index, verificationType, "", *r.snapshot.Stage.ID)
+		}
+	}
+	switch {
+	case v != nil && v.Writer.Workflow != nil:
+		steps = *v.Writer.Workflow
+	case v == nil && slices.Contains(r.writtenTypes(), verificationType):
+		if i := slices.IndexFunc(stage, func(name string) bool { return workflows[name].BeforeSession != nil }); i >= 0 {
+			steps = stage[i]
+		}
+	case v == nil:
+		return r.access, "", r.access == stack.AccessWrite, nil
+	}
+	if workflows[steps].BeforeSession == nil {
+		return "", "", false, nil
+	}
+	return stack.LowerAccess(r.access, (&stack.Stack{Workflows: workflows}).AccessOf(steps)), steps, true, nil
 }
 
 // markedMember is the member of t whose x-qory-fill mark is mark, "" for none.

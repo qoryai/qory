@@ -194,7 +194,7 @@ func TestARealWalledCodexContinuationResumesInItsFreshHome(t *testing.T) {
 	atGateway(t)
 	codeReal = true
 	t.Cleanup(func() { codeReal = false })
-	ctl := startResumeControl(t)
+	ctl := startResumeControl(t, pausedRollout)
 	r := runFromCodeLinks(t, func(string) []string {
 		machineConfig(t, "harness:\n  launch:\n    codex:\n      command: /usr/local/bin/codex\n")
 		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),

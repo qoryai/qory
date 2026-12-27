@@ -41,8 +41,9 @@ type resumeControl struct {
 }
 
 // startResumeControl starts a [resumeControl] and has the gateway of [codeAtGateway] take
-// each run's configuration from it, for the rest of the test.
-func startResumeControl(t *testing.T) *resumeControl {
+// each run's configuration from it, for the rest of the test. path is the transcript's path
+// in the paused run.
+func startResumeControl(t *testing.T, path string) *resumeControl {
 	t.Helper()
 	key, signer := newKey(t), newKey(t)
 	store, err := receiver.OpenFile(filepath.Join(t.TempDir(), "received.jsonl"))
@@ -66,7 +67,7 @@ func startResumeControl(t *testing.T) *resumeControl {
 			return []byte(doc), digest(doc)
 		},
 		RunConfiguration: func(receiver.Run) ([]byte, string, *receiver.Refusal) {
-			doc := `{"version":1,"resume":{"run_id":"` + pausedRunID + `","session_id":"` + pausedSessionID + `","path":"` + pausedRollout + `"}}`
+			doc := `{"version":1,"resume":{"run_id":"` + pausedRunID + `","session_id":"` + pausedSessionID + `","path":"` + path + `"}}`
 			return []byte(doc), digest(doc), nil
 		},
 	}

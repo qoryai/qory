@@ -210,14 +210,16 @@ type reviewCfg struct {
 	// agent, when set, is the file of the agent code-reviewer in place of the module's.
 	agent string
 	// review, when set, is called with what the review session of each review join sees,
-	// after its agent ran, to write the session's reports and record its verdict.
+	// after its agent ran, to write the session's reports and record its verdict; nil has
+	// code-reviewer write [cleanReport].
 	review func(p *pushRepo, seen *reviewSeen)
 	// files are added to the files of the module.
 	files        map[string]string
 	findings     func(ctx context.Context) ([]byte, error)
 	postFindings func(ctx context.Context, body []byte) ([]byte, error)
-	// failed, when not 0, is the number of the session whose agent exits 7.
-	failed int
+	// failed, when not 0, is the number of the session whose agent exits 7, and paused that
+	// of the session that stops at the limit of its model key.
+	failed, paused int
 	// joined, when set, gets the spec of each session as it joins, before its agent runs.
 	joined func(spec session.SessionSpec)
 	// beforeRun, when set, is called with the run's repository once the run API and the
@@ -401,12 +403,33 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 			seen = joins[n-1].seen
 		}
 		mu.Unlock()
-		if cfg.review != nil && seen != nil {
+		switch {
+		case seen == nil:
+		case cfg.review != nil:
 			seen.checkout = d
 			cfg.review(p, seen)
+		default:
+			writeReport(t, seen, "code-reviewer", cleanReport)
 		}
-	}, failedIn(cfg.failed, results))
+	}, pausedIn(cfg.paused, failedIn(cfg.failed, results)))
 	return r, joins, p
+}
+
+// pausedIn is result with the session of the number n stopped at the limit of its model
+// key; result for n 0.
+func pausedIn(n int, result func() (*session.Result, error)) func() (*session.Result, error) {
+	if n == 0 {
+		return result
+	}
+	calls := 0
+	return func() (*session.Result, error) {
+		res, err := result()
+		calls++
+		if res != nil && calls == n {
+			res.State, res.Reason, res.ExitCode = event.StatePaused, event.ReasonModelKeyLimit, 143
+		}
+		return res, err
+	}
 }
 
 // failedIn is result with the session of the number n failed, exit 7; result for n 0.
