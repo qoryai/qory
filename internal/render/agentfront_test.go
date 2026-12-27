@@ -55,6 +55,22 @@ func agentFixture(t *testing.T, text string, extra map[string]string, tiers map[
 	return res
 }
 
+// refusedEdit is the edit that a refusal in a stack with a review session has for the
+// entry key of module core, see [compose.RefuseEntries], and "" when err is not that
+// refusal of the entry alone.
+func refusedEdit(err error, key string) string {
+	kind, name, _ := strings.Cut(key, "/")
+	edit, ok := strings.CutPrefix(err.Error(), "Add these parts to the exclude of module core in qory-stack.yaml.\n"+
+		"  The parts are {"+kind+": ["+name+"]}.\n"+
+		"  The stack has a review session, and their frontmatter does not pass its checks.\n"+
+		"  Or, if you maintain the module, edit them:\n"+
+		"    "+key+": ")
+	if !ok || strings.Contains(edit, "\n") {
+		return ""
+	}
+	return edit
+}
+
 // agentWrite is one way to write the agent files of Claude Code: its name, what it
 // returns, and the files that it writes for the agent called name, relative to its folder.
 type agentWrite struct {
@@ -329,16 +345,15 @@ func TestEveryClaudeAgentHasItsNameOrStopsTheBuild(t *testing.T) {
 		"no frontmatter":          {"Body.\n", false},
 	} {
 		res := agentFixture(t, reviewer, map[string]string{"other.md": c.other}, nil)
-		path := agentPath(res, "other")
 		for _, w := range agentWrites(t) {
 			dir := t.TempDir()
 			err := w.run(res, dir)
-			want := "Set name to other in the agent " + path + ", or rename the file, then run again"
+			const want = "Set name to other, or rename the file."
 			if c.stop {
 				if err == nil {
 					t.Errorf("%s, %s: no error", name, w.name)
-				} else if line, _, _ := strings.Cut(err.Error(), "\n"); line != want {
-					t.Errorf("%s, %s: line 1 is %q, want %q", name, w.name, line, want)
+				} else if refusedEdit(err, "agents/other") != want {
+					t.Errorf("%s, %s: %v, want %q", name, w.name, err, want)
 				}
 				continue
 			}
@@ -413,14 +428,13 @@ func TestReviewerKeepsItsOtherKeys(t *testing.T) {
 func TestAgentWithASpacedFenceStopsTheBuild(t *testing.T) {
 	const reviewer = "---\nname: code-reviewer\ntools: Read\n---\n" + reviewerBody
 	res := agentFixture(t, reviewer, map[string]string{"other.md": "--- \ndescription: o\ntools: Read\n---\nBody.\n"}, nil)
-	path := agentPath(res, "other")
 	for _, w := range agentWrites(t) {
 		err := w.run(res, t.TempDir())
-		want := "Remove the spaces after --- on line 1 of the agent " + path + ", then run again"
+		const want = "Remove the spaces after --- on line 1."
 		if err == nil {
 			t.Errorf("%s: no error", w.name)
-		} else if line, _, _ := strings.Cut(err.Error(), "\n"); line != want {
-			t.Errorf("%s: line 1 is %q, want %q", w.name, line, want)
+		} else if refusedEdit(err, "agents/other") != want {
+			t.Errorf("%s: %v, want %q", w.name, err, want)
 		}
 	}
 }
@@ -478,6 +492,10 @@ func TestAnAgentWithAJavaScriptSpaceAfterTheFenceStopsTheBuild(t *testing.T) {
 				want := "Remove the spaces after --- on line 1 of the " + c.kind + " " + path + ", then run again"
 				if err == nil {
 					t.Errorf("%s, %s, %s: no error", name, c.kind, w.name)
+				} else if c.kind == "agent" {
+					if refusedEdit(err, "agents/other") != "Remove the spaces after --- on line 1." {
+						t.Errorf("%s, %s, %s: %v", name, c.kind, w.name, err)
+					}
 				} else if line, _, _ := strings.Cut(err.Error(), "\n"); line != want {
 					t.Errorf("%s, %s, %s: line 1 is %q, want %q", name, c.kind, w.name, line, want)
 				}
@@ -488,18 +506,19 @@ func TestAnAgentWithAJavaScriptSpaceAfterTheFenceStopsTheBuild(t *testing.T) {
 
 // TestAClaudeAgentHasOneFrontmatterForEveryReader checks the agents that are no reviewer:
 // one whose line 1 starts with --- and has more on it, one with a --- in its frontmatter
-// or in its name, and one whose entry name has a --- stop each writer with the fix on
-// line 1. A file with no frontmatter, one with two byte order marks in front of the fence
+// or in its name, and one whose entry name has a --- stop each writer with the edit in
+// the refusal. A file with no frontmatter, one with two byte order marks in front of the fence
 // and one with CRLF line ends build, and Claude Code reads the name that qory reads.
 func TestAClaudeAgentHasOneFrontmatterForEveryReader(t *testing.T) {
 	const reviewer = "---\nname: code-reviewer\ntools: Read\n---\n" + reviewerBody
-	line1 := func(path string) string { return "Write --- alone on line 1 of the agent " + path + ", then run again" }
-	inFront := func(path string) string {
-		return "Remove the --- from the frontmatter of the agent " + path + ", then run again"
-	}
+	const (
+		line1   = "Write --- alone on line 1."
+		inFront = "Remove the --- from the frontmatter."
+	)
 	for name, c := range map[string]struct {
 		file, text string
-		stop       func(path string) string
+		// stop is the edit that the refusal has, "" for a file that builds.
+		stop string
 	}{
 		"text after the fence":      {"other.md", "---x\ndescription: o\n---\nBody.\n", line1},
 		"four dashes":               {"other.md", "----\ndescription: o\n---\nBody.\n", line1},
@@ -508,24 +527,22 @@ func TestAClaudeAgentHasOneFrontmatterForEveryReader(t *testing.T) {
 		"a --- in a comment":        {"other.md", "---\n# ---\ndescription: o\n---\nBody.\n", inFront},
 		"a --- that ends it early":  {"other.md", "---\nx: [a,\nname: code-reviewer\n---]\nname: other\n---\nBody.\n", inFront},
 		"a --- in an escaped name":  {"o---x.md", "---\nname: \"o\\x2d--x\"\n---\nBody.\n", inFront},
-		"a --- in the entry name": {"o---x.md", "---\ndescription: o\n---\nBody.\n", func(path string) string {
-			return "Rename the agent " + path + " to a name with no ---, then run again"
-		}},
-		"no frontmatter":       {"other.md", "# Title\n\nBody.\n", nil},
-		"two byte order marks": {"other.md", "\ufeff\ufeff---\nname: code-reviewer\n---\nBody.\n", nil},
-		"CRLF line ends":       {"other.md", "---\r\ndescription: o\r\n---\r\nBody.\r\n", nil},
+		"a --- in the entry name": {"o---x.md", "---\ndescription: o\n---\nBody.\n",
+			"Rename to a name with no ---."},
+		"no frontmatter":       {"other.md", "# Title\n\nBody.\n", ""},
+		"two byte order marks": {"other.md", "\ufeff\ufeff---\nname: code-reviewer\n---\nBody.\n", ""},
+		"CRLF line ends":       {"other.md", "---\r\ndescription: o\r\n---\r\nBody.\r\n", ""},
 	} {
 		res := agentFixture(t, reviewer, map[string]string{c.file: c.text}, nil)
 		entry := strings.TrimSuffix(c.file, ".md")
-		path := agentPath(res, entry)
 		for _, w := range agentWrites(t) {
 			dir := t.TempDir()
 			err := w.run(res, dir)
-			if c.stop != nil {
+			if c.stop != "" {
 				if err == nil {
 					t.Errorf("%s, %s: no error", name, w.name)
-				} else if line, _, _ := strings.Cut(err.Error(), "\n"); line != c.stop(path) {
-					t.Errorf("%s, %s: line 1 is %q, want %q", name, w.name, line, c.stop(path))
+				} else if refusedEdit(err, "agents/"+entry) != c.stop {
+					t.Errorf("%s, %s: %v, want %q", name, w.name, err, c.stop)
 				}
 				continue
 			}
@@ -704,17 +721,17 @@ func TestAReviewerWithPathsBuilds(t *testing.T) {
 
 // TestAPermissionModeThatAReviewSessionDeniesStopsTheBuild checks that each writer stops
 // at an agent with permissionMode bypassPermissions in a stack with a review session,
-// with the fix on line 1, and writes an agent with plan.
+// with the edit in the refusal, and writes an agent with plan.
 func TestAPermissionModeThatAReviewSessionDeniesStopsTheBuild(t *testing.T) {
 	const reviewer = "---\nname: code-reviewer\ntools: Read\n---\n" + reviewerBody
 	res := agentFixture(t, reviewer, map[string]string{"other.md": "---\ndescription: o\npermissionMode: bypassPermissions\n---\nBody.\n"}, nil)
-	want := "Set permissionMode to default, dontAsk or plan in the agent " + agentPath(res, "other") + ", or remove it, then run again"
+	const want = "Set permissionMode to default, dontAsk or plan, or remove it."
 	for _, w := range agentWrites(t) {
 		err := w.run(res, t.TempDir())
 		if err == nil {
 			t.Errorf("%s: no error", w.name)
-		} else if line, _, _ := strings.Cut(err.Error(), "\n"); line != want {
-			t.Errorf("%s: line 1 is %q, want %q", w.name, line, want)
+		} else if refusedEdit(err, "agents/other") != want {
+			t.Errorf("%s: %v, want %q", w.name, err, want)
 		}
 	}
 	res = agentFixture(t, reviewer, map[string]string{"other.md": "---\ndescription: o\npermissionMode: plan\n---\nBody.\n"}, nil)

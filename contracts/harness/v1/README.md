@@ -2,12 +2,13 @@
 
 What `qory harness compose` reads and what it writes.
 
-## Fourteen files
+## Fifteen files
 
 | File | Lives in | Defines |
 |---|---|---|
 | `qory-stack.yaml` | a directory that `extends` or `-f` selects; an ancestor directory covering several repositories; the root of the harness repository that delivers it | a stack delivered to be extended: the ordered modules, the excludes, what a checkout extending it may add and the runtimes and models it is written for |
-| `qory-module.yaml` | the root of a module | the module: its name, its variants per runtime, the variables it exports |
+| `qory-module.yaml` | the root of a module; a plugin needs none | the module: its name, its variants per runtime, the variables it exports |
+| `.claude-plugin/plugin.json` | a module that is a Claude Code plugin | the module's name and description (§A plugin) |
 | `process.yaml` | optional; the folder root of a module that `exports.modules` lists, which makes the module a factory | a process template: its name, summary and description, the workspace type, the exported stack its workflows run on, its `qory.process/v2` process document, and optionally the artifact types its workspaces use and the schema of a run's type settings. Every command that reads the configuration checks it; the compose does not read it (§Exports) |
 | a role contract | optional; a file of a module that declares an agents role, at the path that `roles.agents.<role>.contract` in the module's `qory-module.yaml` is set to | the parts an agent needs to fill the role: level-2 headings, front-matter keys, tools, a tier, and the form of its report (§The role contract). The compose checks every agent that fills the role against it; the harness's checks read the report's form |
 | `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for, the modules it appends and the workflow hooks it adds, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git`, `env` and `commands` (§The configuration) |
@@ -21,8 +22,9 @@ What `qory harness compose` reads and what it writes.
 | a verdict document | the file of a version of the artifact type `verdict`, which `qory run verdict` stores | a run's verdict, and its points: for `escalate` the points a person acts on, and for `changes-requested` what the next round fixes (§The verdict format). No compose reads it |
 | a review report | `report.json`, which one reviewer of a review round writes | the reviewer's findings on the reviewed commit, each blocking or non-blocking (§The review report format). No qory command reads it, and no compose reads it |
 
-Every module has a `qory-module.yaml`; it defines the module's name, and a directory
-without one is not a module. `qory.yaml` is optional: every setting has a default. It has
+Every module has a `qory-module.yaml`, a `.claude-plugin/plugin.json`, or both. One of them
+defines the module's name (§A plugin), and a directory with neither is not a module.
+`qory.yaml` is optional: every setting has a default. It has
 a second name, `harness.yaml`, read exactly as `qory.yaml` at every level, for a
 repository whose committed file does not mention the tool that reads it. Each file
 name is fixed, so a repository with several stacks has one directory per stack, each
@@ -209,7 +211,7 @@ schema is [config.schema.json](config.schema.json).
 | `name` | no | the stack's name in the report. Default: `owner/name` from the origin remote, else the directory name |
 | `description` | no | what the stack is for, copied into the report and printed by `qory harness inspect` |
 | `modules` | yes | ordered, at least one. Order decides the order of the instruction sections |
-| `modules[].name` | one of name and source | the module's name, the one its `qory-module.yaml` declares, one path segment. Alone, it is the address too: `<name>` under the modules directory of the repository the stack is in, `modules/` at its root unless the root's `qory.yaml` sets another under `exports.dir`, or the folder at `path` there when the root's `exports.modules` lists the name with a `path` (§Exports) |
+| `modules[].name` | one of name and source | the module's name, the one its `qory-module.yaml` or its `.claude-plugin/plugin.json` declares, one path segment. Alone, it is the address too: `<name>` under the modules directory of the repository the stack is in, `modules/` at its root unless the root's `qory.yaml` sets another under `exports.dir`, or the folder at `path` there when the root's `exports.modules` lists the name with a `path` (§Exports) |
 | `modules[].source` | one of name and source | `{path: <dir>}`, relative to the stack file; or `{git: <url>, ref: <tag, branch or commit>}` with an optional `path` to the module's directory inside the repository (§Sources); or a module the repository exports, `{git: <url>, ref: <ref>, module: <name>}` or `{path: <repository>, module: <name>}` (§Exports). Alone, the module's name is its manifest's; with a name, the manifest must declare that name |
 | `modules[].exclude` | no | what of this module is left out; everything else is composed, or, beside `only`, everything the `only` takes. Entries by kind, `skills`, `agents`, `commands`, `output-styles`, `hooks`, `mcp`, `files`, each a list of names; the three merged parts, `instructions: true` for the module's `AGENTS.md`, `settings` and `env` as `true` for all of it or a list, of `<runtime>/<file>` fragments and of variable names. Not with `only` |
 | `modules[].only` | no | the only things of this module that are composed, with the same keys as `exclude`, plus what the listed entries require from this module (`requires` in its manifest, followed transitively). Everything else is left out: a kind not listed contributes no entry beyond those, a part not listed is left out. `only: {skills: [deploy]}` is the deploy skill, what it needs, and nothing else. An `exclude` beside it lists entries the `only` brought in, to leave them out after all; a requirement left out that way has to come from another module (rule 4). It lists no part, and nothing the `only` lists |
@@ -303,18 +305,14 @@ checkout appends:
   provides.agents from module typescript, or use a base that allows agents.` and `The
   base's extending.kinds is [skills].` on the next line. A base without the block is closed to extension.
 - An entry of an appended module that collides with a base entry fails with status 3.
-  The message lists that one entry and nothing else of the base. For a base module the
-  base lists by `name` or by an export, `qory harness compose` prints `Module <module>
-  belongs to the base stack <name>@<pin>.`, and under `Fix` the entry to write in
-  `qory.yaml`, under `harness.modules`, or `Replace the entry of module <module> with:`
-  when `qory.yaml` lists the module already. The error's text, which the fixtures contain
-  (§Composition rules), has the exclude line for the base module and `write the exclude
-  for a module of the base stack <name>@<pin> in qory.yaml, under harness.modules`. For a
-  base module the base lists by a path or a git source alone, which `qory.yaml` cannot
-  list, `qory harness compose` prints `It belongs to the base stack <name>@<pin>; rename
-  yours.`, and the error's text starts `Rename your <kind>/<name>.`, then has the lines `<n> modules
-  provide <kind>/<name>: <module>@<pin>, …` and `<kind>/<name> belongs to the base stack
-  <name>@<pin>.`
+  The message lists that one entry and nothing else of the base. `qory harness compose`
+  prints, under `Fix`, the `exclude` that leaves the entry out of the appended module, to
+  write in `qory.yaml`, under `harness.modules`. For a base module the base lists by `name`
+  or by an export, it also prints `Module <module> belongs to the base stack <name>@<pin>.` To
+  keep the appended module's entry, exclude the base's (above), which takes a base module
+  that the base lists by `name` or by an export. The error's text, which the fixtures
+  contain (§Composition rules), has the exclude line for the appended module and `write the
+  exclude in qory.yaml, under harness.modules`.
 - Both stacks' `extensions` go into the report, merged by top-level key: a key the
   checkout sets replaces the base's value whole, and a key it leaves alone stays the
   base's. Nothing under a key is merged.
@@ -610,8 +608,8 @@ The section lists what a consumer selects by name: `module: <name>` in a module'
 and `stack: <name>` in `extends` select only a listed name. The `path` of a git source
 selects any folder of the repository, listed or not (§Sources). Each export is one
 directory: `stacks/<name>` containing a `qory-stack.yaml`, `modules/<name>` containing a
-`qory-module.yaml`. A module entry may instead be a map `{name: <name>, path: <path>}`: the
-module is read from `modules/<path>`, and a consumer still selects it by `<name>`. `path`
+`qory-module.yaml` or a `.claude-plugin/plugin.json`. A module entry may instead be a map
+`{name: <name>, path: <path>}`: the module is read from `modules/<path>`, and a consumer still selects it by `<name>`. `path`
 is relative to the modules directory, separates its folders with one `/`, does not end
 with `/`, and has no `.` or `..` folder; the map has the keys `name` and `path` and no
 other. A folder that
@@ -627,8 +625,8 @@ and the section agree on one layout.
 
 A name is one path segment, listed once, whether or not its entry sets a `path`. `qory config` prints the section, and every
 command that reads the configuration checks that each export is there: a listed stack
-whose directory contains no `qory-stack.yaml`, or a module without its `qory-module.yaml`,
-is refused with the directory in the message, so the section cannot go stale unnoticed in
+whose directory contains no `qory-stack.yaml`, or a module with neither
+`qory-module.yaml` nor `.claude-plugin/plugin.json`, is refused with the directory in the message, so the section cannot go stale unnoticed in
 the
 repository that owns it. A section elsewhere than the repository root, in the machine's
 file or an ancestor's, is read and left out: an export is a repository's. A consumer that
@@ -1727,7 +1725,7 @@ install that fails runs no command, so the step has no `output/`.
 ```yaml
 # qory-module.yaml
 apiVersion: qory.dev/v1alpha1
-name: nextjs                     # the module's name: modules/nextjs in the composed tree
+name: nextjs                     # the module's name: modules/nextjs in the composed tree; none beside a plugin.json
 description: Next.js 15 conventions and the e2e skill
 variants:
   default: claude                # the variant a runtime gets when no variant is named for it, or `fail`
@@ -2205,13 +2203,14 @@ process.yaml                     a factory's process template, checked when expo
 <anything else>                  the module's other files, reached as $QORY_HARNESS_HOME/modules/<name>/<path>
 ```
 
-A folder below the module's top that contains a `qory-module.yaml` is another module, such
-as one that `exports.modules` lists with a `path` inside this module's folder. When the
+A folder below the module's top that contains a `qory-module.yaml` or a
+`.claude-plugin/plugin.json` is another module, such as one that `exports.modules` lists
+with a `path` inside this module's folder. When the
 home contains a copy of the module, the copy leaves that folder out, and the folder's
 files do not count against the copy's limit of 10,000 entries. A stack composes the
 nested module only when the stack selects the nested module, by its name or by a source
 whose `path` is the nested module's folder. The home then holds the nested module at
-`modules/<name>`, with the name that the nested module's `qory-module.yaml` declares. A
+`modules/<name>`, with the name that the nested module declares. A
 home that links to the outer module's folder instead of copying it shows the whole folder,
 the nested module's folder included.
 
@@ -2349,6 +2348,50 @@ module core.`, with `hooks/scripts is a directory, and a hook is one file.` and 
 its helpers at $QORY_HARNESS_HOME/modules/core/<path>.` on the next two lines.
 
 The schema is [module.schema.json](module.schema.json).
+
+### A plugin
+
+A folder with `.claude-plugin/plugin.json` is a Claude Code plugin, and a module as it is.
+`plugin.json` defines the module's `name`, one path segment of printable characters, and
+its `description`.
+
+| In the folder | What the compose reads |
+|---|---|
+| `qory-module.yaml` alone | the layout of a module (§The module manifest) |
+| `plugin.json` alone | the plugin's layout. `AGENTS.md`, `settings/`, `files/` and `mcp/` are files for the plugin's developers, not parts |
+| both | both layouts. A `name` or a `description` in `qory-module.yaml` fails the compose with `Remove name from qory-module.yaml.` |
+
+The plugin's layout:
+
+| Part | What it becomes |
+|---|---|
+| `skills/<name>/SKILL.md`, `agents/<name>.md`, `commands/<name>.md`, `output-styles/<name>.md` | an entry of the same kind |
+| `.mcp.json`, with or without the key `mcpServers` around the servers | one `mcp` entry per server |
+| the key `hooks` of `hooks/hooks.json` | a part of the module's `settings/claude/settings.json`, and an `exclude` or an `only` lists it as `settings: [claude/settings.json]`. The other files in `hooks/` are the module's files and no entries, and may be in folders |
+| `${CLAUDE_PLUGIN_ROOT}` in a document of an entry, a server or a hook | the path of `modules/<name>` in the home. A hook's command also has it as an environment variable. |
+| `lspServers`, `userConfig`, `skills`, `agents`, `commands`, `outputStyles`, `hooks` or `mcpServers` in `plugin.json`, `modules` in `hooks/hooks.json`, and the folder `workflows/` | not read. The compose prints one `skipped` row that lists them |
+
+Every other key of `plugin.json` is ignored. A server that no runtime could start fails the
+compose after the excludes, with the `exclude` that leaves it out.
+
+A plugin with `plugin.json` alone has no place for the rules that let a run use its
+entries. The compose adds them to `permissions.allow` of the module's
+`settings/claude/settings.json`: `Skill(harness:<name>)` for a skill or a command, and
+`Agent(harness:<name>)` for an agent. It adds them after the excludes, for the entries it
+composes from the plugin alone. A skill or a command with the name of another module's
+skill or command gets no rule, since one rule covers both, and neither does a name with
+`*`, `(` or `)`. A plugin that a checkout adds to a base stack gets the rules when the
+base's `extending.settings` allows `permissions.allow`.
+
+A base stack takes no hooks and no servers from a checkout's module (§Extending a stack).
+A plugin with one fails the compose, and the message has the exclude to write:
+
+```
+Add these parts to the exclude of module acme-notes in qory.yaml.
+  The parts are {mcp: [notes], settings: [claude/settings.json]}.
+  Module acme-notes ships mcp/notes, hooks in hooks/hooks.json.
+  The base stack base@working-tree lets an extending module ship skills, agents, commands.
+```
 
 ### The role contract
 

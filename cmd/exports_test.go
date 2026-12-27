@@ -216,7 +216,7 @@ func TestConfigPrintsAModuleExportedWithAPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = run(t, "config")
-	if want := "exports.modules lists nextjs, and modules/software-factory/plugins/nextjs contains no qory-module.yaml."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := "exports.modules lists nextjs, and modules/software-factory/plugins/nextjs contains neither qory-module.yaml nor .claude-plugin/plugin.json."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("a missing module: err = %v, exit %d; want %q", err, cmd.ExitCode(err), want)
 	}
 }
@@ -297,7 +297,7 @@ func TestConfigPrintsThePublishersExports(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = run(t, "config")
-	if want := "Add qory-module.yaml to the directory of an export, or remove the export from exports.modules.\n  exports.modules lists extra, and harness/modules/extra contains no qory-module.yaml."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module, or remove its export.\n  exports.modules lists extra, and harness/modules/extra contains neither qory-module.yaml nor .claude-plugin/plugin.json."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("a stale list: err = %v, exit %d; want %q", err, cmd.ExitCode(err), want)
 	}
 }

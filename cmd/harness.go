@@ -1430,6 +1430,7 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	if baseErr != nil {
 		skippedConfig = append(skippedConfig, [2]string{"skipped", "worktree.base  (" + exports.HideValueError(baseErr, conf.Worktree.Base).Error() + "; the report lists no base)"})
 	}
+	skippedConfig = append(skippedConfig, pluginRows(res)...)
 	skippedConfig = append(skippedConfig, effortRows...)
 	skippedConfig = append(skippedConfig, tierRows(res, all, at.root)...)
 	skippedConfig = append(skippedConfig, untrustedHookRows(res, all, at.home)...)
@@ -1511,6 +1512,17 @@ func resolvedRows(res *compose.Result, u *ui.UI) ([][2]string, []string) {
 		u.Warn("%s", w)
 	}
 	return rows, warnings
+}
+
+// pluginRows are a row per plugin with parts that qory does not read, which names them.
+func pluginRows(res *compose.Result) [][2]string {
+	var rows [][2]string
+	for _, m := range res.Modules {
+		if len(m.Unread) > 0 {
+			rows = append(rows, [2]string{"skipped", strings.Join(m.Unread, ", ") + " of module " + accesskey.ShownName(m.Name, false) + "  (qory does not read these parts of a plugin)"})
+		}
+	}
+	return rows
 }
 
 // ownFileRows are the rows for the checkout's own qory.yaml under extends: what the
@@ -2208,7 +2220,7 @@ func collisionFile(e *compose.CollisionError) string {
 }
 
 // printCollision prints what happened, the modules involved, and the stack lines that
-// resolve it by keeping the last module that ships each entry. A base module's lines
+// resolve it, see [compose.CollisionError.Suggest]. A base module's lines
 // are the whole entry to write in qory.yaml, with the exclude qory.yaml lists for it.
 func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named) {
 	for _, c := range e.Collisions {
@@ -2244,8 +2256,8 @@ func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named) {
 	u.Blank()
 	u.Heading("Fix")
 	where := "qory-stack.yaml"
-	for _, l := range modules {
-		if e.InBase[l] {
+	for _, c := range e.Collisions {
+		if c.Base != "" {
 			where = collisionFile(e) + ", under harness.modules"
 		}
 	}

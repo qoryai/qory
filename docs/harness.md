@@ -62,7 +62,8 @@ compose. The stack selects which one to keep. Nothing wins by coming last.
          source: {path: ./harness}
    ```
 
-   Every module has a `qory-module.yaml`. It defines the module's name.
+   Every module has a `qory-module.yaml`, which defines the module's name, or is a
+   [Claude Code plugin](#add-a-claude-code-plugin).
 
 2. Compose it:
 
@@ -126,6 +127,39 @@ set those. The compose prints a `read` row with what it took from the file, and 
 read     qory.yaml  (target claude opus, 1 module, 12 extensions, worktree.base main)
 ignored  qory.yaml: harness.model, env  (under extends, only ~/.config/qory/qory.yaml and the files above the checkout set these)
 ```
+
+## Add a Claude Code plugin
+
+A folder with `.claude-plugin/plugin.json` is a module as it is. List it as you list any
+other module, under the name in its `plugin.json`:
+
+```yaml
+harness:
+  modules:
+    - name: acme-notes
+      source: {git: https://code.example.com/acme/plugins, ref: v1.2.0, path: plugins/acme-notes}
+```
+
+The compose takes the plugin's skills, agents, commands and output styles, the servers of
+its `.mcp.json` and the hooks of its `hooks/hooks.json`. It lets a run use the skills,
+commands and agents it composes from the plugin. A `skipped` row lists the parts that qory
+does not read, such as `lspServers`.
+
+Under `extends`, your modules add no servers and no hooks. For a plugin that has them, the
+compose stops and prints the `exclude` to write:
+
+```yaml
+    - name: acme-notes
+      source: {git: https://code.example.com/acme/plugins, ref: v1.2.0, path: plugins/acme-notes}
+      exclude: {mcp: [notes], settings: [claude/settings.json]}
+```
+
+In a stack with a `review_group`, the compose also refuses a skill, a command or an agent
+whose frontmatter its checks do not take, such as a skill with `allowed-tools: Bash`, and
+prints the `exclude` in the same way.
+
+The rules are in [the contract's section on a
+plugin](../contracts/harness/v1/README.md#a-plugin).
 
 ## Publish stacks and modules
 
@@ -405,10 +439,27 @@ a new line, and a byte order mark inside the frontmatter, which makes yaml.v3 sk
 first character of each line; qory checks the lines at line feeds alone. One byte order
 mark before the `---` of line 1 stays allowed.
 
+In a stack with a `review_group`, a skill, a command or an agent on Claude Code whose
+frontmatter does not pass the checks of this section stops the build. One refusal has every
+such part of a module, with the `exclude` that leaves them out and the edit of each:
+
+```
+Add these parts to the exclude of module acme-notes in qory.yaml.
+  The parts are {commands: [note], skills: [draft]}.
+  The stack has a review session, and their frontmatter does not pass its checks.
+  Or, if you maintain the module, edit them:
+    commands/note: Set allowed-tools to Read, Grep or Glob, or remove it.
+    skills/draft: Remove the key user-invocable.
+```
+
+This section writes each edit with the file's path. Only a reviewer, which the review
+session needs, is refused alone, with its path and no `exclude`.
+
 In a stack with a `review_group`, the frontmatter of every skill and command on Claude
 Code, notes included, sets only the keys `name`, `description`, `argument-hint`, `paths`,
-`notes_for` and `allowed-tools`. Claude Code adds the tools of `allowed-tools` to the
-allow rules of the session once the skill runs, so `allowed-tools` lists only `Read`,
+`notes_for`, `license`, `version`, `compatibility` and `allowed-tools`. Claude Code adds
+the tools of `allowed-tools` to the allow rules of the session once the skill runs, so
+`allowed-tools` lists only `Read`,
 `Grep` and `Glob`. Any other key, such as `context`, `agent` or `hooks`, stops the build
 with `Remove the key <key> from the skill <path>, then run again`, or `command` in place of
 `skill`. Another tool in `allowed-tools` stops it with `Set allowed-tools to Read, Grep or
@@ -433,13 +484,15 @@ such as U+2028 or a byte order mark, stops it with `Remove the character U+<hex>
 <n> of the skill <path>, then run again`, as for an agent. An
 `allowed-tools` that qory reads from no plain `allowed-tools:` line, such as a quoted key
 with an escape, stops it with `Write allowed-tools: once, plain, at the start of a line
-in the skill <path>, then run again`. `name` and `description` are strings, and
+in the skill <path>, then run again`. `name`, `description`, `license` and
+`compatibility` are strings, `version` is a string or a number, and
 `argument-hint`, `paths` and `notes_for` strings or lists of strings. qory reads an
 `argument-hint` on the line of its key as text, so `argument-hint: [file] [--verbose]`
 builds; only an `argument-hint` on the lines after its key has a type. A value of another
 type, such as a map, stops the build
 with `Set <key> to a string in the skill <path>, then run again`, or `a string or a list
-of strings` for `argument-hint`, `paths` and `notes_for`.
+of strings` for `argument-hint`, `paths` and `notes_for`, or `a string or a number` for
+`version`.
 
 The step that writes the agent files of Claude Code stops with `Compose the reviewer agent
 <path> for a runtime that can deny it commands, then run again` when it writes a reviewer
@@ -602,9 +655,8 @@ The rules:
 - An entry the delivered module does not compose fails the compose, `Remove skills/x
   from the exclude of module core in qory.yaml.`.
 
-Without the exclude, the two skills collide. The compose fails, exit 3, and prints the
-entry to write. When `qory.yaml` lists the module already, it prints the whole entry to
-replace it with.
+Without the exclude, the two skills collide, and the compose fails, exit 3. Its example
+keeps the delivered skill and has the `exclude` for `app`.
 
 ### Add a step to a delivered workflow
 

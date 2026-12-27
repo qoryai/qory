@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "acme-notes-server"
+    }
+  }
+}

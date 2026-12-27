@@ -238,6 +238,8 @@ type documentRefs struct {
 	paths []string
 	// note is a skill's note, nil for a skill without notes_for.
 	note *Note
+	// pluginRoot is whether a document contains [PluginRoot].
+	pluginRoot bool
 }
 
 // references reads every document of e and returns what they reference, as sorted keys,
@@ -286,6 +288,7 @@ func references(root string, e Entry) (documentRefs, error) {
 				out.note.Err = exports.AtPath(shown, out.note.Err)
 			}
 		}
+		out.pluginRoot = out.pluginRoot || bytes.Contains(data, []byte(PluginRoot))
 		keys, err := References(string(data))
 		if err != nil {
 			return out, exports.AtPath(shown, err)

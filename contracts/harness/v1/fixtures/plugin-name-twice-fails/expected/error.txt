@@ -1,0 +1,3 @@
+Remove name from qory-module.yaml.
+  .claude-plugin/plugin.json defines the module's name.
+  The manifest is modules/acme-notes/qory-module.yaml.

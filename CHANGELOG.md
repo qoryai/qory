@@ -8,6 +8,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Upgrading
 
+- Remove `name` and `description` from the `qory-module.yaml` of a module that also has a
+  `.claude-plugin/plugin.json`. That file defines both.
 - Where `wall.helper` is set, point it at the Linux build of this release. A walled run
   that has variables to unset, as every run of Claude Code has, starts its launch through
   a step of that build; an earlier release's build does not have the step, so with one
@@ -30,6 +32,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A Claude Code plugin is a module: a module's source may lead to a folder with
+  `.claude-plugin/plugin.json`. The compose reads the plugin's skills, agents, commands,
+  output styles, servers and hooks, and lets a run use the skills, commands and agents. See
+  Add a Claude Code plugin in `docs/harness.md`.
 - `contracts/harness/v1/verification.schema.json`: a file in `proof` may have `at`, where
   the film shows the result, in seconds from the start of the film.
 - An image with `docker: true` can have `runtime: runc` where qory and its Docker engine
@@ -1743,6 +1749,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- In a stack with a `review_group`, a skill or a command may set `license`, `version` and
+  `compatibility`. One refusal has every skill, command and agent of a module whose
+  frontmatter the stack does not take, with the `exclude` that leaves them out.
+- When a module that `qory.yaml` adds has an entry of the stack it extends, the example
+  excludes the added module's entry, not the stack's, also when the stack lists its module
+  by a path or a git source alone.
+- A harness with hooks does not compose into a folder whose path has `"`, `$` or a backtick.
+  Before, a shell ran `$(id)` in such a path at the next hook. Move or rename the folder.
 - A walled run of Claude Code also removes the image's values of `GIT_SSL_CAINFO`,
   `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `AWS_CA_BUNDLE`, and of the variables that
   `wall.ca_env` and `wall.ca_trust` list. The values the wall sets stay. Before, the image's

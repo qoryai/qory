@@ -24,9 +24,9 @@ import (
 	"github.com/qoryai/qory/internal/stack"
 )
 
-// ManifestName is the manifest's file name at the module root. Every module has one; it
-// defines the module's name.
-const ManifestName = "qory-module.yaml"
+// ManifestName is the manifest's file name at the module root. It defines the module's
+// name, unless the folder is a plugin, whose [exports.PluginFileName] does.
+const ManifestName = exports.ModuleFileName
 
 // InstructionsName is the module's instruction file, read by every runtime.
 const InstructionsName = "AGENTS.md"
@@ -36,8 +36,15 @@ const InstructionsName = "AGENTS.md"
 // kind.
 type Variant map[string]string
 
-// Manifest is one qory-module.yaml, validated.
+// Manifest is what a module's folder declares, validated: its qory-module.yaml, its
+// .claude-plugin/plugin.json, or both.
 type Manifest struct {
+	// Plugin is set for a folder with .claude-plugin/plugin.json, which then defines the
+	// name and the description. PluginOnly is set when the folder has no qory-module.yaml:
+	// every other field is empty then, and [Read] reads the plugin's layout alone.
+	Plugin, PluginOnly bool
+	// unread are the keys of plugin.json that qory does not read, see [Module.Unread].
+	unread []string
 	// APIVersion is the format the manifest is read as, [stack.APIVersion].
 	APIVersion string `yaml:"apiVersion"`
 	// RetiredAPIVersion is the apiVersion the file declared when it is a retired
@@ -133,6 +140,14 @@ type SubmitProgram struct {
 	// Command is the program and its arguments. The program is a path inside the module,
 	// relative to its root, cleaned, with no .. part.
 	Command []string
+}
+
+// NameFile is the file that defines the module's name, relative to the module root.
+func (m *Manifest) NameFile() string {
+	if m.Plugin {
+		return exports.PluginFileName
+	}
+	return ManifestName
 }
 
 // InsideModule reports whether path is a relative path that stays inside the module:
@@ -242,6 +257,9 @@ type Entry struct {
 	// Note is the note a skill is, read from its SKILL.md frontmatter keys notes_for and
 	// paths; nil for a skill without notes_for and for every other kind.
 	Note *Note
+	// PluginRoot is set for an entry of a plugin with [PluginRoot] in one of its documents,
+	// which a renderer replaces with the module's folder in the home.
+	PluginRoot bool
 }
 
 // Note is a skill that carries knowledge for the agents that fill some roles, a note that a
@@ -281,6 +299,14 @@ type Module struct {
 	MCP map[string]map[string]any
 	// Instructions is the absolute AGENTS.md path, or "" when the module ships none.
 	Instructions string
+	// Hooks is the value of the key hooks of a plugin's hooks/hooks.json, which is a part of
+	// the module's Claude Code settings, see [PluginSettings], and HooksFile the absolute
+	// path of that file; nil and "" for a module without one.
+	Hooks     map[string]any
+	HooksFile string
+	// Unread are the parts of a plugin that qory does not read, each as a person finds it: a
+	// key of its plugin.json, or "modules in hooks/hooks.json". Nil for none.
+	Unread []string
 }
 
 // readRequirement reads one requires item, the item at index i of the list: the entry it
@@ -374,9 +400,11 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // splits the list at spaces.
 var folderName = regexp.MustCompile(`^\.*[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
-// ReadManifest reads and validates qory-module.yaml at dir. A directory without one is
-// not a module, and the error states that and contains the directory, because a source
-// that points at the wrong directory is the mistake this catches.
+// ReadManifest reads and validates qory-module.yaml at dir, or the
+// .claude-plugin/plugin.json of a plugin, or both. A directory with neither is not a
+// module, and the error states that and contains the directory, because a source that
+// points at the wrong directory is the mistake this catches. With both, plugin.json
+// defines the name and the description, and either one in qory-module.yaml is an error.
 //
 // These are errors: an unknown field, an apiVersion other than [stack.APIVersion] or a
 // retired spelling of it, a missing name, a default that selects something other than
@@ -410,17 +438,49 @@ var folderName = regexp.MustCompile(`^\.*[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 // twice are errors. Whether the entry is one the module ships is [Read]'s check, since
 // the entries are read then. The result is keyed <kind>/<name> with sorted values.
 func ReadManifest(dir string) (*Manifest, error) {
-	data, err := os.ReadFile(filepath.Join(dir, ManifestName))
-	return parseManifest(dir, data, err)
+	return readManifest(dir, func(name string) ([]byte, error) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		data, err := os.ReadFile(path)
+		if err == nil && name == exports.PluginFileName {
+			if out := linkOut(name, inside(dir, path)); out != nil {
+				return nil, out
+			}
+		}
+		return data, err
+	})
 }
 
 // ReadManifestIn is [ReadManifest] for the module directory dir opened as root: it reads
-// qory-module.yaml through root, so the file comes from the directory root was opened
-// at, even when a link on the way to dir leads elsewhere since. dir is what the errors
-// print.
+// each file through root, so the file comes from the directory root was opened at, even
+// when a link on the way to dir leads elsewhere since. dir is what the errors print.
 func ReadManifestIn(root *os.Root, dir string) (*Manifest, error) {
-	data, err := root.ReadFile(ManifestName)
-	return parseManifest(dir, data, err)
+	return readManifest(dir, func(name string) ([]byte, error) { return root.ReadFile(filepath.FromSlash(name)) })
+}
+
+// readManifest is the manifest of the module directory dir, whose files read reads by
+// their path relative to dir.
+func readManifest(dir string, read func(name string) ([]byte, error)) (*Manifest, error) {
+	own, ownErr := read(ManifestName)
+	data, err := read(exports.PluginFileName)
+	missing := map[string]bool{ManifestName: errors.Is(ownErr, os.ErrNotExist), exports.PluginFileName: errors.Is(err, os.ErrNotExist)}
+	path := filepath.Join(dir, filepath.FromSlash(exports.PluginFileName))
+	switch _, refused := err.(*exports.Refusal); {
+	case !exports.IsModule(func(name string) bool { return !missing[name] }):
+		return nil, exports.Refuse("Add "+ManifestName+" or "+exports.PluginFileName+" to the module's folder.",
+			exports.HidePath(dir)+" has neither, and one of them defines the module's name.",
+			"If the module is in a folder inside the repository, set path of its source to that folder.")
+	case missing[exports.PluginFileName]:
+		return parseManifest(dir, own, ownErr, nil)
+	case refused:
+		return nil, err
+	case err != nil:
+		return nil, exports.ReadErrorOf(exports.PluginFileName+" of "+exports.ModulePlace, path, err)
+	}
+	plugin, err := readPluginManifest(exports.HidePath(path), data)
+	if err != nil || missing[ManifestName] {
+		return plugin, err
+	}
+	return parseManifest(dir, own, ownErr, plugin)
 }
 
 // CausedRefusal is a [exports.Refusal] that unwraps to the error that caused it, so a caller
@@ -476,13 +536,10 @@ func deniedEnv(name, shown string) (string, error) {
 }
 
 // parseManifest is the manifest of the module directory dir in data, the bytes a read of
-// its qory-module.yaml returned, or the refusal of err, that read's error.
-func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
+// its qory-module.yaml returned, or the refusal of err, that read's error. plugin is what
+// the folder's plugin.json declares, nil for a folder without one.
+func parseManifest(dir string, data []byte, err error, plugin *Manifest) (*Manifest, error) {
 	path := filepath.Join(dir, ManifestName)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, exports.Refuse("Add "+ManifestName+" to the module directory.",
-			fmt.Sprintf("%s has no %s, and a module has one that defines its name.", exports.HidePath(dir), ManifestName))
-	}
 	// The directory of a module listed by name is that name, which the errors print as
 	// exports.HidePath prints it.
 	if err != nil {
@@ -507,10 +564,17 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	if err != nil {
 		return nil, exports.HideValueError(exports.AtPath(path, err), "")
 	}
-	if raw.Name == "" {
+	m := &Manifest{APIVersion: current, Name: raw.Name, Description: raw.Description}
+	switch {
+	case plugin != nil && raw.Name != "":
+		return nil, refuse("Remove name from "+ManifestName+".", exports.PluginFileName+" defines the module's name.")
+	case plugin != nil && raw.Description != "":
+		return nil, refuse("Remove description from "+ManifestName+".", exports.PluginFileName+" defines the module's description.")
+	case plugin != nil:
+		m.Plugin, m.Name, m.Description, m.unread = true, plugin.Name, plugin.Description, plugin.unread
+	case raw.Name == "":
 		return nil, refuse("Add name to "+ManifestName+".", "A manifest defines the module's name.")
 	}
-	m := &Manifest{APIVersion: current, Name: raw.Name, Description: raw.Description}
 	if current != raw.APIVersion {
 		m.RetiredAPIVersion = raw.APIVersion
 	}
@@ -868,6 +932,11 @@ func names(v map[string]Variant) string {
 // settings/ at the module root, which no variant redirects, and AGENTS.md from the root
 // as well. A path inside the module that an error prints, and the path in an error of the
 // file system, are printed as [exports.HidePath] prints them.
+//
+// A plugin's servers and hooks are read from its .mcp.json and hooks/hooks.json, see
+// [Module.Hooks]. With a hooks/hooks.json, the other files in hooks/ are no entries. Of a
+// module that is a plugin alone, [Manifest.PluginOnly], hooks/, mcp/, files/, settings/
+// and AGENTS.md are not parts and are not read.
 func Read(name, dir string, m *Manifest, variant string) (*Module, error) {
 	return ReadWith(name, dir, m, variant, os.ReadFile)
 }
@@ -924,22 +993,33 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 		}
 		l.Entries = append(l.Entries, es...)
 	}
-	hooks, err := readHooks(shown, dirs["hooks"], filepath.Join(abs, dirs["hooks"]))
-	if err != nil {
-		return nil, fail(err)
+	plugin, pluginOnly := m != nil && m.Plugin, m != nil && m.PluginOnly
+	if !pluginOnly && !(plugin && dirs["hooks"] == "hooks" && hasPluginHooks(abs)) {
+		hooks, err := readHooks(shown, dirs["hooks"], filepath.Join(abs, dirs["hooks"]))
+		if err != nil {
+			return nil, fail(err)
+		}
+		l.Entries = append(l.Entries, hooks...)
 	}
-	l.Entries = append(l.Entries, hooks...)
-	servers, mcp, err := readMCP(dirs["mcp"], filepath.Join(abs, dirs["mcp"]), readFile)
-	if err != nil {
-		return nil, fail(err)
+	if !pluginOnly {
+		servers, mcp, err := readMCP(dirs["mcp"], filepath.Join(abs, dirs["mcp"]), readFile)
+		if err != nil {
+			return nil, fail(err)
+		}
+		l.Entries = append(l.Entries, servers...)
+		l.MCP = mcp
+		files, err := readFiles(dirs["files"], filepath.Join(abs, dirs["files"]))
+		if err != nil {
+			return nil, fail(err)
+		}
+		l.Entries = append(l.Entries, files...)
 	}
-	l.Entries = append(l.Entries, servers...)
-	l.MCP = mcp
-	files, err := readFiles(dirs["files"], filepath.Join(abs, dirs["files"]))
-	if err != nil {
-		return nil, fail(err)
+	if plugin {
+		l.Unread = slices.Clone(m.unread)
+		if err := readPlugin(l, readFile); err != nil {
+			return nil, fail(err)
+		}
 	}
-	l.Entries = append(l.Entries, files...)
 	for i, e := range l.Entries {
 		// at is the entry as an error prints it. A skill's name does not show its folder,
 		// which may be in a group or a variant's directory.
@@ -973,6 +1053,7 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 		l.Entries[i].In = refs.in
 		l.Entries[i].Paths = refs.paths
 		l.Entries[i].Note = refs.note
+		l.Entries[i].PluginRoot = plugin && refs.pluginRoot
 	}
 	sort.Slice(l.Entries, func(i, j int) bool {
 		if l.Entries[i].Kind != l.Entries[j].Kind {
@@ -1011,6 +1092,9 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 				return nil, exports.Errorf("%s\n  The requires of module %s lists %s, and the module does not ship it.", fix, shown, needed)
 			}
 		}
+	}
+	if pluginOnly {
+		return l, nil
 	}
 	l.Settings, err = readSettings(filepath.Join(abs, "settings"))
 	if err != nil {
@@ -1668,7 +1752,7 @@ var serverKeys = map[string]bool{"type": true, "command": true, "args": true, "e
 
 // readMCP lists mcp/<name>.json as MCP server entries named without the extension, and
 // returns each file's object by name. A file that is not one JSON object, or an object
-// [checkServer] refuses, is an error naming the file as the variant reads it; when the
+// [CheckServer] refuses, is an error naming the file as the variant reads it; when the
 // file does not parse, the message keeps the decoder's message, which names the offset. A
 // directory or a file of another extension is not a server. An error of the file system
 // prints its path as [exports.HideError] prints it.
@@ -1708,8 +1792,8 @@ func readMCP(rel, dir string, readFile func(string) ([]byte, error)) ([]Entry, m
 		if server == nil {
 			return nil, nil, jsonObjectRefusal(file, "The file contains null, which is no JSON object.")
 		}
-		if err := checkServer(file, server); err != nil {
-			return nil, nil, err
+		if fix, cause := CheckServer(server); fix != "" {
+			return nil, nil, exports.Refuse(fix, cause, "The file is "+file+" in "+exports.ModulePlace+".")
 		}
 		name := strings.TrimSuffix(it.Name(), ".json")
 		servers[name] = server
@@ -1721,47 +1805,47 @@ func readMCP(rel, dir string, readFile func(string) ([]byte, error)) ([]Entry, m
 	return es, servers, nil
 }
 
-// checkServer refuses a server object a runtime could not start, the same shapes
-// mcp.schema.json refuses: a key no runtime reads, no command and no url, both, a command
+// CheckServer returns the fix of a server object that a runtime could not start, and why it
+// is needed, "" and "" for one that qory takes. It finds the shapes that mcp.schema.json
+// refuses: a key no runtime reads, no command and no url, both, a command
 // or url that is not a non-empty string, a type outside stdio, http and sse, an args
 // element or an env or headers value that is not a string, a description that is not a
-// string. The refusal starts with its fix, and its last line has file, the path of the
-// server file in the module. A value the refusal prints is printed as [shownJSON] prints
-// it.
-func checkServer(file string, server map[string]any) error {
-	refuse := func(fix, cause string) error {
-		return exports.Refuse(fix, cause, "The file is "+file+" in "+exports.ModulePlace+".")
+// string. A nil server is a value that is no object. A value in the cause is printed as
+// [shownJSON] prints it.
+func CheckServer(server map[string]any) (fix, cause string) {
+	if server == nil {
+		return "Set the MCP server to a JSON object.", "The server is another value."
 	}
 	for k := range server {
 		if !serverKeys[k] {
-			return refuse("Remove the key "+accesskey.ShownName(k, true)+" from the MCP server file.", "An MCP server has only type, command, args, env, url, headers, and description.")
+			return "Remove the key " + accesskey.ShownName(k, true) + " from the MCP server file.", "An MCP server has only type, command, args, env, url, headers, and description."
 		}
 	}
 	command, hasCommand := server["command"]
 	url, hasURL := server["url"]
 	switch {
 	case hasCommand && hasURL:
-		return refuse("Remove command or url from the MCP server file.", "A server sets one of them, and the file sets both.")
+		return "Remove command or url from the MCP server file.", "A server sets one of them, and the file sets both."
 	case !hasCommand && !hasURL:
-		return refuse("Add command or url to the MCP server file.", "A server sets one of them, and the file sets neither.")
+		return "Add command or url to the MCP server file.", "A server sets one of them, and the file sets neither."
 	case hasCommand && !nonEmptyString(command):
-		return refuse("Set command of the MCP server to a non-empty string.", "command is not a non-empty string.")
+		return "Set command of the MCP server to a non-empty string.", "command is not a non-empty string."
 	case hasURL && !nonEmptyString(url):
-		return refuse("Set url of the MCP server to a non-empty string.", "url is not a non-empty string.")
+		return "Set url of the MCP server to a non-empty string.", "url is not a non-empty string."
 	}
 	if t, ok := server["type"]; ok {
 		if s, _ := t.(string); s != "stdio" && s != "http" && s != "sse" {
-			return refuse("Set type of the MCP server to stdio, http, or sse.", "type is "+shownJSON(t)+".")
+			return "Set type of the MCP server to stdio, http, or sse.", "type is " + shownJSON(t) + "."
 		}
 	}
 	if args, ok := server["args"]; ok {
 		list, isList := args.([]any)
 		if !isList {
-			return refuse("Set args of the MCP server to a list of strings.", "args is not a list.")
+			return "Set args of the MCP server to a list of strings.", "args is not a list."
 		}
 		for _, a := range list {
 			if _, ok := a.(string); !ok {
-				return refuse("Set each item of args of the MCP server to a string.", "args contains "+shownJSON(a)+", which is not a string.")
+				return "Set each item of args of the MCP server to a string.", "args contains " + shownJSON(a) + ", which is not a string."
 			}
 		}
 	}
@@ -1772,20 +1856,20 @@ func checkServer(file string, server map[string]any) error {
 		}
 		m, isMap := v.(map[string]any)
 		if !isMap {
-			return refuse("Set "+key+" of the MCP server to an object of strings.", key+" is not an object.")
+			return "Set " + key + " of the MCP server to an object of strings.", key + " is not an object."
 		}
 		for k, e := range m {
 			if _, ok := e.(string); !ok {
-				return refuse("Set each value of "+key+" of the MCP server to a string.", key+"."+accesskey.ShownName(k, false)+" is "+shownJSON(e)+", which is not a string.")
+				return "Set each value of " + key + " of the MCP server to a string.", key + "." + accesskey.ShownName(k, false) + " is " + shownJSON(e) + ", which is not a string."
 			}
 		}
 	}
 	if d, ok := server["description"]; ok {
 		if _, isString := d.(string); !isString {
-			return refuse("Set description of the MCP server to a string.", "description is "+shownJSON(d)+", which is not a string.")
+			return "Set description of the MCP server to a string.", "description is " + shownJSON(d) + ", which is not a string."
 		}
 	}
-	return nil
+	return "", ""
 }
 
 // shownJSON is a value of a server object as a refusal prints it: as %v formats it, or,

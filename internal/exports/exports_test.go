@@ -227,7 +227,7 @@ func TestVerifyWantsEveryExportOnDisk(t *testing.T) {
 		t.Errorf("no stack: %v\nwant %s", err, want)
 	}
 	touch(t, filepath.Join(root, "harness", "stacks", "nextjs", "qory-stack.yaml"))
-	want = "Add qory-module.yaml to the directory of an export, or remove the export from exports.modules.\n  exports.modules lists core, and harness/modules/core contains no qory-module.yaml.\n  exports.modules is in " + root + "/qory.yaml."
+	want = "Add qory-module.yaml or .claude-plugin/plugin.json to the module, or remove its export.\n  exports.modules lists core, and harness/modules/core contains neither qory-module.yaml nor .claude-plugin/plugin.json.\n  exports.modules is in " + root + "/qory.yaml."
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("no module: %v\nwant %s", err, want)
 	}
@@ -247,9 +247,13 @@ func TestVerifyReadsAModuleAtItsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	touch(t, filepath.Join(root, "modules", "nextjs", "qory-module.yaml"))
-	want := "Add qory-module.yaml to the directory of an export, or remove the export from exports.modules.\n  exports.modules lists nextjs, and modules/software-factory/plugins/nextjs contains no qory-module.yaml.\n  exports.modules is in " + root + "/qory.yaml."
+	want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module, or remove its export.\n  exports.modules lists nextjs, and modules/software-factory/plugins/nextjs contains neither qory-module.yaml nor .claude-plugin/plugin.json.\n  exports.modules is in " + root + "/qory.yaml."
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("no module at the path: %v\nwant %s", err, want)
+	}
+	touch(t, filepath.Join(root, "modules", "software-factory", "plugins", "nextjs", ".claude-plugin", "plugin.json"))
+	if err := e.Verify(); err != nil {
+		t.Errorf("a plugin at the path: %v", err)
 	}
 	touch(t, filepath.Join(root, "modules", "software-factory", "plugins", "nextjs", "qory-module.yaml"))
 	if err := e.Verify(); err != nil {

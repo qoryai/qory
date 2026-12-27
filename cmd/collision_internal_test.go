@@ -9,20 +9,20 @@ import (
 	"github.com/qoryai/qory/internal/ui"
 )
 
-// TestPrintCollisionWritesTheEntryOfABaseModule is a collision of the checkout's module
-// app with two base modules: core-x, which the base lists by the export core and
-// qory.yaml lists with an exclude already, and tools, which the base lists by a path
-// alone. The fix replaces the entry of core with the whole exclude, under the name
+// TestPrintCollisionWritesTheEntryOfABaseModule is two collisions: of the base module
+// core-x, which the base lists by the export core and qory.yaml lists with an exclude
+// already, with the base module extra, and of extra with tools, which the base lists by a
+// path alone. The fix replaces the entry of core with the whole exclude, under the name
 // qory.yaml lists it by; the collision with tools prints rename yours.
 func TestPrintCollisionWritesTheEntryOfABaseModule(t *testing.T) {
 	e := &compose.CollisionError{
 		Collisions: []compose.Collision{
-			{Kind: "skills", Name: "explore-a-ticket", Modules: []string{"core-x", "app"}, Base: "web@abc"},
-			{Kind: "skills", Name: "triage", Modules: []string{"tools", "app"}, Base: "web@abc", Rename: true},
+			{Kind: "skills", Name: "explore-a-ticket", Modules: []string{"core-x", "extra"}, Base: "web@abc"},
+			{Kind: "skills", Name: "triage", Modules: []string{"tools", "extra"}, Base: "web@abc", Rename: true},
 		},
-		Pins:     map[string]string{"core-x": "abc", "tools": "abc", "app": "working-tree"},
-		Sources:  map[string]string{"core-x": "base", "tools": "base", "app": "modules/app"},
-		Order:    []string{"core-x", "tools", "app"},
+		Pins:     map[string]string{"core-x": "abc", "extra": "abc", "tools": "abc", "app": "working-tree"},
+		Sources:  map[string]string{"core-x": "base", "extra": "base", "tools": "base", "app": "modules/app"},
+		Order:    []string{"core-x", "extra", "tools", "app"},
 		InBase:   map[string]bool{"core-x": true},
 		Listed:   map[string]string{"core-x": "core"},
 		Excluded: map[string]map[string][]string{"core-x": {"skills": {"review"}}},
@@ -47,12 +47,13 @@ func TestPrintCollisionWritesTheEntryOfABaseModule(t *testing.T) {
 	}
 }
 
-// TestPrintCollisionContainsHarnessYamlForACheckoutReadFromIt is the collision of
-// TestPrintCollisionWritesTheEntryOfABaseModule for a checkout whose modules are listed in
-// harness.yaml: the lines that point to the file contain harness.yaml, not qory.yaml.
+// TestPrintCollisionContainsHarnessYamlForACheckoutReadFromIt is a collision of the
+// checkout's module app with core-x for a checkout whose modules are listed in
+// harness.yaml: the fix is the exclude of app, and the lines that point to the file
+// contain harness.yaml, not qory.yaml.
 func TestPrintCollisionContainsHarnessYamlForACheckoutReadFromIt(t *testing.T) {
 	e := &compose.CollisionError{
-		Collisions: []compose.Collision{{Kind: "skills", Name: "explore-a-ticket", Modules: []string{"core-x", "app"}, Base: "web@abc"}},
+		Collisions: []compose.Collision{{Kind: "skills", Name: "explore-a-ticket", Modules: []string{"core-x", "app"}, Base: "web@abc", Added: []string{"app"}}},
 		Pins:       map[string]string{"core-x": "abc", "app": "working-tree"},
 		Sources:    map[string]string{"core-x": "base", "app": "modules/app"},
 		Order:      []string{"core-x", "app"},
@@ -66,6 +67,7 @@ func TestPrintCollisionContainsHarnessYamlForACheckoutReadFromIt(t *testing.T) {
 	for _, want := range []string{
 		"Module core-x belongs to the base stack web@abc; list it in harness.yaml as core.",
 		"For example, in harness.yaml, under harness.modules:",
+		"- name: app\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)

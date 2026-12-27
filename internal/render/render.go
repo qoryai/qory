@@ -284,7 +284,8 @@ func AgentFront(rt Runtime, res *compose.Result, e compose.Entry, data []byte) (
 	if !named {
 		data = module.SetFront(data, "name", e.Name)
 		if doc, err := module.ParseDocument(data, e.Path); err != nil || doc.Front["name"] != e.Name {
-			return nil, fmt.Errorf("Fix the frontmatter of the agent %s, then run again\n  qory cannot add name: %s to it", exports.HidePath(e.Path), exports.Value(e.Name, false))
+			cause := "qory cannot add name: " + exports.Value(e.Name, false) + " to it"
+			return nil, &Edit{Do: "Fix the frontmatter", In: "of the", File: AgentFile + " " + exports.HidePath(e.Path), Cause: cause, Short: cause}
 		}
 	}
 	return data, nil
@@ -300,9 +301,8 @@ func checkName(keys map[string]any, e compose.Entry) (bool, error) {
 	if s, isString := v.(string); isString && s == e.Name {
 		return true, nil
 	}
-	return false, fmt.Errorf("Set name to %s in the agent %s, or rename the file, then run again\n"+
-		"  The frontmatter has name: %s, and Claude Code registers an agent by that name, not by its file name.",
-		exports.Value(e.Name, false), exports.HidePath(e.Path), exports.Value(fmt.Sprint(v), true))
+	return false, &Edit{Do: "Set name to " + exports.Value(e.Name, false), In: "in the", File: AgentFile + " " + exports.HidePath(e.Path), Then: ", or rename the file",
+		Cause: "The frontmatter has name: " + exports.Value(fmt.Sprint(v), true) + ", and Claude Code registers an agent by that name, not by its file name."}
 }
 
 // Declarer is a runtime whose program reaches hosts of its own, such as its model
@@ -911,7 +911,7 @@ func WritePlugin(rt Runtime, res *compose.Result, dir, manifestDir string, extra
 		if err != nil {
 			return err
 		}
-		data, err = AgentFront(rt, res, e, []byte(res.Substitute(string(data), PluginAddress)))
+		data, err = AgentFront(rt, res, e, []byte(res.Document(e, string(data), PluginAddress)))
 		if err != nil {
 			return err
 		}
@@ -932,7 +932,7 @@ func WritePlugin(rt Runtime, res *compose.Result, dir, manifestDir string, extra
 // prompts can refer to a skill without knowing the stack. [PluginAddress] is the same
 // fact as an [Address], and the one source of both the manifest and every name written
 // for the plugin's path.
-const PluginName = "harness"
+const PluginName = compose.PluginName
 
 // CheckoutSkillRules are the Skill(harness:...) rules in permissions.allow of the
 // settings/claude/settings.json fragments of the modules that a checkout adds to the
@@ -1084,6 +1084,34 @@ func CheckHome(home string) error {
 	return nil
 }
 
+// checkHookPath refuses a home whose path has a character that a shell reads between double
+// quotes, ", $ or a backtick, when the settings of one of runtimes have hooks: a hook's
+// command contains the path, and a shell would run a part of it, such as the $(id) of a
+// worktree's folder feat$(id). A backslash stays: before any other character, a shell reads
+// it as plain text there.
+func checkHookPath(res *compose.Result, home string, runtimes []Runtime) error {
+	last := strings.LastIndexAny(home, "\"$`")
+	hooks := slices.ContainsFunc(runtimes, func(rt Runtime) bool {
+		for _, file := range res.Settings[rt.Name()] {
+			if _, ok := file["hooks"]; ok {
+				return true
+			}
+		}
+		return false
+	})
+	if last < 0 || !hooks {
+		return nil
+	}
+	folder := home
+	if end := strings.IndexByte(home[last:], filepath.Separator); end >= 0 {
+		folder = home[:last+end]
+	}
+	return exports.Refuse("Move or rename the folder, so its path has no \", $ or `.",
+		"The folder is "+exports.HidePath(folder)+".",
+		"The harness has hooks, and a shell would run a part of this path as a command.",
+		"For a worktree, use another folder name: git worktree move <folder> <new folder>.")
+}
+
 // BuildAt writes the composed tree into stage, addressed as home: the paths written into
 // files, such as $QORY_HARNESS_HOME and a server's command, contain home, where the tree
 // is read from, while the files themselves go under stage. [Build] stages beside the home
@@ -1105,11 +1133,18 @@ func CheckHome(home string) error {
 //
 // The files come after Render, so a files entry at a path Render wrote fails the build.
 // [CheckFiles] refuses such an entry before a build, and the failure here is the check
-// that a runtime's reserved table missed a path.
+// that a runtime's reserved table missed a path. A home whose path a shell could run in a
+// hook's command fails it before the first write, see [checkHookPath].
 func BuildAt(res *compose.Result, stage, home string, runtimes ...Runtime) error {
 	if len(runtimes) == 0 {
 		return errors.New("build needs at least one runtime")
 	}
+	if err := checkHookPath(res, home, runtimes); err != nil {
+		return err
+	}
+	at := *res
+	at.Home = home
+	res = &at
 	if err := os.MkdirAll(stage, 0o755); err != nil {
 		return err
 	}
@@ -3018,7 +3053,7 @@ func WriteAgentsEffort(res *compose.Result, addr Address, dir, sub, suffix, effo
 		if e.Kind != "agents" {
 			continue
 		}
-		doc, err := ReadDocument(res, addr, e.Path)
+		doc, err := ReadDocument(res, addr, e)
 		if err != nil {
 			return err
 		}

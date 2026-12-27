@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -53,7 +54,7 @@ type CommandGuard interface {
 	// in another way than qory does. It reads a.Source and parses the file no further.
 	CheckAgent(a AgentCheck) error
 	// CheckEntry returns an error, with the fix first, for d, a skill or a command of a
-	// stack with a review session as the module wrote it, before qory edits it, when its
+	// stack with a review session as the runtime reads it, see [EntryCheck], when its
 	// frontmatter may set a key that the check does not allow: with such a key, the
 	// runtime can allow the review session a tool or a command past its settings. It
 	// reads d.Source.
@@ -150,9 +151,44 @@ func CheckWriterGuardOf(rt Runtime) (CheckWriterGuard, bool) {
 	return guard, true
 }
 
+// Edit is the refusal of a file of a module that asks for an edit of it.
+type Edit struct {
+	// Do is the edit, such as "Remove the key tools", and Then its rest after the file, such
+	// as ", or remove it", or "". In joins File to Do, such as "from the", and File is what
+	// the error calls the file: its kind and its path.
+	Do, In, File, Then string
+	// Cause is why the runtime or qory does not take the file. Short is the cause for a
+	// list, "" when Do and Then need none.
+	Cause, Short string
+	// Err is the error that caused the refusal, nil for none.
+	Err error
+}
+
+// Error is the edit with the file on line 1, and the cause on line 2.
+func (e *Edit) Error() string {
+	in := e.In
+	if !strings.HasPrefix(in, ",") {
+		in = " " + in
+	}
+	return e.Do + in + " " + e.File + e.Then + ", then run again\n  " + e.Cause
+}
+
+// Unwrap returns the error that caused the refusal.
+func (e *Edit) Unwrap() error { return e.Err }
+
+// Row is the edit without the file, a sentence for a list whose rows name the file.
+func (e *Edit) Row() string {
+	row := e.Do + e.Then
+	if e.Short != "" {
+		row += ": " + e.Short
+	}
+	return row + "."
+}
+
 // EntryCheck is the file of a skill or a command that [CommandGuard.CheckEntry] checks.
 type EntryCheck struct {
-	// Data is the file as the module wrote it, and Source is Data split by [SplitAgent].
+	// Data is the file as the runtime reads it, with its references and [module.PluginRoot]
+	// replaced, and Source is Data split by [SplitAgent].
 	Data   []byte
 	Source AgentSource
 	// Path is the file's path, and Kind is what an error calls the file: [SkillFile] or
@@ -205,6 +241,7 @@ const MaxAgentFront = module.MaxAgentFront
 // more than [MaxAgentFront] bytes stops it before the parse. A byte order mark is
 // dropped, as Claude Code does.
 func SplitAgent(data []byte, path, kind string) (AgentSource, error) {
+	file := kind + " " + exports.HidePath(path)
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
 	text := string(data)
 	src, closed := AgentSource{Rest: text}, true
@@ -224,15 +261,20 @@ func SplitAgent(data []byte, path, kind string) (AgentSource, error) {
 		}
 	}
 	if n := len(module.FrontText(data)); n > MaxAgentFront {
-		return AgentSource{}, fmt.Errorf("Shorten the frontmatter of the %s %s to 64 KiB or less, then run again\n"+
-			"  The frontmatter has %d bytes", kind, exports.HidePath(path), n)
+		return AgentSource{}, &Edit{Do: "Shorten the frontmatter", In: "of the", File: file, Then: " to 64 KiB or less",
+			Cause: fmt.Sprintf("The frontmatter has %d bytes", n)}
 	}
 	doc, err := module.ParseDocument(data, path)
+	const notClosed = "the frontmatter is not closed"
 	if err != nil {
-		return AgentSource{}, fmt.Errorf("Fix the frontmatter of the %s %s, then run again\n  %w", kind, exports.HidePath(path), err)
+		short := notClosed
+		if yaml := errors.Unwrap(err); yaml != nil {
+			short = strings.Join(strings.Fields(yaml.Error()), " ")
+		}
+		return AgentSource{}, &Edit{Do: "Fix the frontmatter", In: "of the", File: file, Cause: err.Error(), Short: short, Err: err}
 	}
 	if !closed {
-		return AgentSource{}, fmt.Errorf("Fix the frontmatter of the %s %s, then run again\n  the frontmatter is not closed", kind, exports.HidePath(path))
+		return AgentSource{}, &Edit{Do: "Fix the frontmatter", In: "of the", File: file, Cause: notClosed, Short: notClosed}
 	}
 	// [module.ParseDocument] drops a second byte order mark, and Claude Code does not.
 	if src.HasFront {
@@ -249,8 +291,8 @@ func CheckFence(data []byte, path, kind string) error {
 	first, _, _ := strings.Cut(strings.TrimPrefix(string(data), "\ufeff"), "\n")
 	first = strings.TrimSuffix(first, "\r")
 	if first != "---" && strings.TrimRight(first, " \t") == "---" {
-		return fmt.Errorf("Remove the spaces after --- on line 1 of the %s %s, then run again\n"+
-			"  qory reads the frontmatter only when line 1 is exactly ---", kind, exports.HidePath(path))
+		return &Edit{Do: "Remove the spaces after --- on line 1", In: "of the", File: kind + " " + exports.HidePath(path),
+			Cause: "qory reads the frontmatter only when line 1 is exactly ---"}
 	}
 	return nil
 }

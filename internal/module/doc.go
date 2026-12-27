@@ -7,16 +7,19 @@
 // a directory that contains SKILL.md, at any depth of folders that group skills and named
 // by its last folder alone, an agent, a command and an output style are Markdown files
 // named after the entry, a hook is a regular file under hooks, an MCP server is one JSON
-// file under mcp. Every path an entry, a fragment or AGENTS.md
-// resolves to, symlinks followed, lies inside the module; one that leaves it is refused,
-// so the harness reads nothing the report does not show. The manifest, qory-module.yaml,
-// declares the module's name and its variants, the per-runtime alternatives, each one
-// reading some kinds from another directory inside the module. The manifest may also
-// export environment variables, env, each set to a path inside the module or an absolute
-// path outside it; the compose turns a path inside into
-// $QORY_HARNESS_HOME/modules/<name>/<path>, keeps an absolute one as it is, and the
-// runtimes with a place for environment write them. A directory without a manifest is not a module; one whose
-// manifest declares no variants is read from its root.
+// file under mcp. Every path an entry, a fragment or AGENTS.md resolves to, symlinks
+// followed, lies inside the module; one that leaves it is refused, so the harness reads
+// nothing the report does not show. The manifest, qory-module.yaml, declares the module's
+// name and its variants, the per-runtime alternatives, each one reading some kinds from
+// another directory inside the module. The manifest may also export environment
+// variables, env, each set to a path inside the module or an absolute path outside it;
+// the compose turns a path inside into $QORY_HARNESS_HOME/modules/<name>/<path>, keeps an
+// absolute one as it is, and the runtimes with a place for environment write them. A
+// manifest that declares no variants is read from the module's root.
+//
+// A Claude Code plugin is a module too. Its .claude-plugin/plugin.json defines the name,
+// in place of qory-module.yaml or beside it, and [Read] returns its servers and its hooks
+// as parts of the same [Module]. A directory with neither file is not a module.
 //
 // A caller reads the manifest, picks the variant for the target runtime, then scans the
 // tree:

@@ -68,29 +68,37 @@ func (claude) CheckAgent(a render.AgentCheck) error {
 
 // entryKeys are the keys that the frontmatter of a skill or a command of a stack with a
 // review session may set, beside [allowedToolsKey]: Claude Code's name, description and
-// argument-hint, with which Claude Code allows no tool, and qory's paths and notes_for of
-// a note. A later Claude Code may allow a tool for a key that it adds, so the check
-// allows the keys of this list and stops every other key.
-var entryKeys = []string{"name", "description", "argument-hint", "paths", "notes_for"}
+// argument-hint, with which Claude Code allows no tool, qory's paths and notes_for of a
+// note, and license, version and compatibility, which say what the file is. A later
+// Claude Code may allow a tool for a key that it adds, so the check allows the keys of
+// this list and stops every other key.
+var entryKeys = []string{"name", "description", "argument-hint", "paths", "notes_for", "license", "version", "compatibility"}
 
 // listEntryKeys are the [entryKeys] whose value may be a list of strings, beside a
-// string; each other key's value must be a string. A value of another type, such as a
-// map, could contain a key that the check does not read.
+// string; each other key's value must be a string, or a number for version. A value of
+// another type, such as a map, could contain a key that the check does not read.
 var listEntryKeys = []string{"argument-hint", "paths", "notes_for"}
 
 // entryValueKind returns "" when v, the value of k, one of [entryKeys], is a string, or a
-// list of strings for a key of [listEntryKeys], and otherwise the type that k must have,
-// for an error.
+// list of strings for a key of [listEntryKeys], or a number for version, and otherwise
+// the type that k must have, for an error.
 func entryValueKind(k string, v any) string {
 	want := "a string"
 	if slices.Contains(listEntryKeys, k) {
 		want = "a string or a list of strings"
 	}
+	if k == "version" {
+		want = "a string or a number"
+	}
 	switch v := v.(type) {
 	case string:
 		return ""
+	case int, int64, uint64, float64:
+		if k == "version" {
+			return ""
+		}
 	case []any:
-		if want == "a string" {
+		if !slices.Contains(listEntryKeys, k) {
 			return want
 		}
 		for _, item := range v {
@@ -155,18 +163,16 @@ func (claude) CheckEntry(d render.EntryCheck) error {
 		switch {
 		case k == allowedToolsKey:
 			if !onlyReadTools(d.Source.Keys[k]) {
-				return fmt.Errorf("Set allowed-tools to Read, Grep or Glob in the %s, or remove it, then run again\n"+
-					"  The stack has a review session, and a %s of it may allow only those tools", file, d.Kind)
+				return &render.Edit{Do: "Set allowed-tools to Read, Grep or Glob", In: "in the", File: file, Then: ", or remove it",
+					Cause: "The stack has a review session, and a " + d.Kind + " of it may allow only those tools"}
 			}
 		case !slices.Contains(entryKeys, k):
-			return fmt.Errorf("Remove the key %s from the %s, then run again\n"+
-				"  The stack has a review session, and a %s of it may set only the keys %s and %s",
-				exports.Value(k, false), file, d.Kind, strings.Join(entryKeys, ", "), allowedToolsKey)
+			return &render.Edit{Do: "Remove the key " + exports.Value(k, false), In: "from the", File: file,
+				Cause: "The stack has a review session, and a " + d.Kind + " of it may set only the keys " + strings.Join(entryKeys, ", ") + " and " + allowedToolsKey}
 		default:
 			if want := entryValueKind(k, d.Source.Keys[k]); want != "" {
-				return fmt.Errorf("Set %s to %s in the %s, then run again\n"+
-					"  The stack has a review session, and a value of another type, such as a map, could contain a key that qory does not check",
-					k, want, file)
+				return &render.Edit{Do: "Set " + k + " to " + want, In: "in the", File: file,
+					Cause: "The stack has a review session, and a value of another type, such as a map, could contain a key that qory does not check"}
 			}
 		}
 	}
@@ -195,13 +201,13 @@ func (claude) CheckEntry(d render.EntryCheck) error {
 				checked = true
 				continue
 			}
-			return fmt.Errorf("Remove the key %s from line %d of the %s, then run again\n"+
-				"  A YAML reader may read the key from any line, and with it Claude Code can allow the review session a tool", k, l.line, file)
+			return &render.Edit{Do: fmt.Sprintf("Remove the key %s from line %d", k, l.line), In: "of the", File: file,
+				Cause: "A YAML reader may read the key from any line, and with it Claude Code can allow the review session a tool"}
 		}
 	}
 	if parsed && !checked {
-		return fmt.Errorf("Write allowed-tools: once, plain, at the start of a line in the %s, then run again\n"+
-			"  The stack has a review session, and qory checks the text of that line, which no other form of the key has", file)
+		return &render.Edit{Do: "Write allowed-tools: once, plain, at the start of a line", In: "in the", File: file,
+			Cause: "The stack has a review session, and qory checks the text of that line, which no other form of the key has"}
 	}
 	return nil
 }
@@ -223,15 +229,15 @@ func checkFrontText(front, file string) error {
 			line++
 			continue
 		case r == utf8.RuneError && !strings.HasPrefix(front[i:], "\uFFFD"):
-			return fmt.Errorf("Write the frontmatter of the %s in UTF-8, then run again\n"+
-				"  Line %d has the byte 0x%02X, which is not UTF-8, and qory checks the frontmatter as UTF-8 text", file, line, front[i])
+			return &render.Edit{Do: "Write the frontmatter", In: "of the", File: file, Then: " in UTF-8",
+				Cause: fmt.Sprintf("Line %d has the byte 0x%02X, which is not UTF-8, and qory checks the frontmatter as UTF-8 text", line, front[i])}
 		// front ends before the line feed of its last line, so a carriage return at its
 		// end is the end of a CRLF line.
 		case r == '\r' && (i+1 == len(front) || front[i+1] == '\n'), r == '\t', unicode.IsPrint(r):
 			continue
 		}
-		return fmt.Errorf("Remove the character U+%04X from line %d of the %s, then run again\n"+
-			"  A review stack takes only printable characters, tabs and line ends in a frontmatter, so every YAML reader reads its lines as qory does", r, line, file)
+		return &render.Edit{Do: fmt.Sprintf("Remove the character U+%04X from line %d", r, line), In: "of the", File: file,
+			Cause: "A review stack takes only printable characters, tabs and line ends in a frontmatter, so every YAML reader reads its lines as qory does"}
 	}
 	return nil
 }
@@ -250,8 +256,8 @@ func checkKeyForms(front, file string) error {
 	first := true
 	for i, line := range strings.Split(front, "\n") {
 		if endsDocument(line) {
-			return fmt.Errorf("Remove the ... from line %d of the %s, then run again\n"+
-				"  A line that starts with ... ends a YAML document, and qory reads no key after it", i+2, file)
+			return &render.Edit{Do: fmt.Sprintf("Remove the ... from line %d", i+2), In: "of the", File: file,
+				Cause: "A line that starts with ... ends a YAML document, and qory reads no key after it"}
 		}
 		// isJSSpace matches "\r" too: a blank CRLF line trims to "", and the "\r" after a
 		// bare ? counts as the space after it.
@@ -263,13 +269,13 @@ func checkKeyForms(front, file string) error {
 			continue
 		}
 		if first && (text[0] == '{' || text[0] == '[') {
-			return fmt.Errorf("Write the frontmatter of the %s with one key on each line, not in { } or [ ], then run again\n"+
-				"  The stack has a review session, and qory checks each key on its line", file)
+			return &render.Edit{Do: "Write the frontmatter", In: "of the", File: file, Then: " with one key on each line, not in { } or [ ]",
+				Cause: "The stack has a review session, and qory checks each key on its line"}
 		}
 		first = false
 		if text == "?" || text[0] == '?' && isJSSpace(rune(text[1])) {
-			return fmt.Errorf("Remove the ? from line %d of the %s, then run again\n"+
-				"  A YAML reader reads ? as the start of a key, and qory checks a key only on the line of its colon", i+2, file)
+			return &render.Edit{Do: fmt.Sprintf("Remove the ? from line %d", i+2), In: "of the", File: file,
+				Cause: "A YAML reader reads ? as the start of a key, and qory checks a key only on the line of its colon"}
 		}
 	}
 	return nil
@@ -292,9 +298,8 @@ var (
 // check does not depend on the parse. file is what the error calls the file.
 func checkToolsText(front string, l keyed, file string) error {
 	stop := func(line int) error {
-		return fmt.Errorf("Write allowed-tools on line %d of the %s as Read, Grep or Glob, then run again\n"+
-			"  The stack has a review session, and the value may have only those tools, commas and spaces, "+
-			"or lines of - and one tool", line, file)
+		return &render.Edit{Do: fmt.Sprintf("Write allowed-tools on line %d", line), In: "of the", File: file, Then: " as Read, Grep or Glob",
+			Cause: "The stack has a review session, and the value may have only those tools, commas and spaces, or lines of - and one tool"}
 	}
 	if !toolsText.MatchString(l.text) {
 		return stop(l.line)
@@ -402,8 +407,8 @@ func keyedLines(front string, key *regexp.Regexp) []keyed {
 func checkNameLines(src render.AgentSource, path, name, kind string) error {
 	file := kind + " " + exports.HidePath(path)
 	if strings.Contains(src.Front, "<<") {
-		return fmt.Errorf("Remove the << from the frontmatter of the %s, then run again\n"+
-			"  A YAML reader may read << as a merge key and take another name from it", file)
+		return &render.Edit{Do: "Remove the << from the frontmatter", In: "of the", File: file,
+			Cause: "A YAML reader may read << as a merge key and take another name from it"}
 	}
 	top := 0
 	for _, l := range keyedLines(src.Front, nameLine) {
@@ -411,13 +416,13 @@ func checkNameLines(src render.AgentSource, path, name, kind string) error {
 			top++
 		}
 		if l.value != name {
-			return fmt.Errorf("Set line %d to name: %s, or remove it, in the %s, then run again\n"+
-				"  A YAML reader may read the name of the agent from any line with the key name", l.line, exports.Value(name, false), file)
+			return &render.Edit{Do: fmt.Sprintf("Set line %d to name: %s, or remove it", l.line, exports.Value(name, false)), In: ", in the", File: file,
+				Cause: "A YAML reader may read the name of the agent from any line with the key name"}
 		}
 	}
 	if src.Keys["name"] != nil && top != 1 {
-		return fmt.Errorf("Write name: %s once, not indented, in the %s, then run again\n"+
-			"  The frontmatter has %d lines that start with name:, so a YAML reader may read another name", exports.Value(name, false), file, top)
+		return &render.Edit{Do: "Write name: " + exports.Value(name, false) + " once, not indented", In: ", in the", File: file,
+			Cause: fmt.Sprintf("The frontmatter has %d lines that start with name:, so a YAML reader may read another name", top)}
 	}
 	return nil
 }
@@ -438,14 +443,14 @@ func checkPermissionMode(src render.AgentSource, path, kind string) error {
 	file := kind + " " + exports.HidePath(path)
 	if v, ok := src.Keys[permissionModeKey]; ok {
 		if s, isString := v.(string); !isString || !slices.Contains(permissionModes, s) {
-			return fmt.Errorf("Set permissionMode to default, dontAsk or plan in the %s, or remove it, then run again\n"+
-				"  The stack has a review session, which can start this agent, and qory allows only these modes there", file)
+			return &render.Edit{Do: "Set permissionMode to default, dontAsk or plan", In: "in the", File: file, Then: ", or remove it",
+				Cause: "The stack has a review session, which can start this agent, and qory allows only these modes there"}
 		}
 	}
 	for _, l := range keyedLines(src.Front, modeLine) {
 		if !slices.Contains(permissionModes, l.value) {
-			return fmt.Errorf("Set line %d to permissionMode: default, dontAsk or plan in the %s, then run again\n"+
-				"  A YAML reader may read the mode of the agent from any line with the key permissionMode", l.line, file)
+			return &render.Edit{Do: fmt.Sprintf("Set line %d to permissionMode: default, dontAsk or plan", l.line), In: "in the", File: file,
+				Cause: "A YAML reader may read the mode of the agent from any line with the key permissionMode"}
 		}
 	}
 	return nil
@@ -548,8 +553,8 @@ func checkSpacedFence(data []byte, path, kind string) error {
 	if !ok || rest == "" || strings.TrimFunc(rest, isJSSpace) != "" {
 		return nil
 	}
-	return fmt.Errorf("Remove the spaces after --- on line 1 of the %s %s, then run again\n"+
-		"  Claude Code reads the frontmatter after that line, and qory reads none", kind, exports.HidePath(path))
+	return &render.Edit{Do: "Remove the spaces after --- on line 1", In: "of the", File: kind + " " + exports.HidePath(path),
+		Cause: "Claude Code reads the frontmatter after that line, and qory reads none"}
 }
 
 // checkFences returns an error, with the fix first, when Claude Code could read another
@@ -562,17 +567,17 @@ func checkSpacedFence(data []byte, path, kind string) error {
 func checkFences(data []byte, src render.AgentSource, path, kind, name string) error {
 	text := strings.TrimPrefix(string(data), "\ufeff")
 	if first, _, _ := strings.Cut(text, "\n"); strings.HasPrefix(first, "---") && strings.TrimSuffix(first, "\r") != "---" {
-		return fmt.Errorf("Write --- alone on line 1 of the %s %s, then run again\n"+
-			"  Claude Code and qory read the frontmatter only after a line 1 that is exactly ---", kind, exports.HidePath(path))
+		return &render.Edit{Do: "Write --- alone on line 1", In: "of the", File: kind + " " + exports.HidePath(path),
+			Cause: "Claude Code and qory read the frontmatter only after a line 1 that is exactly ---"}
 	}
 	front, _ := src.Keys["name"].(string)
 	if strings.Contains(src.Front, "---") || strings.Contains(front, "---") {
-		return fmt.Errorf("Remove the --- from the frontmatter of the %s %s, then run again\n"+
-			"  Claude Code ends the frontmatter at the first ---, so it would read another one than qory", kind, exports.HidePath(path))
+		return &render.Edit{Do: "Remove the --- from the frontmatter", In: "of the", File: kind + " " + exports.HidePath(path),
+			Cause: "Claude Code ends the frontmatter at the first ---, so it would read another one than qory"}
 	}
 	if strings.Contains(name, "---") {
-		return fmt.Errorf("Rename the agent %s to a name with no ---, then run again\n"+
-			"  qory writes the name into the frontmatter, and Claude Code ends the frontmatter at the first ---", exports.HidePath(path))
+		return &render.Edit{Do: "Rename", In: "the", File: "agent " + exports.HidePath(path), Then: " to a name with no ---",
+			Cause: "qory writes the name into the frontmatter, and Claude Code ends the frontmatter at the first ---"}
 	}
 	return nil
 }

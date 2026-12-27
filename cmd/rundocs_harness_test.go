@@ -1052,7 +1052,7 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 		{"an exported module with a manifest qory cannot read", tools("secret-folder-8", map[string]string{"qory-module.yaml": "name: [\n", "AGENTS.md": "# Tools\n"}),
 			"Correct the YAML syntax of the file.\n  Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module tools; the code is used"},
 		{"an exported module without a manifest", tools("secret-folder-8", map[string]string{"AGENTS.md": "# Tools\n"}),
-			"the module tools has no qory-module.yaml"},
+			"the module tools has neither, and one of them defines"},
 		{"an exported module with a process.yaml that is not one", tools("secret-folder-8", map[string]string{"qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n", "AGENTS.md": "# Tools\n", "process.yaml": "name: Tools\n"}),
 			"Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"},
 		{"an exports.dir that leads out", tools("../secret-folder-6", nil),

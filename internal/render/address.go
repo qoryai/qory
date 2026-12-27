@@ -174,6 +174,9 @@ func sortedNames(m map[string]string) []string {
 // kind as well, so a checkout link to it resolves. Entries of any other kind are left
 // out, and it is the caller's job to pass every kind the runtime reads from the directory.
 func PlaceEntries(rt Runtime, res *compose.Result, dir string, addr Address, keep ...string) error {
+	if err := checkEntries(rt, res, addr); err != nil {
+		return err
+	}
 	wanted := map[string]bool{}
 	for _, k := range keep {
 		wanted[k] = true
@@ -194,9 +197,6 @@ func PlaceEntries(rt Runtime, res *compose.Result, dir string, addr Address, kee
 			name += ".md"
 		}
 		dst := filepath.Join(dir, name)
-		if err := checkEntry(rt, res, e); err != nil {
-			return err
-		}
 		if e.Kind == "agents" {
 			data, err := readSource(res, e)
 			if errors.Is(err, errLeftOut) {
@@ -205,7 +205,7 @@ func PlaceEntries(rt Runtime, res *compose.Result, dir string, addr Address, kee
 			if err != nil {
 				return err
 			}
-			written, err := AgentFront(rt, res, e, []byte(res.Substitute(string(data), addr)))
+			written, err := AgentFront(rt, res, e, []byte(res.Document(e, string(data), addr)))
 			if err != nil {
 				return err
 			}
@@ -227,13 +227,13 @@ func PlaceEntries(rt Runtime, res *compose.Result, dir string, addr Address, kee
 			}
 			continue
 		}
-		if len(e.References) == 0 {
+		if len(e.References) == 0 && !e.PluginRoot {
 			if err := os.Symlink(e.Path, dst); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := place(res, e.Path, dst, addr); err != nil {
+		if err := place(res, e, e.Path, dst, addr); err != nil {
 			return err
 		}
 	}
@@ -250,35 +250,63 @@ func moduleOf(res *compose.Result, name string) (compose.Module, bool) {
 	return compose.Module{}, false
 }
 
-// checkEntry is the check of [CommandGuard.CheckEntry] of rt for e, a skill or a command
-// of a stack with a review session: the frontmatter of its SKILL.md or of its file, as the
-// module wrote it. It checks nothing for another kind, for a stack with no review session,
-// and for a runtime that is no CommandGuard, whose review session stops before it starts.
-func checkEntry(rt Runtime, res *compose.Result, e compose.Entry) error {
+// checkEntries runs, for a stack with a review session, the checks of rt on the file of
+// every skill, command and agent, as rt reads it, before one is written. The refusal has
+// every part of a module that fails, see [compose.RefuseEntries]. A reviewer
+// is not in it, since the review session needs it: [AgentFront] refuses one alone. It
+// checks nothing for a stack with no review session, and for a runtime that is no
+// CommandGuard, whose review session stops before it starts.
+func checkEntries(rt Runtime, res *compose.Result, addr Address) error {
 	guard, ok := rt.(CommandGuard)
 	if !ok || !HasReviewSession(res) {
 		return nil
 	}
-	path, kind := e.Path, CommandFile
-	switch e.Kind {
-	case "skills":
-		path, kind = filepath.Join(e.Path, "SKILL.md"), SkillFile
-	case "commands":
-	default:
-		return nil
+	refused := map[string][]compose.Refused{}
+	for _, e := range res.Entries {
+		path, kind := e.Path, ""
+		switch e.Kind {
+		case "skills":
+			path, kind = filepath.Join(e.Path, "SKILL.md"), SkillFile
+		case "commands":
+			kind = CommandFile
+		case "agents":
+			kind = AgentFile
+		}
+		if kind == "" || IsReviewAgent(res, e) {
+			continue
+		}
+		data, err := readFileOf(res, e, path)
+		if errors.Is(err, errLeftOut) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		// The check reads what the runtime reads: the text that replaces a reference or a
+		// plugin's folder may not add a key either.
+		data = []byte(res.Document(e, string(data), addr))
+		if kind == AgentFile {
+			_, err = AgentFront(rt, res, e, data)
+		} else {
+			var src AgentSource
+			if src, err = SplitAgent(data, path, kind); err == nil {
+				err = guard.CheckEntry(EntryCheck{Data: data, Source: src, Path: path, Kind: kind})
+			}
+		}
+		var edit *Edit
+		switch {
+		case errors.As(err, &edit):
+			refused[e.Module] = append(refused[e.Module], compose.Refused{Entry: e, Edit: edit.Row()})
+		case err != nil:
+			return err
+		}
 	}
-	data, err := readFileOf(res, e, path)
-	if errors.Is(err, errLeftOut) {
-		return nil
+	for _, m := range res.Modules {
+		if len(refused[m.Name]) > 0 {
+			return compose.RefuseEntries(res, m.Name, refused[m.Name])
+		}
 	}
-	if err != nil {
-		return err
-	}
-	src, err := SplitAgent(data, path, kind)
-	if err != nil {
-		return err
-	}
-	return guard.CheckEntry(EntryCheck{Data: data, Source: src, Path: path, Kind: kind})
+	return nil
 }
 
 // readSource reads the file of the entry e: through the module's directory, the way a copy
@@ -298,31 +326,38 @@ func readFileOf(res *compose.Result, e compose.Entry, path string) ([]byte, erro
 
 // resolver is what a copy of the entry e passes each Markdown file through for the path
 // addr addresses: nil when e references nothing, else a function that resolves the
-// references of a file that holds one.
+// references of a file that holds one. [module.PluginRoot] in a plugin's entry counts as
+// a reference, here and in [place].
 func resolver(res *compose.Result, e compose.Entry, addr Address) func([]byte) []byte {
-	if len(e.References) == 0 {
+	if len(e.References) == 0 && !e.PluginRoot {
 		return nil
 	}
 	return func(data []byte) []byte {
-		if !module.HasReference(data) {
+		if !refers(e, data) {
 			return data
 		}
-		return []byte(res.Substitute(string(data), addr))
+		return []byte(res.Document(e, string(data), addr))
 	}
 }
 
-// place puts the file or directory at src at dst for the path addr names, see
-// [PlaceEntries]: a link where nothing below src holds a reference, else a written copy
-// of each Markdown file that does and a link for everything else.
-func place(res *compose.Result, src, dst string, addr Address) error {
+// refers reports whether data, a document of the entry e, holds a reference, or
+// [module.PluginRoot] in a plugin's entry, so that it is written and not linked.
+func refers(e compose.Entry, data []byte) bool {
+	return module.HasReference(data) || e.PluginRoot && bytes.Contains(data, []byte(module.PluginRoot))
+}
+
+// place puts the file or directory at src, a path of the entry e, at dst for the path
+// addr names, see [PlaceEntries]: a link where nothing below src holds a reference, else
+// a written copy of each Markdown file that does and a link for everything else.
+func place(res *compose.Result, e compose.Entry, src, dst string, addr Address) error {
 	fi, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
 	if !fi.IsDir() {
-		return placeFile(res, src, dst, addr)
+		return placeFile(res, e, src, dst, addr)
 	}
-	has, err := hasReference(src)
+	has, err := hasReference(e, src)
 	if err != nil {
 		return err
 	}
@@ -337,7 +372,7 @@ func place(res *compose.Result, src, dst string, addr Address) error {
 		return err
 	}
 	for _, c := range children {
-		if err := place(res, filepath.Join(src, c.Name()), filepath.Join(dst, c.Name()), addr); err != nil {
+		if err := place(res, e, filepath.Join(src, c.Name()), filepath.Join(dst, c.Name()), addr); err != nil {
 			return err
 		}
 	}
@@ -346,22 +381,22 @@ func place(res *compose.Result, src, dst string, addr Address) error {
 
 // placeFile writes the Markdown file at src to dst with its references resolved at addr,
 // or links it when it holds none.
-func placeFile(res *compose.Result, src, dst string, addr Address) error {
+func placeFile(res *compose.Result, e compose.Entry, src, dst string, addr Address) error {
 	if strings.HasSuffix(src, ".md") {
 		data, err := os.ReadFile(src)
 		if err != nil {
 			return err
 		}
-		if module.HasReference(data) {
-			return WriteFile(filepath.Dir(dst), filepath.Base(dst), []byte(res.Substitute(string(data), addr)))
+		if refers(e, data) {
+			return WriteFile(filepath.Dir(dst), filepath.Base(dst), []byte(res.Document(e, string(data), addr)))
 		}
 	}
 	return os.Symlink(src, dst)
 }
 
-// hasReference reports whether any Markdown file under dir, at any depth, holds a
-// reference.
-func hasReference(dir string) (bool, error) {
+// hasReference reports whether any Markdown file under dir, a folder of the entry e, at
+// any depth, holds a reference, see [refers].
+func hasReference(e compose.Entry, dir string) (bool, error) {
 	found := false
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || found || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
@@ -371,7 +406,7 @@ func hasReference(dir string) (bool, error) {
 		if err != nil {
 			return err
 		}
-		if module.HasReference(data) {
+		if refers(e, data) {
 			found = true
 			return filepath.SkipAll
 		}
@@ -380,17 +415,17 @@ func hasReference(dir string) (bool, error) {
 	return found, err
 }
 
-// ReadDocument reads the Markdown entry at path for the path addr addresses, with every
+// ReadDocument reads the Markdown entry e for the path addr addresses, with every
 // reference resolved before the frontmatter and body are split, so a renderer that
 // rewrites an agent or a command into the program's own shape writes the registered
 // names into it.
-func ReadDocument(res *compose.Result, addr Address, path string) (module.Document, error) {
-	data, err := os.ReadFile(path)
+func ReadDocument(res *compose.Result, addr Address, e compose.Entry) (module.Document, error) {
+	data, err := os.ReadFile(e.Path)
 	if err != nil {
 		return module.Document{}, err
 	}
-	if module.HasReference(data) {
-		data = []byte(res.Substitute(string(data), addr))
+	if refers(e, data) {
+		data = []byte(res.Document(e, string(data), addr))
 	}
-	return module.ParseDocument(data, path)
+	return module.ParseDocument(data, e.Path)
 }

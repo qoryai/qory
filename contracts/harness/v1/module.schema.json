@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/module.schema.json",
   "title": "qory-module.yaml",
-  "description": "qory-module.yaml at the root of a module: its name, its variants and the variables it exports.",
+  "description": "qory-module.yaml at the root of a module: its name, its variants and the variables it exports. The compose requires name, except in a folder with .claude-plugin/plugin.json: that file defines the name and the description there, and the compose refuses either one here.",
   "type": "object",
-  "required": ["apiVersion", "name"],
+  "required": ["apiVersion"],
   "additionalProperties": false,
   "properties": {
     "apiVersion": {"const": "qory.dev/v1alpha1"},

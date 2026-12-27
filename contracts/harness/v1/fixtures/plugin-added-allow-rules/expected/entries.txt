@@ -1,0 +1,4 @@
+agents/note-writer acme-notes
+commands/draft acme-notes
+skills/deploy core
+skills/release-notes acme-notes

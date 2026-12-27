@@ -3827,7 +3827,7 @@ The copy follows these rules:
 - Without a wall, the copy contains the files that the stack's `only` or `exclude`
   leave out, as a link to the module shows them. Behind a wall, the copy leaves them
   out.
-- A folder below the module's top that holds a `qory-module.yaml` is another module, and
+- A folder below the module's top that holds a `qory-module.yaml` or a `.claude-plugin/plugin.json` is another module, and
   the copy leaves the folder out. To compose that module, select it in the stack by its
   name.
 

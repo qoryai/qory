@@ -624,7 +624,7 @@ func TestComposeRefuses(t *testing.T) {
 				"bare/a/":      "",
 				"modules/b/":   "",
 			},
-			want: "Add qory-module.yaml to the module directory.\n  ",
+			want: "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  ",
 		},
 		{
 			name: "one name composed from two sources",

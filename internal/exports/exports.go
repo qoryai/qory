@@ -96,11 +96,20 @@ func ResolveAPIVersion(version string) (string, error) {
 }
 
 // StackFileName and ModuleFileName are what an exported directory contains: a stack its
-// qory-stack.yaml, a module its qory-module.yaml.
+// qory-stack.yaml, a module its qory-module.yaml. PluginFileName is the manifest of a
+// Claude Code plugin, relative to the plugin's folder.
 const (
 	StackFileName  = "qory-stack.yaml"
 	ModuleFileName = "qory-module.yaml"
+	PluginFileName = ".claude-plugin/plugin.json"
 )
+
+// IsModule reports whether a folder is a module: it has a qory-module.yaml, a
+// .claude-plugin/plugin.json, or both. has reports whether the folder has the file at a
+// path relative to it.
+func IsModule(has func(name string) bool) bool {
+	return has(ModuleFileName) || has(PluginFileName)
+}
 
 // DefaultStacksDir and DefaultModulesDir are where the exports are read from when dir
 // is absent, relative to the repository root.
@@ -279,7 +288,7 @@ func (s *Section) Validate() error {
 	}{{"stacks", s.Stacks}, {"modules", s.moduleNames()}} {
 		seen := map[string]bool{}
 		for _, name := range list.names {
-			if !segment(name) {
+			if !Segment(name) {
 				return Refuse("Set each name in exports."+list.key+" to one path segment.", "exports."+list.key+" lists "+accesskey.ShownName(name, true)+". A name contains no slash, backslash, @, or leading dot.", "exports."+list.key+" is in "+FilePlace+".")
 			}
 			if seen[name] {
@@ -380,9 +389,10 @@ func (e *Exports) ModuleDir(name string) string {
 }
 
 // Verify checks that every export is there: a qory-stack.yaml in each stack's directory,
-// a qory-module.yaml in each module's. The error contains the file that is missing and
-// the export that wants it. A module whose folder has a process.yaml at its root, a
-// factory, has that file checked too, as [Exports.checkProcess] describes.
+// a file that makes it a module in each module's, see [IsModule]. The error contains the
+// file that is missing and the export that wants it. A module whose folder has a
+// process.yaml at its root, a factory, has that file checked too, as
+// [Exports.checkProcess] describes.
 func (e *Exports) Verify() error {
 	for _, name := range e.Stacks {
 		dir, _ := e.Stack(name)
@@ -394,9 +404,9 @@ func (e *Exports) Verify() error {
 	}
 	for _, name := range e.Modules {
 		dir, _ := e.Module(name)
-		if !isFile(filepath.Join(e.Root, dir, ModuleFileName)) {
-			return Refuse(fmt.Sprintf("Add %s to the directory of an export, or remove the export from exports.modules.", ModuleFileName),
-				fmt.Sprintf("exports.modules lists %s, and %s contains no %s.", accesskey.ShownName(name, false), HidePath(dir), ModuleFileName),
+		if !IsModule(func(name string) bool { return isFile(filepath.Join(e.Root, dir, filepath.FromSlash(name))) }) {
+			return Refuse(fmt.Sprintf("Add %s or %s to the module, or remove its export.", ModuleFileName, PluginFileName),
+				fmt.Sprintf("exports.modules lists %s, and %s contains neither %s nor %s.", accesskey.ShownName(name, false), HidePath(dir), ModuleFileName, PluginFileName),
 				"exports.modules is in "+HidePath(e.File)+".")
 		}
 		if err := e.VerifyProcess(dir); err != nil {
@@ -813,9 +823,9 @@ func firstAlias(n *yaml.Node) *yaml.Node {
 	return nil
 }
 
-// segment reports whether name is one plain path segment: no separator of either kind, no
+// Segment reports whether name is one plain path segment: no separator of either kind, no
 // leading dot, and no "@", the rule a module name follows.
-func segment(name string) bool {
+func Segment(name string) bool {
 	return name != "" && !strings.ContainsAny(name, `/\@`) && !strings.HasPrefix(name, ".")
 }
 
