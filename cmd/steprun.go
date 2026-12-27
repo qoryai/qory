@@ -27,11 +27,12 @@ import (
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
-// stepRunner is what [runSteps] needs of [session.Run]: RunStep; StartApp and RemoveApp
-// for a manifest with start; and SetupEnv for the app and for each step with variables.
+// stepRunner is what [runSteps] needs of [session.Run]: RunStep; StartApp, AppEnded and
+// RemoveApp for a manifest with start; and SetupEnv for the app and for each step with variables.
 type stepRunner interface {
 	RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 	StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
+	AppEnded(ctx context.Context) (*session.AppEnd, error)
 	RemoveApp(ctx context.Context) error
 	SetupEnv(spec session.SessionSpec) ([]string, error)
 }
@@ -95,21 +96,24 @@ type stepsRun struct {
 	// snapshot is the copy of session 1's launch snapshot in the inputs folder, see
 	// [startArtifactsDir]: the command of each step reads the types of manifest.Inputs from it.
 	snapshot string
+	// said prints a line of the run's output.
+	said func(string)
 	// outputBytes is how many bytes of the steps' output folders qory copied in the run, see
 	// [maxRunOutput]; of a check that ran twice, only the second run's. runSteps sets it.
 	outputBytes *int64
 }
 
-// stepStop is a step that did not run, or that qory stopped: the step, as <pass>/<id>, and
-// its stop line, which starts with its fix.
+// stepStop is a step that did not run, that qory stopped, or that failed when the app of
+// its pass had ended: the step, as <pass>/<id>, and its stop line, which starts with its fix.
 type stepStop struct {
 	step, line string
 }
 
 // stepRecord is the result.json of one step, in <step results>/<pass>/<id>/. A step that
-// ran has state "ran"; a step that qory did not run, or stopped, has state "stopped" and
-// its stop line, which starts with its fix. A step whose install failed has state "ran",
-// exit, signal, timed_out and ms null, and no result_file: its command did not run.
+// ran has state "ran"; a step that qory did not run, or stopped, or that failed when the
+// app of its pass had ended, has state "stopped" and its stop line, which starts with its
+// fix. A step whose install failed has state "ran", exit, signal, timed_out and ms null,
+// and no result_file: its command did not run.
 // limit is "minutes" when timed_out is true, the step's minutes, and null otherwise, as
 // [previousSession.Limit] says which limit stopped a session.
 type stepRecord struct {
@@ -267,8 +271,8 @@ const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: 
 
 // runSteps runs each step of s.manifest in a step container, first each step on a clone
 // of the commits under review, then each step of put_back.steps on its put-back copy, and
-// writes the results to the folder [stepResultsDir], which it returns with each step that
-// did not run, or that qory stopped, and its stop line, in order.
+// writes the results to the folder [stepResultsDir], which it returns with the
+// [stepStop] of each step that has one, in order.
 //
 // For each step it makes the clone, hashes the read_only places, runs the manifest's
 // installs, then the step's command with /bin/sh -c in its repository's folder of the
@@ -286,7 +290,10 @@ const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: 
 // With the manifest's start, each pass first starts its app, see [stepsRun.startApp]. When
 // it started, the command of each step of the pass reaches it on localhost, at the address in
 // QORY_APP_ADDRESS, and the app container goes after the pass's last step. When it did not,
-// each step of the pass gets the start's stop line and does not run.
+// each step of the pass gets the start's stop line and does not run. After each run of a
+// step, runSteps reads whether the app has ended, see [stepsRun.readAppEnd]: then each step
+// left of the pass, and the step that ran unless it succeeded, get the app's end as their
+// stop line.
 //
 // In a pass whose app started, a locked check that failed, see [failedCheck], runs once
 // more on the same app, since the first request to an app that just started can be slow. The
@@ -370,6 +377,7 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 				if rec, err = s.runOne(ctx, p.name, step, out, clonesDir, app.address); err != nil {
 					return "", nil, err
 				}
+				s.readAppEnd(ctx, &app, &rec)
 				if app.address != "" && ctx.Err() == nil && failedCheck(rec) {
 					// Only the second run's files stay in out, and only they count in s.outputBytes.
 					*s.outputBytes = copied
@@ -379,12 +387,19 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 					if rec, err = s.runOne(ctx, p.name, step, out, clonesDir, app.address); err != nil {
 						return "", nil, err
 					}
+					// The app can still be ending when the first run has already failed.
+					s.readAppEnd(ctx, &app, &rec)
 				}
 			}
 			if rec.Stop != nil {
 				stops = append(stops, stepStop{step: p.name + "/" + id, line: rec.line})
 			}
 			if err := writeJSONFile(filepath.Join(out, "result.json"), rec); err != nil {
+				return "", nil, err
+			}
+		}
+		if s.manifest.Start != nil {
+			if err := writeJSONFile(filepath.Join(staging, p.name, "start.json"), app.start); err != nil {
 				return "", nil, err
 			}
 		}
@@ -917,19 +932,27 @@ func ended(res *session.StepResult) (exit, signal *int, ms *int64) {
 	// shortcut: Forager reports an exit status of 129-192 as signal N = status-128, and
 	// StepResult cannot tell the two apart, so such an exit is written as a signal; replace
 	// when StepResult tells a command's exit status from a signal.
-	switch {
-	case res.Signal > 0:
-		signal = &res.Signal
-	case res.ExitCode >= 0:
-		exit = &res.ExitCode
-	}
+	exit, signal = exitOrSignal(res.ExitCode, res.Signal)
 	n := max(res.Ended.Sub(res.Started).Milliseconds(), 0)
 	return exit, signal, &n
 }
 
-// stoppedRecord is the result.json of a step that did not run, or that qory stopped,
-// with line, its stop line. result.json gets only the first line, which the session
-// reads; the rest, such as a path of this machine, is for the run's output.
+// exitOrSignal is code and signal, as Forager reports how a command ended, as a record has
+// them: one of the two, the other nil.
+func exitOrSignal(code, signal int) (*int, *int) {
+	switch {
+	case signal > 0:
+		return nil, &signal
+	case code >= 0:
+		return &code, nil
+	}
+	return nil, nil
+}
+
+// stoppedRecord is the result.json of a step that did not run, that qory stopped, or that
+// failed when the app of its pass had ended, with line, its stop line.
+// result.json gets only the first line, which the session reads; the rest, such as a path
+// of this machine, is for the run's output.
 func stoppedRecord(id, pass, line string) stepRecord {
 	first, _, _ := strings.Cut(line, "\n")
 	return stepRecord{ID: id, Pass: pass, State: "stopped", Stop: &first, line: line, TimedOut: new(bool),

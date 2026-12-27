@@ -137,7 +137,9 @@ release may change what an existing document does, and states it under Upgrading
   needs `reuseExistingServer: true`. The setup container goes before the first step. Each
   pass has `start.json` and `start.log` in the step results. When the app does not start, no
   step of the pass runs, and each step gets the start's line. When its container may still
-  run, the run stops with Forager's line.
+  run, the run stops with Forager's line. When the app ends during a pass, the failed step
+  and the steps left of the pass get its end as their line, such as `Fix the app: it exited
+  with 3 during the checks.`, and `start.json` has it in `ended`.
 - Each step's command gets a writable folder at `/run/qory/output` (`QORY_STEP_OUTPUT`),
   which qory copies to `output/` in the step's results, at most 64 MiB a step and 256 MiB a
   run. A step manifest takes `inputs`, 1 to 10 artifact types, whose files each step's

@@ -1246,6 +1246,14 @@ func (n *nowhere) StartApp(ctx context.Context, spec session.AppSpec) (*session.
 	return res, err
 }
 
+// AppEnded is Forager's for a run with Real. In any other run the app never ends.
+func (n *nowhere) AppEnded(ctx context.Context) (*session.AppEnd, error) {
+	if n.values.Real {
+		return n.at.run.AppEnded(ctx)
+	}
+	return nil, nil
+}
+
 // RemoveApp is Forager's for a run with Real. Any other run removes the app container
 // that StartApp left up, and does nothing with none.
 func (n *nowhere) RemoveApp(ctx context.Context) error {

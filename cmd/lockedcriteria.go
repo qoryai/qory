@@ -122,14 +122,8 @@ func criterionCauses(results string, m *stepmanifest.Manifest) map[string]string
 // and stop, the start's cause, the first line of the stop line that each step of the pass
 // got: both "" when the app started, and for a pass with no start.json that qory can read.
 func appStartLine(results, pass string) (line, stop string) {
-	file := filepath.Join(results, pass, "start.json")
-	info, err := os.Lstat(file)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxStepRecord {
-		return "", ""
-	}
-	data, err := os.ReadFile(file)
-	var rec startRecord
-	if err != nil || json.Unmarshal(data, &rec) != nil || rec.Pass != pass || rec.Result == appStarted {
+	rec, ok := readStartRecord(results, pass)
+	if !ok || rec.Result == appStarted {
 		return "", ""
 	}
 	line = "The app did not start"
@@ -151,6 +145,28 @@ func appStartLine(results, pass string) (line, stop string) {
 		line += " Its stop line: " + stop
 	}
 	return line, stop
+}
+
+// readStartRecord is <pass>/start.json in results; ok is false for a pass with none that
+// qory can read.
+func readStartRecord(results, pass string) (rec startRecord, ok bool) {
+	file := filepath.Join(results, pass, "start.json")
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxStepRecord {
+		return startRecord{}, false
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(data, &rec) != nil || rec.Pass != pass {
+		return startRecord{}, false
+	}
+	return rec, true
+}
+
+// stoppedByApp reports whether stop, the stop line of a step of pass, is the cause of the
+// pass's app that did not start or that ended.
+func stoppedByApp(results, pass, stop string) bool {
+	rec, ok := readStartRecord(results, pass)
+	return ok && (rec.Cause != nil && *rec.Cause == stop || rec.Ended != nil && rec.Ended.Cause == stop)
 }
 
 // putBackLines is the lines of the files of put-back.json at file: those put back to their
