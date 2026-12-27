@@ -26,9 +26,9 @@ func proxyFetch(t *testing.T, proxy *rt.Proxy, host, instance, npmBase string) e
 	if err != nil {
 		t.Fatal(err)
 	}
-	fetch := runtimeinstall.NpmFetch(client, npmBase, "amd64")
+	fetch := runtimeinstall.NpmFetch(client, npmBase, "linux/amd64")
 	if host != "" {
-		fetch = runtimeinstall.RegistryFetch(client, host, "amd64", instance)
+		fetch = runtimeinstall.RegistryFetch(client, host, "linux/amd64", instance)
 	}
 	_, err = runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(), Fetch: fetch, Runtime: "claude", Folder: t.TempDir()})
 	return err
@@ -38,9 +38,9 @@ func proxyFetch(t *testing.T, proxy *rt.Proxy, host, instance, npmBase string) e
 // empty, and from npm at npmBase otherwise, and returns the install's error.
 func directFetch(t *testing.T, host, instance, npmBase string) error {
 	t.Helper()
-	fetch := runtimeinstall.NpmFetch(http.DefaultClient, npmBase, "amd64")
+	fetch := runtimeinstall.NpmFetch(http.DefaultClient, npmBase, "linux/amd64")
 	if host != "" {
-		fetch = runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", instance)
+		fetch = runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", instance)
 	}
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(), Fetch: fetch, Runtime: "claude", Folder: t.TempDir()})
 	return err
@@ -202,7 +202,7 @@ func TestAStalledRefusalOfACONNECTFailsAtOnce(t *testing.T) {
 	}
 	start := time.Now()
 	_, err = runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(client, "registry.example", "amd64", ""),
+		Fetch:   runtimeinstall.RegistryFetch(client, "registry.example", "linux/amd64", ""),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	if err == nil || !strings.HasSuffix(err.Error(), "the run's proxy returned 403 to the CONNECT to registry.example:443") {

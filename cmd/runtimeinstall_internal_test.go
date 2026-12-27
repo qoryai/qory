@@ -164,7 +164,7 @@ func TestTheInstallCausesStandAlone(t *testing.T) {
 	long := "2.1.320-" + strings.Repeat("a", 56)
 	noURL := func(t *testing.T) error {
 		host, _ := registry(t, true, "")
-		return install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", "ftp://apiary.example.com"))
+		return install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", "ftp://apiary.example.com"))
 	}
 	for _, c := range []struct {
 		name string
@@ -174,12 +174,12 @@ func TestTheInstallCausesStandAlone(t *testing.T) {
 		{"a 401 with no Bearer challenge", func(t *testing.T) (string, error) {
 			host, instance := registry(t, false, "")
 			return "the registry\n  at " + host + "\n  returned 401 with no Bearer challenge; the code is used",
-				install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", instance))
+				install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", instance))
 		}, true},
 		{"a token response with no token", func(t *testing.T) (string, error) {
 			host, instance := registry(t, true, "")
 			return "the response of the token realm\n  at " + host + "\n  contains no token; the code is used",
-				install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", instance))
+				install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", instance))
 		}, true},
 		{"an address of Qory Apiary that is no URL", func(t *testing.T) (string, error) {
 			return "the run's address of Qory Apiary is not an http or https URL\n  with a host and no user; the code is used", noURL(t)
@@ -187,7 +187,7 @@ func TestTheInstallCausesStandAlone(t *testing.T) {
 		{"an address of Qory Apiary with a path", func(t *testing.T) (string, error) {
 			host, instance := registry(t, true, "/base")
 			return "the address of Qory Apiary has a path:\n  \"" + instance + "\"; the code is used",
-				install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", instance))
+				install(t, runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", instance))
 		}, false},
 		{"a release with no tarball", func(t *testing.T) (string, error) {
 			return "the source of the runtime's releases returned no tarball\n  of claude 2.1.320; the code is used", install(t, noTarball)
@@ -341,7 +341,7 @@ func TestALongRegistryHostIsOnASeparateLine(t *testing.T) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, srv.Listener.Addr().String())
 		}}}
-		err := installStub(t, runtimeinstall.RegistryFetch(client, host, "amd64", "https://"+host))
+		err := installStub(t, runtimeinstall.RegistryFetch(client, host, "linux/amd64", "https://"+host))
 		got := causeOnly(installFailed(err)).Error() + codeUsed
 		first, rest, _ := strings.Cut(got, "\n")
 		if len("qory run: "+first) > 100 || !strings.HasPrefix(rest, "  at "+host[:64]) {

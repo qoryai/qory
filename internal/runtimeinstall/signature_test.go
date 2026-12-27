@@ -111,7 +111,7 @@ func TestNpmsSignatureIsCheckedBeforeTheInstall(t *testing.T) {
 			npm.SignWith(c.sign)
 			folder := t.TempDir()
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-				Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "amd64"), Runtime: "claude", Folder: folder,
+				Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/amd64"), Runtime: "claude", Folder: folder,
 			})
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("the error is %v, want %q", err, c.want)
@@ -167,7 +167,7 @@ func TestAnExpiredKeysFixDependsOnThePin(t *testing.T) {
 			npm := rt.StartNpm(t)
 			npm.Publish("2.1.320")
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-				Keys: expiredKeys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "amd64"), Runtime: "claude", Version: pin, Folder: t.TempDir(),
+				Keys: expiredKeys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/amd64"), Runtime: "claude", Version: pin, Folder: t.TempDir(),
 			})
 			if err == nil || err.Error() != want {
 				t.Fatalf("the error is %v, want %q", err, want)
@@ -224,7 +224,7 @@ func TestNpmsSignatureVerifies(t *testing.T) {
 			npm.SetLatest("2.1.320")
 			npm.SignWith(func(string, string) any { return sigs })
 			got, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-				Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "amd64"), Runtime: "claude", Folder: t.TempDir(),
+				Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/amd64"), Runtime: "claude", Folder: t.TempDir(),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -271,7 +271,7 @@ func TestTheBuiltInKeysVerifyNpmsSignatures(t *testing.T) {
 	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	for _, r := range npmReleases(t) {
 		t.Run(r.Runtime, func(t *testing.T) {
-			signed, ok := runtimeinstall.SignedName(r.Runtime, r.Version, r.Arch)
+			signed, ok := runtimeinstall.SignedName(r.Runtime, r.Version, "linux/"+r.Arch)
 			if !ok || signed != r.Signed {
 				t.Fatalf("qory signs %q (%v), npm signed %q", signed, ok, r.Signed)
 			}
@@ -312,7 +312,7 @@ func TestAnInstallWithNoKeysUsesTheBuiltInKeys(t *testing.T) {
 	npm := rt.StartNpm(t)
 	npm.Publish("2.1.320")
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-		Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "amd64"), Runtime: "claude", Folder: t.TempDir(),
+		Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/amd64"), Runtime: "claude", Folder: t.TempDir(),
 	})
 	want := "Update qory.\n  npm signed claude 2.1.320 with a key this qory does not have.\n  The key is " + rt.KeyID + "."
 	if err == nil || err.Error() != want {
@@ -343,7 +343,7 @@ func TestAnInstallWithNoKeysPassesNpmsSignatures(t *testing.T) {
 			npm.SetLatest(r.Version)
 			npm.SignWith(func(string, string) any { return r.Signatures })
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-				Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), r.Arch), Runtime: r.Runtime, Folder: t.TempDir(),
+				Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/"+r.Arch), Runtime: r.Runtime, Folder: t.TempDir(),
 			})
 			want := "Check the source of " + r.Runtime + "'s releases.\n  The tarball of " + r.Runtime + " " + r.Version + " does not match the checksum\n  " + r.Integrity + "."
 			if err == nil || err.Error() != want {
@@ -427,7 +427,7 @@ func TestACachedInstallIsVerifiedAgain(t *testing.T) {
 	folder := t.TempDir()
 	install := func() (runtimeinstall.Installed, error) {
 		return runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-			Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "amd64"), Runtime: "claude", Folder: folder,
+			Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/amd64"), Runtime: "claude", Folder: folder,
 		})
 	}
 	first, err := install()

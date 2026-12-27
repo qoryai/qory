@@ -99,6 +99,9 @@ type installSetup struct {
 	npm    *rt.Npm
 	proxy  *rt.Proxy
 	walled bool
+	// machine is the platform of the run's machine, such as darwin/arm64; empty means
+	// Linux.
+	machine string
 	// noInstance leaves the run with no address of Qory Apiary; otherwise reg's
 	// instance is the run's.
 	noInstance bool
@@ -130,6 +133,9 @@ func runInstalling(t *testing.T, s installSetup) installRun {
 	t.Helper()
 	defer cmd.SetInstallRuntimes(true)()
 	defer cmd.SetRuntimeKeys(rt.Keys())()
+	if s.machine != "" {
+		defer cmd.SetMachinePlatform(s.machine)()
+	}
 	npmURL := unreachableNpm
 	if s.npm != nil {
 		npmURL = s.npm.URL()
@@ -236,6 +242,59 @@ func TestAWalledClaudeSessionStartsTheInstalledProgram(t *testing.T) {
 	}
 	if got := startedProgram(r.joins[0]); got != program {
 		t.Fatalf("the session starts %q, want the installed program", got)
+	}
+}
+
+// TestTheMachinesPlatformIsTheOneQoryRunsOn: a run with no wall installs the build for the
+// machine that runs qory. The other tests set the platform themselves.
+func TestTheMachinesPlatformIsTheOneQoryRunsOn(t *testing.T) {
+	if got, want := cmd.MachinePlatformOutsideTests, goruntime.GOOS+"/"+goruntime.GOARCH; got != want {
+		t.Errorf("the machine's platform is %s, want %s", got, want)
+	}
+}
+
+// TestARunInstallsTheBuildOfThePlatformItsSessionRunsOn runs claude on a Mac and on a
+// Linux machine, with a wall and without one: a walled run starts the Linux build on
+// both, and an unwalled run the build of its machine. An unwalled run on the Mac takes it
+// from npm also with pool.registry set, whose cache has the Linux builds alone.
+func TestARunInstallsTheBuildOfThePlatformItsSessionRunsOn(t *testing.T) {
+	const mac = "darwin/arm64"
+	for _, c := range []struct {
+		name             string
+		machine          string
+		walled, registry bool
+		folder, program  string
+		blobs, tarballs  int
+	}{
+		{"a Mac without a wall", mac, false, false, "claude_darwin_arm64", "2.1.320 " + mac, 0, 1},
+		{"a Mac without a wall, with a registry", mac, false, true, "claude_darwin_arm64", "2.1.320 " + mac, 0, 1},
+		{"a Mac with a wall", mac, true, false, "claude", "2.1.320 " + goruntime.GOARCH, 0, 1},
+		{"a Mac with a wall and a registry", mac, true, true, "claude", "2.1.320 " + goruntime.GOARCH, 1, 0},
+		{"Linux without a wall", "", false, false, "claude", "2.1.320 " + goruntime.GOARCH, 0, 1},
+		{"Linux without a wall, with a registry", "", false, true, "claude", "2.1.320 " + goruntime.GOARCH, 1, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			npm, reg := rt.StartNpm(t), rt.StartRegistry(t)
+			npm.Publish("2.1.320")
+			npm.PublishMac("2.1.320")
+			reg.PublishPlain("2.1.320")
+			s := installSetup{npm: npm, proxy: rt.StartProxy(t), walled: c.walled, machine: c.machine}
+			if c.registry {
+				s.reg = reg
+			}
+			r := runInstalling(t, s)
+			r.joined(t)
+			dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "runtimes", c.folder, "2.1.320")
+			if in := r.joins[0].RuntimeInstall; in == nil || in.Dir != dir || startedProgram(r.joins[0]) != filepath.Join(dir, "bin", "claude") {
+				t.Fatalf("the session's RuntimeInstall is %+v and it starts %s, want the folder %s", in, startedProgram(r.joins[0]), dir)
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, "bin", "claude")); string(b) != rt.Program(c.program) {
+				t.Errorf("the program is %q", b)
+			}
+			if reg.BlobGets() != c.blobs || npm.TarballGets() != c.tarballs {
+				t.Errorf("%d tarballs from the registry and %d from npm, want %d and %d", reg.BlobGets(), npm.TarballGets(), c.blobs, c.tarballs)
+			}
+		})
 	}
 }
 

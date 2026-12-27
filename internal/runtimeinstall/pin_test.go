@@ -35,7 +35,7 @@ func pinSources() []pinSource {
 			for _, v := range versions {
 				n.Publish(v)
 			}
-			return runtimeinstall.NpmFetch(client, n.URL(), "amd64"), n.Paths, strings.TrimPrefix(n.URL(), "http://")
+			return runtimeinstall.NpmFetch(client, n.URL(), "linux/amd64"), n.Paths, strings.TrimPrefix(n.URL(), "http://")
 		}
 	}
 	registry := func(codex bool, versions ...string) func(t *testing.T, client *http.Client) (runtimeinstall.Fetch, func() []string, string) {
@@ -48,7 +48,7 @@ func pinSources() []pinSource {
 			for _, v := range versions {
 				r.PublishPlain(v)
 			}
-			return runtimeinstall.RegistryFetch(client, r.Host(), "amd64", r.Instance()), r.Paths, r.Host()
+			return runtimeinstall.RegistryFetch(client, r.Host(), "linux/amd64", r.Instance()), r.Paths, r.Host()
 		}
 	}
 	return []pinSource{
@@ -197,7 +197,7 @@ func TestTheRegistryRefusesAPinnedTagThatIsNotThePin(t *testing.T) {
 			r.PublishPlain("2.1.320")
 			r.SetTag("2.1.300", c.tag(r))
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-				Keys: rt.Keys(), Fetch: runtimeinstall.RegistryFetch(http.DefaultClient, r.Host(), "amd64", r.Instance()),
+				Keys: rt.Keys(), Fetch: runtimeinstall.RegistryFetch(http.DefaultClient, r.Host(), "linux/amd64", r.Instance()),
 				Runtime: "claude", Version: "2.1.300", Folder: t.TempDir(),
 			})
 			want := "Ask Qory Apiary's instance admin to check the registry's runtime cache\n" + c.want
@@ -220,7 +220,7 @@ func TestAPinnedVersionWithABadSignatureStops(t *testing.T) {
 		npm.Publish("2.1.321")
 		npm.SignWith(func(_, i string) any { return rt.Signatures(other, i) })
 		_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-			Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "amd64"), Runtime: "claude", Version: "2.1.320", Folder: t.TempDir(),
+			Keys: rt.Keys(), Fetch: runtimeinstall.NpmFetch(http.DefaultClient, npm.URL(), "linux/amd64"), Runtime: "claude", Version: "2.1.320", Folder: t.TempDir(),
 		})
 		if err == nil || err.Error() != want || npm.TarballGets() != 0 {
 			t.Fatalf("the install returned %v after %d tarballs, want %q", err, npm.TarballGets(), want)
@@ -237,7 +237,7 @@ func TestAPinnedVersionWithABadSignatureStops(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = runtimeinstall.Install(context.Background(), runtimeinstall.Options{
-			Keys: rt.Keys(), Fetch: runtimeinstall.RegistryFetch(client, f.reg.Host(), "amd64", f.reg.Instance()), Runtime: "claude", Version: "2.1.320", Folder: f.folder,
+			Keys: rt.Keys(), Fetch: runtimeinstall.RegistryFetch(client, f.reg.Host(), "linux/amd64", f.reg.Instance()), Runtime: "claude", Version: "2.1.320", Folder: f.folder,
 		})
 		if err == nil || err.Error() != want || f.reg.BlobGets() != 0 {
 			t.Fatalf("the install returned %v after %d layers, want %q", err, f.reg.BlobGets(), want)

@@ -89,6 +89,21 @@ func CodexTarball(t *testing.T, version, arch string) []byte {
 	return Tarball(t, append(entries, Entry{Name: "package/codex", Body: "not the program\n"})...)
 }
 
+// CodexMacTarball is a tarball of Codex's build of version for darwin/arch, amd64 or
+// arm64, in the layout of npm's @openai/codex@0.180.0-darwin-x64 and -darwin-arm64: the
+// folder package/vendor/<x86_64 or aarch64>-apple-darwin/ with the files of
+// [CodexFolder] but codex-resources/bwrap, which a Mac build does not have.
+func CodexMacTarball(t *testing.T, version, arch string) []byte {
+	triple := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[arch] + "-apple-darwin"
+	var entries []Entry
+	for _, f := range CodexFolder(version + " darwin/" + arch) {
+		if f.Name != "codex-resources/bwrap" {
+			entries = append(entries, Entry{Name: "package/vendor/" + triple + "/" + f.Name, Body: f.Body, Mode: f.Mode})
+		}
+	}
+	return Tarball(t, entries...)
+}
+
 // CodexFolder is the folder of Codex's build of version in [CodexTarball], by each
 // file's path in the folder: the program bin/codex, bin/codex-code-mode-host,
 // codex-resources/bwrap and codex-path/rg, each mode 0755, and codex-package.json and

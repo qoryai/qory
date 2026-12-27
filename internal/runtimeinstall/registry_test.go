@@ -35,7 +35,7 @@ func (f *fromRegistry) install(t *testing.T, arch string) (runtimeinstall.Instal
 		t.Fatal(err)
 	}
 	return runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch: runtimeinstall.RegistryFetch(client, f.reg.Host(), arch, f.reg.Instance()), Runtime: "claude", Folder: f.folder,
+		Fetch: runtimeinstall.RegistryFetch(client, f.reg.Host(), "linux/"+arch, f.reg.Instance()), Runtime: "claude", Folder: f.folder,
 	})
 }
 
@@ -220,7 +220,7 @@ func TestACacheThatStaysUnavailableIsRetriedUntilTheContextEnds(t *testing.T) {
 			f.reg.PublishPlain("2.1.320")
 			f.reg.Unavailable(-1, retryAfter)
 			_, err := runtimeinstall.Install(ctx, runtimeinstall.Options{Keys: rt.Keys(),
-				Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "amd64", f.reg.Instance()),
+				Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "linux/amd64", f.reg.Instance()),
 				Runtime: "claude", Folder: f.folder,
 			})
 			if !errors.Is(err, context.Canceled) {
@@ -248,7 +248,7 @@ func TestAnotherStatusIsNotRetried(t *testing.T) {
 	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
 	t.Cleanup(reg.Close)
 	_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, strings.TrimPrefix(reg.URL, "http://"), "amd64", ""),
+		Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, strings.TrimPrefix(reg.URL, "http://"), "linux/amd64", ""),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	if err == nil || !strings.HasPrefix(err.Error(), "Check that the run's proxy reaches the registry at ") || len(*waits) != 0 {
@@ -270,7 +270,7 @@ func TestATokenRealmElsewhereIsRefused(t *testing.T) {
 		f.reg.PublishPlain("2.1.320")
 		// The stand-in proxy forwards only to loopback addresses, so the install is direct.
 		got, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-			Fetch: runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "amd64", f.reg.Instance()), Runtime: "claude", Folder: f.folder,
+			Fetch: runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "linux/amd64", f.reg.Instance()), Runtime: "claude", Folder: f.folder,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -318,7 +318,7 @@ func TestATokenRealmElsewhereIsRefused(t *testing.T) {
 			realm = c.realm(host, port)
 			fill := strings.NewReplacer("%PORT%", port, "%REGISTRY%", host)
 			_, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-				Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", fill.Replace(c.instance)),
+				Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", fill.Replace(c.instance)),
 				Runtime: "claude", Folder: t.TempDir(),
 			})
 			if want := fill.Replace(c.want); err == nil || err.Error() != want || asked {
@@ -339,7 +339,7 @@ func TestAProxyThatRefusesIsNotRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch: runtimeinstall.RegistryFetch(client, f.reg.Host(), "amd64", f.reg.Instance()), Runtime: "claude", Folder: f.folder,
+		Fetch: runtimeinstall.RegistryFetch(client, f.reg.Host(), "linux/amd64", f.reg.Instance()), Runtime: "claude", Folder: f.folder,
 	})
 	if err == nil || !strings.HasPrefix(err.Error(), "Check that the run's proxy reaches the registry at "+f.reg.Host()) || f.proxy.Refusals() == 0 || len(*waits) != 0 {
 		t.Fatalf("err = %v, refusals = %d, waits = %v", err, f.proxy.Refusals(), *waits)
@@ -395,7 +395,7 @@ func TestARegistryThatNeverRespondsIsRetriedUntilTheContextEnds(t *testing.T) {
 	host := strings.TrimPrefix(gone.URL, "http://")
 	gone.Close()
 	_, err := runtimeinstall.Install(ctx, runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", ""),
+		Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", ""),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -422,7 +422,7 @@ func TestAConnectTheProxyRefusesIsNotRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-		Fetch:   runtimeinstall.RegistryFetch(client, "registry.example", "amd64", ""),
+		Fetch:   runtimeinstall.RegistryFetch(client, "registry.example", "linux/amd64", ""),
 		Runtime: "claude", Folder: t.TempDir(),
 	})
 	if err == nil || !strings.HasPrefix(err.Error(), "Check that the run's proxy reaches the registry at registry.example\n") ||
@@ -444,7 +444,7 @@ func TestAWaitingFetchTellsItsProgress(t *testing.T) {
 		f.reg.Unavailable(-1, "")
 		var lines []string
 		_, err := runtimeinstall.Install(ctx, runtimeinstall.Options{Keys: rt.Keys(),
-			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "amd64", f.reg.Instance()),
+			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "linux/amd64", f.reg.Instance()),
 			Runtime: "claude", Title: "Claude Code", Folder: f.folder,
 			Progress: func(line string) { lines = append(lines, line) },
 		})
@@ -463,7 +463,7 @@ func TestAWaitingFetchTellsItsProgress(t *testing.T) {
 		gone.Close()
 		var lines []string
 		_, _ = runtimeinstall.Install(ctx, runtimeinstall.Options{Keys: rt.Keys(),
-			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", ""),
+			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "linux/amd64", ""),
 			Runtime: "claude", Title: "Claude Code", Folder: t.TempDir(),
 			Progress: func(line string) { lines = append(lines, line) },
 		})
@@ -478,7 +478,7 @@ func TestAWaitingFetchTellsItsProgress(t *testing.T) {
 		f.reg.PublishPlain("2.1.320")
 		var lines []string
 		got, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "amd64", f.reg.Instance()),
+			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "linux/amd64", f.reg.Instance()),
 			Runtime: "claude", Folder: f.folder,
 			Progress: func(line string) { lines = append(lines, line) },
 		})

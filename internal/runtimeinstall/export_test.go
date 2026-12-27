@@ -88,13 +88,13 @@ func PlatformsOf(runtime string) []string {
 	in, _, _ := blockOf(runtime)
 	var out []string
 	for _, p := range in.Platforms {
-		out = append(out, p.OS+"/"+p.Arch)
+		out = append(out, p.Name())
 	}
 	return out
 }
 
-// LayoutOf is layout of runtime's install block for linux/arch.
-func LayoutOf(runtime, arch string) (program, folder string, files []string) {
+// LayoutOf is layout of runtime's install block for platform.
+func LayoutOf(runtime, platform string) (program, folder string, files []string) {
 	in, _, _ := blockOf(runtime)
-	return layout(in, arch)
+	return layout(in, platform)
 }

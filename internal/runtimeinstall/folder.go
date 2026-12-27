@@ -20,7 +20,8 @@ import (
 // maxEntries is the most entries of a release's folder that [extractFolder] writes.
 const maxEntries = 10000
 
-// folder is the folder of a runtime's versions, <Folder>/<runtime>.
+// folder is the folder of a runtime's versions for one platform, <Folder>/<runtime> or as
+// [versionsFolder] has it.
 type folder struct {
 	base, runtime string
 	// program is the program's path in a version's folder, bin/<runtime> or

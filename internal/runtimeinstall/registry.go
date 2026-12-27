@@ -65,12 +65,12 @@ var ErrNotCached = errors.New("the registry has no copy of the runtime")
 
 // RegistryFetch is a [Fetch] from the runtime cache of the instance's registry at host,
 // a host and a port or a host, over http for a host on loopback and https for any
-// other, through client, for the platform linux/arch.
+// other, through client, for platform, <os>/<arch>.
 //
-// It reads newest, then the image manifest of linux/arch by its digest, then <version>
+// It reads newest, then the image manifest of platform by its digest, then <version>
 // from newest's annotation org.opencontainers.image.version, which must have newest's
-// digest, then the manifest of linux/arch again: see [registry.resolve] for why. For a
-// pinned version it reads the tag <version> and then the manifest of linux/arch, see
+// digest, then the manifest of platform again: see [registry.resolve] for why. For a
+// pinned version it reads the tag <version> and then the manifest of platform, see
 // [registry.resolvePinned]; a 404 of that tag is a [*NotPublishedError]. The
 // release's Open reads the layer by its digest, and its reader returns an error when the
 // bytes do not match the layer's size or sha256 digest; Install checks the sha512
@@ -81,7 +81,7 @@ var ErrNotCached = errors.New("the registry has no copy of the runtime")
 // that the run already uses, scheme, host and port: the registry is a different host from
 // the instance, and the run's proxy sets the run's credentials on a request by its host.
 // With no instance, "", no realm is taken.
-func RegistryFetch(client *http.Client, host, arch, instance string) Fetch {
+func RegistryFetch(client *http.Client, host, platform, instance string) Fetch {
 	return func(ctx context.Context, runtime, pinned string) (Release, error) {
 		in, ok, err := blockOf(runtime)
 		if err != nil {
@@ -90,22 +90,23 @@ func RegistryFetch(client *http.Client, host, arch, instance string) Fetch {
 		if !ok {
 			return Release{}, fmt.Errorf("Install %s some other way\nqory installs only %s", runtime, strings.Join(Runtimes(), " and "))
 		}
-		build, ok := buildOf(in, arch)
+		build, ok := buildOf(in, platform)
 		if !ok {
-			return Release{}, platformRefusal(in, runtime, arch, "The registry")
+			return Release{}, platformRefusal(in, runtime, platform, "The registry")
 		}
 		r := &registry{client: client, host: host, instance: instance, runtime: runtime, repository: "shared/runtimes/" + runtime}
 		var rel Release
 		if pinned == "" {
-			rel, err = r.resolve(ctx, arch)
+			rel, err = r.resolve(ctx, platform)
 		} else {
-			rel, err = r.resolvePinned(ctx, arch, pinned)
+			rel, err = r.resolvePinned(ctx, platform, pinned)
 		}
 		if err != nil {
 			return Release{}, err
 		}
+		rel.Platform = platform
 		rel.Signed = signed(build, rel.Version)
-		rel.Program, rel.Folder, rel.Files = layout(in, arch)
+		rel.Program, rel.Folder, rel.Files = layout(in, platform)
 		return rel, nil
 	}
 }
@@ -164,13 +165,13 @@ func (e *notCachedError) Error() string { return e.text }
 // Is reports whether target is [ErrNotCached].
 func (e *notCachedError) Is(target error) bool { return target == ErrNotCached }
 
-// resolve reads newest, then the manifest of linux/arch by its digest, then the tag of
-// newest's version, whose digest must be newest's, then the manifest of linux/arch by
+// resolve reads newest, then the manifest of platform by its digest, then the tag of
+// newest's version, whose digest must be newest's, then the manifest of platform by
 // its digest again, and returns the release. A pull of a tag makes the registry copy
 // only the index, and its garbage collection removes a tag whose index has no stored
 // platform manifest; so each tag's read is followed by the read of the platform's
 // manifest.
-func (r *registry) resolve(ctx context.Context, arch string) (Release, error) {
+func (r *registry) resolve(ctx context.Context, platform string) (Release, error) {
 	body, digest, err := r.manifest(ctx, newestTag, newestTag)
 	var status *statusError
 	if errors.As(err, &status) && status.status == http.StatusNotFound {
@@ -189,11 +190,11 @@ func (r *registry) resolve(ctx context.Context, arch string) (Release, error) {
 		return Release{}, fmt.Errorf(textCache+"%s:%s has the version %q, and a version is 1 to 64 letters, digits, ., + or -, the first a letter or a digit",
 			r.repository, newestTag, version)
 	}
-	entry, err := r.platform(index, version, arch)
+	entry, err := r.platform(index, version, platform)
 	if err != nil {
 		return Release{}, err
 	}
-	layer, sigs, err := r.platformLayer(ctx, entry, version, arch)
+	layer, sigs, err := r.platformLayer(ctx, entry, version, platform)
 	if err != nil {
 		return Release{}, err
 	}
@@ -206,7 +207,7 @@ func (r *registry) resolve(ctx context.Context, arch string) (Release, error) {
 	if again != digest {
 		return Release{}, fmt.Errorf(textCache+"%s:%s has the digest\n  %s,\n  and :%s has\n  %s", r.repository, version, again, newestTag, digest)
 	}
-	if _, _, err := r.platformLayer(ctx, entry, version, arch); err != nil {
+	if _, _, err := r.platformLayer(ctx, entry, version, platform); err != nil {
 		return Release{}, err
 	}
 	return Release{
@@ -217,10 +218,10 @@ func (r *registry) resolve(ctx context.Context, arch string) (Release, error) {
 	}, nil
 }
 
-// resolvePinned reads the tag version, then the manifest of linux/arch by its digest,
+// resolvePinned reads the tag version, then the manifest of platform by its digest,
 // and returns the release. The read of the platform's manifest keeps the tag in the
 // registry, as for [registry.resolve]. A 404 of the tag is a [*NotPublishedError].
-func (r *registry) resolvePinned(ctx context.Context, arch, version string) (Release, error) {
+func (r *registry) resolvePinned(ctx context.Context, platform, version string) (Release, error) {
 	body, _, err := r.manifest(ctx, version, version)
 	var status *statusError
 	if errors.As(err, &status) && status.status == http.StatusNotFound {
@@ -236,11 +237,11 @@ func (r *registry) resolvePinned(ctx context.Context, arch, version string) (Rel
 	if got := index.Annotations[annotVersion]; got != version {
 		return Release{}, fmt.Errorf(textCache+"%s:%s has the version %q", r.repository, version, got)
 	}
-	entry, err := r.platform(index, version, arch)
+	entry, err := r.platform(index, version, platform)
 	if err != nil {
 		return Release{}, err
 	}
-	layer, sigs, err := r.platformLayer(ctx, entry, version, arch)
+	layer, sigs, err := r.platformLayer(ctx, entry, version, platform)
 	if err != nil {
 		return Release{}, err
 	}
@@ -252,24 +253,24 @@ func (r *registry) resolvePinned(ctx context.Context, arch, version string) (Rel
 	}, nil
 }
 
-// platform is the one entry of index, the index of version, for linux/arch.
-func (r *registry) platform(index manifest, version, arch string) (descriptor, error) {
+// platform is the one entry of index, the index of version, for platform.
+func (r *registry) platform(index manifest, version, platform string) (descriptor, error) {
 	var entries []descriptor
 	for _, e := range index.Manifests {
-		if e.Platform != nil && e.Platform.OS == "linux" && e.Platform.Architecture == arch {
+		if e.Platform != nil && e.Platform.OS+"/"+e.Platform.Architecture == platform {
 			entries = append(entries, e)
 		}
 	}
 	if len(entries) != 1 || entries[0].MediaType != mediaManifest || !digestShape.MatchString(entries[0].Digest) {
-		return descriptor{}, fmt.Errorf(textCache+"%s:%s has %d image manifests for linux/%s, not one", r.repository, version, len(entries), arch)
+		return descriptor{}, fmt.Errorf(textCache+"%s:%s has %d image manifests for %s, not one", r.repository, version, len(entries), platform)
 	}
 	return entries[0], nil
 }
 
 // platformLayer reads the manifest of entry, the image manifest of version for
-// linux/arch, by its digest, and returns its layer and npm's signatures of it.
-func (r *registry) platformLayer(ctx context.Context, entry descriptor, version, arch string) (descriptor, []Signature, error) {
-	what := fmt.Sprintf("the manifest of %s %s for linux/%s", r.runtime, version, arch)
+// platform, by its digest, and returns its layer and npm's signatures of it.
+func (r *registry) platformLayer(ctx context.Context, entry descriptor, version, platform string) (descriptor, []Signature, error) {
+	what := fmt.Sprintf("the manifest of %s %s for %s", r.runtime, version, platform)
 	body, digest, err := r.manifest(ctx, entry.Digest, version)
 	if err != nil {
 		return descriptor{}, nil, err

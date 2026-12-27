@@ -17,42 +17,50 @@ import (
 	rt "github.com/qoryai/qory/internal/runtimeinstall/runtimeinstalltest"
 )
 
-// TestTheShippedInstallBlocksGiveTodaysPackages: the install blocks of Forager's
-// runtimes.json give, for Claude Code and Codex on each platform, the package and
-// version that npm signs that the table in qory gave before them, and list the
-// platforms amd64 first, then arm64.
-func TestTheShippedInstallBlocksGiveTodaysPackages(t *testing.T) {
+// TestTheShippedInstallBlocksGiveNpmsPackages: the install blocks of Forager's
+// runtimes.json give, for Claude Code and Codex on each platform, Linux and the Mac, the
+// package and version that npm signs, the program's place and the files beside it.
+func TestTheShippedInstallBlocksGiveNpmsPackages(t *testing.T) {
 	if got := runtimeinstall.Runtimes(); !slices.Equal(got, []string{"claude", "codex"}) {
 		t.Fatalf("Runtimes() = %q", got)
 	}
-	for _, c := range []struct{ runtime, arch, want string }{
-		{"claude", "amd64", "@anthropic-ai/claude-code-linux-x64@2.1.320"},
-		{"claude", "arm64", "@anthropic-ai/claude-code-linux-arm64@2.1.320"},
-		{"codex", "amd64", "@openai/codex@2.1.320-linux-x64"},
-		{"codex", "arm64", "@openai/codex@2.1.320-linux-arm64"},
+	for _, c := range []struct{ runtime, platform, want string }{
+		{"claude", "linux/amd64", "@anthropic-ai/claude-code-linux-x64@2.1.320"},
+		{"claude", "linux/arm64", "@anthropic-ai/claude-code-linux-arm64@2.1.320"},
+		{"claude", "darwin/amd64", "@anthropic-ai/claude-code-darwin-x64@2.1.320"},
+		{"claude", "darwin/arm64", "@anthropic-ai/claude-code-darwin-arm64@2.1.320"},
+		{"codex", "linux/amd64", "@openai/codex@2.1.320-linux-x64"},
+		{"codex", "linux/arm64", "@openai/codex@2.1.320-linux-arm64"},
+		{"codex", "darwin/amd64", "@openai/codex@2.1.320-darwin-x64"},
+		{"codex", "darwin/arm64", "@openai/codex@2.1.320-darwin-arm64"},
 	} {
-		if got, ok := runtimeinstall.SignedName(c.runtime, "2.1.320", c.arch); !ok || got != c.want {
-			t.Errorf("%s %s: %q, %v; want %q", c.runtime, c.arch, got, ok, c.want)
+		if got, ok := runtimeinstall.SignedName(c.runtime, "2.1.320", c.platform); !ok || got != c.want {
+			t.Errorf("%s %s: %q, %v; want %q", c.runtime, c.platform, got, ok, c.want)
 		}
 	}
 	for _, runtime := range []string{"claude", "codex"} {
-		if got := runtimeinstall.PlatformsOf(runtime); !slices.Equal(got, []string{"linux/amd64", "linux/arm64"}) {
+		if got := runtimeinstall.PlatformsOf(runtime); !slices.Equal(got, []string{"linux/amd64", "linux/arm64", "darwin/arm64", "darwin/amd64"}) {
 			t.Errorf("%s lists the platforms %q", runtime, got)
 		}
 	}
-	for _, c := range []struct{ runtime, arch, program, folder string }{
-		{"claude", "amd64", "package/claude", ""},
-		{"claude", "arm64", "package/claude", ""},
-		{"codex", "amd64", "bin/codex", "package/vendor/x86_64-unknown-linux-musl/"},
-		{"codex", "arm64", "bin/codex", "package/vendor/aarch64-unknown-linux-musl/"},
+	linux := []string{"codex-resources/bwrap", "codex-path/rg", "bin/codex-code-mode-host"}
+	mac := []string{"codex-path/rg", "bin/codex-code-mode-host"}
+	for _, c := range []struct {
+		runtime, platform, program, folder string
+		files                              []string
+	}{
+		{"claude", "linux/amd64", "package/claude", "", nil},
+		{"claude", "linux/arm64", "package/claude", "", nil},
+		{"claude", "darwin/amd64", "package/claude", "", nil},
+		{"claude", "darwin/arm64", "package/claude", "", nil},
+		{"codex", "linux/amd64", "bin/codex", "package/vendor/x86_64-unknown-linux-musl/", linux},
+		{"codex", "linux/arm64", "bin/codex", "package/vendor/aarch64-unknown-linux-musl/", linux},
+		{"codex", "darwin/amd64", "bin/codex", "package/vendor/x86_64-apple-darwin/", mac},
+		{"codex", "darwin/arm64", "bin/codex", "package/vendor/aarch64-apple-darwin/", mac},
 	} {
-		program, folder, files := runtimeinstall.LayoutOf(c.runtime, c.arch)
-		want := []string(nil)
-		if c.runtime == "codex" {
-			want = []string{"codex-resources/bwrap", "codex-path/rg", "bin/codex-code-mode-host"}
-		}
-		if program != c.program || folder != c.folder || !slices.Equal(files, want) {
-			t.Errorf("%s %s: program %q, folder %q, files %q", c.runtime, c.arch, program, folder, files)
+		program, folder, files := runtimeinstall.LayoutOf(c.runtime, c.platform)
+		if program != c.program || folder != c.folder || !slices.Equal(files, c.files) {
+			t.Errorf("%s %s: program %q, folder %q, files %q", c.runtime, c.platform, program, folder, files)
 		}
 	}
 }
@@ -113,7 +121,7 @@ func TestARuntimeInstallsFromItsInstallBlockAlone(t *testing.T) {
 			}))
 			defer srv.Close()
 			got, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-				Fetch: runtimeinstall.NpmFetch(srv.Client(), srv.URL, c.arch), Runtime: "otter", Folder: t.TempDir()})
+				Fetch: runtimeinstall.NpmFetch(srv.Client(), srv.URL, "linux/"+c.arch), Runtime: "otter", Folder: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,8 +143,8 @@ func TestARuntimeInstallsFromItsInstallBlockAlone(t *testing.T) {
 			}
 		})
 	}
-	_, err = runtimeinstall.NpmFetch(http.DefaultClient, "https://registry.example", "riscv64")(context.Background(), "otter", "")
-	want := "Run on an arm64 or amd64 machine\nnpm has otter for linux/arm64 and linux/amd64, and this machine is riscv64"
+	_, err = runtimeinstall.NpmFetch(http.DefaultClient, "https://registry.example", "linux/riscv64")(context.Background(), "otter", "")
+	want := "Run otter on one of linux/arm64, linux/amd64\nnpm has no otter for linux/riscv64, the platform of this run"
 	if err == nil || err.Error() != want {
 		t.Errorf("riscv64: %v\nwant %s", err, want)
 	}
@@ -175,7 +183,7 @@ func TestAnOlderVersionOfARuntimeWithAFolderProgramIsRemoved(t *testing.T) {
 	install := func() runtimeinstall.Installed {
 		t.Helper()
 		got, err := runtimeinstall.Install(context.Background(), runtimeinstall.Options{Keys: rt.Keys(),
-			Fetch: runtimeinstall.NpmFetch(srv.Client(), srv.URL, "arm64"), Runtime: "otter", Folder: folder})
+			Fetch: runtimeinstall.NpmFetch(srv.Client(), srv.URL, "linux/arm64"), Runtime: "otter", Folder: folder})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,17 +211,17 @@ func otterTarball(t *testing.T, version string) []byte {
 		rt.Entry{Name: "pkg/arm64/share/otter.dat", Body: "data"})
 }
 
-// TestAPlatformWithNoBuildIsRefusedAsBefore fetches Claude Code and Codex for riscv64,
-// from npm and from the registry: each refusal names the platforms of the runtime's
-// install block, amd64 first, as qory's table named them.
-func TestAPlatformWithNoBuildIsRefusedAsBefore(t *testing.T) {
+// TestAPlatformWithNoBuildIsRefused fetches Claude Code and Codex for linux/riscv64, from
+// npm and from the registry: each refusal lists the platforms of the runtime's install
+// block, in its order.
+func TestAPlatformWithNoBuildIsRefused(t *testing.T) {
 	for _, runtime := range []string{"claude", "codex"} {
 		for from, fetch := range map[string]runtimeinstall.Fetch{
-			"npm":          runtimeinstall.NpmFetch(http.DefaultClient, "https://registry.example", "riscv64"),
-			"The registry": runtimeinstall.RegistryFetch(http.DefaultClient, "registry.example", "riscv64", ""),
+			"npm":          runtimeinstall.NpmFetch(http.DefaultClient, "https://registry.example", "linux/riscv64"),
+			"The registry": runtimeinstall.RegistryFetch(http.DefaultClient, "registry.example", "linux/riscv64", ""),
 		} {
 			_, err := fetch(context.Background(), runtime, "")
-			want := "Run on an amd64 or arm64 machine\n" + from + " has " + runtime + " for linux/amd64 and linux/arm64, and this machine is riscv64"
+			want := "Run " + runtime + " on one of linux/amd64, linux/arm64, darwin/arm64, darwin/amd64\n" + from + " has no " + runtime + " for linux/riscv64, the platform of this run"
 			if err == nil || err.Error() != want {
 				t.Errorf("%s from %s: %v\nwant %s", runtime, from, err, want)
 			}

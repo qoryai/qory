@@ -1833,6 +1833,21 @@ func LastStandIn() string {
 	return lastStandIn
 }
 
+// The tests run as on a Linux machine, whatever machine runs them: a run with no wall
+// installs the Linux build. A test of another machine sets [SetMachinePlatform].
+func init() { machinePlatform = wallPlatform }
+
+// MachinePlatformOutsideTests is this machine's platform as qory run reads it outside the
+// tests: a package's variables get their values before its init functions run.
+var MachinePlatformOutsideTests = machinePlatform
+
+// SetMachinePlatform makes this machine's platform platform, <os>/<arch>, and returns
+// what restores the default of the tests.
+func SetMachinePlatform(platform string) func() {
+	machinePlatform = platform
+	return func() { machinePlatform = wallPlatform }
+}
+
 // SetNpmRegistry makes qory run install from the npm registry at url, and returns what
 // restores the default.
 func SetNpmRegistry(url string) func() {

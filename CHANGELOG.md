@@ -3404,6 +3404,13 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- `qory run` with no wall starts on a Mac: it installs the Mac build of Claude Code or
+  Codex from npm, with the same checks of npm's checksum and signature. Before, it
+  installed the Linux build, which a Mac cannot start. A walled run on a Mac still
+  installs the Linux build for its container. The Mac build is in
+  `<runtimes>/<runtime>_darwin_<arch>/<version>/`, apart from the Linux build. With
+  `pool.registry` set, a run with no wall on a Mac installs from npm too, since the
+  registry's runtime cache has the Linux builds alone.
 - A run that Qory Apiary started shows only the cause when it stops at its compose, at a
   version of the locked checks that is missing or that qory cannot read, or at a work item
   whose stage has no round. So does one whose host proxy or stack proxy did not open, and

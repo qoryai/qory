@@ -49,12 +49,18 @@ const textNotPublished = "Set runtimes.%s.version in %s to a version the registr
 // runtime, did not open: the fix line, then the cause, with the runtime and Forager's error.
 const textNoRuntimeProxy = "Run again\nThe run's host proxy, through which qory installs %s, did not open:\n  %s"
 
+// wallPlatform is the platform of the container engine on this machine, <os>/<arch>: the
+// platform of every walled session.
+const wallPlatform = "linux/" + goruntime.GOARCH
+
 // The seams of the install that a test replaces: the npm registry, whether a run
-// installs at all, which the tests of other parts of qory run turn off, and where the
-// run reads the address of its Qory Apiary instance.
+// installs at all, which the tests of other parts of qory run turn off, this machine's
+// platform, and where the run reads the address of its Qory Apiary instance.
 var (
 	npmRegistry     = runtimeinstall.NpmRegistry
 	installRuntimes = true
+	// machinePlatform is the platform of this machine, <os>/<arch>.
+	machinePlatform = goruntime.GOOS + "/" + goruntime.GOARCH
 	// runtimeKeys are the keys an install checks npm's signatures with; nil stands for
 	// the keys built into qory.
 	runtimeKeys []runtimeinstall.SigningKey
@@ -100,23 +106,25 @@ func (e *runtimeNotInstalled) EndCode() contracts.EndCode {
 }
 
 // installRuntime installs the program of runtime, the runtime of the run's session, for
-// the platform linux/<this machine's architecture>, the platform of the container
-// engine. It returns nil for a runtime qory installs no program of. pin is the composed
-// stack's pin of runtime, empty for none, which installs the newest release. pinFile is
-// the name of the checkout's file when the base was fetched over git, "" otherwise; the
-// fix line of a pin that the source does not have uses it in place of pin.From's name.
+// the platform the session runs on: walled, the container engine's, [wallPlatform], and
+// otherwise this machine's, [machinePlatform]. It returns nil for a runtime qory installs
+// no program of. pin is the composed stack's pin of runtime, empty for none, which installs
+// the newest release. pinFile is the name of the checkout's file when the base was fetched
+// over git, "" otherwise; the fix line of a pin that the source does not have uses it in
+// place of pin.From's name.
 //
 // The source is the registry of machine, the lines after a run code that qory run pool
-// writes, or else the registry of r, [runtimeRegistry], or else npm. The registry's token
-// realm must be the token route of the instance at machine's address, or else at r's,
-// [instanceAddress]. The versions go to
+// writes, or else the registry of r, [runtimeRegistry], or else npm. A registry's cache has
+// only the container engine's builds, so a run on another platform, such as one with no
+// wall on a Mac, installs from npm. The registry's token realm must be the token route of
+// the instance at machine's address, or else at r's, [instanceAddress]. The versions go to
 // machine's folder, the runtimes folder that a pool's runs share, or else to
 // <state>/runtimes. A walled run, and a run from Qory Apiary, reads through the
 // run's host proxy, proxied set; a run on a person's machine, with no wall and not from
 // Qory Apiary, sends its requests directly. The host proxy closes once the install ends. An
 // install through it that a broken connection stops runs again, see [again.Loop]. A failed
 // install is a [*runtimeNotInstalled]; a host proxy that does not open is not.
-func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machine runtimeinstall.Machine, proxied bool, runtime string, pin stack.RuntimePin, pinFile, state string, report func(string)) (*runtimeinstall.Installed, error) {
+func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machine runtimeinstall.Machine, walled, proxied bool, runtime string, pin stack.RuntimePin, pinFile, state string, report func(string)) (*runtimeinstall.Installed, error) {
 	if !installRuntimes || !slices.Contains(runtimeinstall.Runtimes(), runtime) {
 		return nil, nil
 	}
@@ -146,17 +154,25 @@ func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machi
 			return nil, err
 		}
 	}
-	fetch := runtimeinstall.NpmFetch(client, npmRegistry, goruntime.GOARCH)
-	if registry != "" {
-		fetch = runtimeinstall.RegistryFetch(client, registry, goruntime.GOARCH, instance)
+	platform := machinePlatform
+	if walled {
+		platform = wallPlatform
 	}
-	// A container of an earlier run may still run from a version's folder, with or without
-	// a wall in this run's forager.yaml: the engine is the wall's command, else docker.
-	command := ""
-	if r != nil && r.Wall != nil {
-		command = r.Wall.Command
+	fetch := runtimeinstall.NpmFetch(client, npmRegistry, platform)
+	if registry != "" && platform == wallPlatform {
+		fetch = runtimeinstall.RegistryFetch(client, registry, platform, instance)
 	}
-	opts := runtimeinstall.Options{Fetch: fetch, Runtime: runtime, Version: pin.Version, Folder: folder, Mounted: engineMounts(command), Progress: report, Keys: runtimeKeys}
+	opts := runtimeinstall.Options{Fetch: fetch, Runtime: runtime, Version: pin.Version, Folder: folder, Progress: report, Keys: runtimeKeys}
+	if platform == wallPlatform {
+		// A container of an earlier run may still run from a version's folder, with or
+		// without a wall in this run's forager.yaml: the engine is the wall's command, else
+		// docker. No container runs another platform's build.
+		command := ""
+		if r != nil && r.Wall != nil {
+			command = r.Wall.Command
+		}
+		opts.Mounted = engineMounts(command)
+	}
 	if rt, err := render.Lookup(runtime); err == nil {
 		opts.Title = runtimeTitle(rt)
 	}

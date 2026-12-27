@@ -63,6 +63,9 @@ type Install struct {
 		Folder map[string]string `json:"folder,case:strict"`
 		// Files are the other files that the folder must contain.
 		Files []string `json:"files,case:strict"`
+		// PlatformFiles is, by <os>/<arch>, the list for a platform whose folder has
+		// other files, in place of Files.
+		PlatformFiles map[string][]string `json:"platform_files,case:strict"`
 	} `json:"layout,case:strict"`
 }
 
@@ -75,6 +78,9 @@ type Platform struct {
 	Package string `json:"package,case:strict"`
 	Suffix  string `json:"suffix,case:strict"`
 }
+
+// Name is the platform as <os>/<arch>, such as linux/amd64.
+func (p Platform) Name() string { return p.OS + "/" + p.Arch }
 
 // Limits is a runtime's limits on the agent's shell calls: ShellCallMaxMS, the most
 // milliseconds one shell call runs, nil when the runtime has no such cap;

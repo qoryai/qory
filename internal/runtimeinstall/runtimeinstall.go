@@ -90,11 +90,13 @@ func (e *checkError) Unwrap() error { return e.err }
 type Release struct {
 	// Version is the publisher's version, such as 2.1.320.
 	Version string
+	// Platform is the platform of the build, <os>/<arch>, see [versionsFolder].
+	Platform string
 	// Integrity is npm's checksum of the tarball: sha512- and the 64 bytes of its sha512
 	// digest in base64.
 	Integrity string
-	// Open opens the tarball, npm's gzip tar archive of the package for the machine's
-	// platform, whose program is the entry Program. Install calls it at most once, and
+	// Open opens the tarball, npm's gzip tar archive of the package for
+	// Platform, whose program is the entry Program. Install calls it at most once, and
 	// only when the version's folder is not complete.
 	Open func(ctx context.Context) (io.ReadCloser, error)
 	// Program is the entry of the program in the tarball, see [layout]; "" stands for
@@ -128,7 +130,8 @@ type Options struct {
 	Runtime string
 	// Version is the version a stack pins, see [ValidVersion]; "" installs the newest.
 	Version string
-	// Folder is where the versions are kept: <Folder>/<Runtime>/<version>.
+	// Folder is where the versions are kept: <Folder>/<Runtime>/<version>, see
+	// [versionsFolder].
 	Folder string
 	// Mounted, when set, returns the host folders that running containers mount. The
 	// cleanup keeps a version's folder that one of them is, contains or lies in: a run
@@ -235,7 +238,7 @@ func Install(ctx context.Context, o Options) (Installed, error) {
 	if err := verify(rel, keys, time.Now(), o.Runtime, o.Version != ""); err != nil {
 		return Installed{}, err
 	}
-	f := folder{base: filepath.Join(o.Folder, o.Runtime), runtime: o.Runtime, program: "bin/" + o.Runtime}
+	f := folder{base: filepath.Join(o.Folder, versionsFolder(o.Runtime, rel.Platform)), runtime: o.Runtime, program: "bin/" + o.Runtime}
 	if rel.Folder != "" {
 		f.program, f.files = rel.Program, rel.Files
 	}
@@ -282,6 +285,17 @@ func Install(ctx context.Context, o Options) (Installed, error) {
 	}
 	in.Downloaded = true
 	return in, nil
+}
+
+// versionsFolder is the name of the folder that has runtime's versions for platform:
+// <runtime> for a Linux build, as in every container, and <runtime>_<os>_<arch> for any
+// other, such as claude_darwin_arm64, so that two builds of one version never share a
+// folder on a machine that runs both. No runtime's name has a _, see [runtimeShape].
+func versionsFolder(runtime, platform string) string {
+	if platform == "" || strings.HasPrefix(platform, "linux/") {
+		return runtime
+	}
+	return runtime + "_" + strings.ReplaceAll(platform, "/", "_")
 }
 
 // sha512Of is the digest of an npm checksum, sha512-<base64>.
