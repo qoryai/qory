@@ -388,18 +388,21 @@ func TestTheNextSessionRequestHasSessionStateAndReasonAlone(t *testing.T) {
 // TestARunOfClaudeCodexAndClaudeInstallsEachRuntimeOnce is a walled run of three sessions
 // on claude, codex and claude, which installs its runtimes from npm through the run's host
 // proxy: qory installs claude before session 1 and codex before session 2, once each, and
-// session 3 starts the claude of session 1. Each session's harness is composed for its
+// session 3 starts the claude of session 1. The name of the compose step has the runtime only
+// for sessions 1 and 2, which install one. Each session's harness is composed for its
 // runtime, and the report lists each session's runtime.
 func TestARunOfClaudeCodexAndClaudeInstallsEachRuntimeOnce(t *testing.T) {
 	defer cmd.SetInstallRuntimes(true)()
 	defer cmd.SetRuntimeKeys(rt.Keys())()
 	claude, codex, proxy := rt.StartNpm(t), rt.StartCodexNpm(t), rt.StartProxy(t)
 	defer cmd.SetNpmRegistry(bothNpm(t, claude, codex, "0.170.0"))()
+	var record stepRecord
 	r := runLoop(t, loopSetup{
 		answers: []string{laterAnswer(2, "codex", "example-provider-2", 30), laterAnswer(3, "claude", "example-provider-3", 30)},
 		nowhere: func(n *cmd.Nowhere) {
 			n.Proxy = proxy.URL()
 			n.PushProxy = "http://qory:nowhere@127.0.0.1:9"
+			record.watch(n)
 		},
 	})
 	if r.err != nil || len(r.joins) != 3 {
@@ -413,6 +416,15 @@ func TestARunOfClaudeCodexAndClaudeInstallsEachRuntimeOnce(t *testing.T) {
 	if claude.TarballGets() != 1 || codex.TarballGets() != 1 {
 		t.Errorf("npm served %d tarballs of claude and %d of codex, want 1 each", claude.TarballGets(), codex.TarballGets())
 	}
+	var composes []string
+	for _, s := range record.shown() {
+		if _, name, ok := strings.Cut(s, " started compose: "); ok {
+			composes = append(composes, name)
+		}
+	}
+	equalLines(t, composes, []string{
+		"compose the harness and install Claude Code", "compose the harness and install Codex", "compose the harness",
+	})
 	state := filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "runtimes")
 	for i, want := range []string{
 		filepath.Join(state, "claude", "2.1.320", "bin", "claude"),
@@ -601,9 +613,9 @@ func TestEachCodexSessionOfARunGetsANewHome(t *testing.T) {
 
 // TestACodexInstallThatFailsBeforeSession2EndsTheRun is a walled run of claude whose answer
 // starts session 2 on codex, which npm does not have: claude is installed, session 1 joins,
-// and the install of codex fails, so the run closes failed, exit 1, with the install's
-// cause, as a run from a run code shows a failed install of session 1, and session 2 does
-// not join.
+// and the install of codex fails, so the run closes failed with runtime_install_failed,
+// exit 1, with the install's cause, as a run from a run code shows a failed install of
+// session 1, and session 2 does not join.
 func TestACodexInstallThatFailsBeforeSession2EndsTheRun(t *testing.T) {
 	defer cmd.SetInstallRuntimes(true)()
 	defer cmd.SetRuntimeKeys(rt.Keys())()
@@ -619,7 +631,7 @@ func TestACodexInstallThatFailsBeforeSession2EndsTheRun(t *testing.T) {
 	if len(r.joins) != 1 || len(r.bodies) != 1 {
 		t.Fatalf("%d joins and %d requests, %v\n%s", len(r.joins), len(r.bodies), r.err, r.out)
 	}
-	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || cmd.ExitCode(r.err) != 1 {
+	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].Reason != "runtime_install_failed" || cmd.ExitCode(r.err) != 1 {
 		t.Errorf("the run closed with %+v, exit %d (%v)\n%s", r.closes, cmd.ExitCode(r.err), r.err, r.out)
 	}
 	wants(t, r.out, "qory run: installed claude 2.1.320\n", "qory run: session 2 starts the workflow hello on codex\n",

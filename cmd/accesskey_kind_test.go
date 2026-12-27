@@ -139,7 +139,7 @@ func TestEnrolKeepsNoKeyForAnotherKind(t *testing.T) {
 		if !strings.HasSuffix(errOut, "access key fingerprint "+pub.Fingerprint()+"\n") {
 			t.Errorf("%s: stderr goes on after the fingerprint:\n%s", name, errOut)
 		}
-		lacks(t, errOut, "enrolled as", "stored secrets", "the key is active", "wrote", "retr", "moved")
+		lacks(t, errOut, "enrolled as", "the key is active", "wrote", "retr", "moved")
 		noEnrolmentLeft(t, name)
 		keptNowhere(t, pub)
 		if replace {

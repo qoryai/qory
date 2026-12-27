@@ -14,6 +14,7 @@ import (
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/config"
@@ -85,6 +86,19 @@ func instanceAddress(r *config.Forager) string {
 	return r.Server.URL
 }
 
+// runtimeNotInstalled is the error of a run whose runtime's program could not be
+// installed.
+type runtimeNotInstalled struct{ err error }
+
+func (e *runtimeNotInstalled) Error() string { return e.err.Error() }
+
+func (e *runtimeNotInstalled) Unwrap() error { return e.err }
+
+// EndCode is runtime_install_failed.
+func (e *runtimeNotInstalled) EndCode() contracts.EndCode {
+	return contracts.EndCodeRuntimeInstallFailed
+}
+
 // installRuntime installs the program of runtime, the runtime of the run's session, for
 // the platform linux/<this machine's architecture>, the platform of the container
 // engine. It returns nil for a runtime qory installs no program of. pin is the composed
@@ -100,7 +114,8 @@ func instanceAddress(r *config.Forager) string {
 // <state>/runtimes. A walled run, and a run from Qory Apiary, reads through the
 // run's host proxy, proxied set; a run on a person's machine, with no wall and not from
 // Qory Apiary, sends its requests directly. The host proxy closes once the install ends. An
-// install through it that a broken connection stops runs again, see [again.Loop].
+// install through it that a broken connection stops runs again, see [again.Loop]. A failed
+// install is a [*runtimeNotInstalled]; a host proxy that does not open is not.
 func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machine runtimeinstall.Machine, proxied bool, runtime string, pin stack.RuntimePin, pinFile, state string, report func(string)) (*runtimeinstall.Installed, error) {
 	if !installRuntimes || !slices.Contains(runtimeinstall.Runtimes(), runtime) {
 		return nil, nil
@@ -164,10 +179,10 @@ func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machi
 		if pinFile != "" {
 			file = pinFile
 		}
-		return nil, fmt.Errorf(textNotPublished, runtime, file, missing.Runtime, missing.Version)
+		return nil, &runtimeNotInstalled{fmt.Errorf(textNotPublished, runtime, file, missing.Runtime, missing.Version)}
 	}
 	if err != nil {
-		return nil, err
+		return nil, &runtimeNotInstalled{err}
 	}
 	return &in, nil
 }
@@ -192,8 +207,10 @@ func installFailed(err error) error {
 // see [causeOnly], and then mark, which ends a line of a run from a run code with
 // [codeUsed]. The gateway's lines that err ends with, see [runtimeinstall.GatewayPrefix],
 // follow on the lines after it, whole: neither the cut of a long line nor mark changes
-// them.
+// them. The line of a [*runtimeNotInstalled] is one too, so the run closes with its code.
 func installError(err error, dispatched bool, mark func(error) error) error {
+	var failed *runtimeNotInstalled
+	notInstalled := errors.As(err, &failed)
 	lines := strings.Split(strings.TrimSuffix(err.Error(), "\n"), "\n")
 	i := len(lines)
 	for i > 1 && strings.HasPrefix(lines[i-1], runtimeinstall.GatewayPrefix) {
@@ -208,6 +225,9 @@ func installError(err error, dispatched bool, mark func(error) error) error {
 		// The install reads at most 2 KiB of the gateway's lines, so none is cut.
 		l = exports.HideValues(l)
 		err = fmt.Errorf("%w\n%s", err, integration.PrintableWithin(l, len(l)))
+	}
+	if notInstalled {
+		return &runtimeNotInstalled{err}
 	}
 	return err
 }

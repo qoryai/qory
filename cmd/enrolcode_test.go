@@ -113,7 +113,7 @@ func TestGatewayEnrolsFromTheCodeFile(t *testing.T) {
 	}
 	wants(t, readForagerFile(t), "access_key_id: ak_0123456789abcdef", "apiary_public_key:", "enrolment_code_file: "+file)
 	wants(t, out, enrolledLine(t, file))
-	lacks(t, out, "waiting for the enrolment code", "access key fingerprint", "stored secrets", code, normal, code[len("qecg_"):strings.Index(code, ".")])
+	lacks(t, out, "waiting for the enrolment code", "access key fingerprint", code, normal, code[len("qecg_"):strings.Index(code, ".")])
 	if !exists(file) {
 		t.Error("qory removed the code's file")
 	}

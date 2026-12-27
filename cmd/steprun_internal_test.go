@@ -22,6 +22,7 @@ import (
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/stepclone"
 	"github.com/qoryai/qory/internal/stepmanifest"
@@ -728,6 +729,66 @@ func TestAKeptContainerIsNoTimeStop(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(sc.s.under); err != nil || len(entries) != 0 {
 		t.Errorf("%s has %v (%v), want nothing", sc.s.under, entries, err)
+	}
+}
+
+// TestADiskStopHasItsEndCode stops each kind of step container for disk space: the error
+// keeps Forager's text and has the end code step_out_of_disk. Past the run's time limit the
+// stop is the time stop, and a container that may still run gives no code.
+func TestADiskStopHasItsEndCode(t *testing.T) {
+	stop := errors.New("Free disk space on the machine, or make the step write less: under 1 GiB was left.\n" +
+		"The step was stopped after 9 s; its files stay in /clones/first-a.")
+	kept := wall.ContainerKeptError(errors.New("docker rm failed"))
+	for container, timeLine := range map[string]string{
+		"step first/a":             textStepTimeDuring,
+		"step first/a, install[0]": textStepTimeDuring,
+		"step resolve/first":       textStepTimeBefore, // the step after the resolver never starts
+	} {
+		for _, c := range []struct {
+			name string
+			err  error
+			past bool
+			code contracts.EndCode
+		}{
+			{"in time", stop, false, contracts.EndCodeStepOutOfDisk},
+			{"past the time limit", stop, true, ""},
+			{"kept", kept, false, ""},
+		} {
+			t.Run(container+", "+c.name, func(t *testing.T) {
+				sc := newAppCase(t, oneStep())
+				sc.s.manifest.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
+				if container == "step resolve/first" {
+					sc.s.manifest.Start.Resolve = "sh resolve.sh"
+				} else {
+					sc.s.manifest.Start = nil
+				}
+				ctx := newLimitCtx()
+				sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+					if spec.Name != container {
+						return exited(0, ""), nil
+					}
+					if c.past {
+						ctx.end()
+					}
+					res := exited(143, "partial\n")
+					res.OutOfDisk = true
+					return res, c.err
+				}
+				_, stops, err := runSteps(ctx, sc.s)
+				if c.past {
+					if err != nil || !slices.Equal(stopLines(stops), []string{timeLine}) {
+						t.Errorf("runSteps: %v, stops %q, want %q", err, stops, timeLine)
+					}
+					return
+				}
+				if !errors.Is(err, c.err) || err.Error() != c.err.Error() {
+					t.Fatalf("runSteps: %v, want %q", err, c.err)
+				}
+				if code := endCodeOf(err); code != c.code {
+					t.Errorf("end code %q, want %q", code, c.code)
+				}
+			})
+		}
 	}
 }
 

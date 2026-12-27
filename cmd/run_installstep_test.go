@@ -35,7 +35,7 @@ func composeStepEnds(t *testing.T, steps []string, line string) {
 		t.Fatalf("the steps:\n%s\nwant a compose step", strings.Join(steps, "\n"))
 	}
 	k, _, _ := strings.Cut(steps[n-2], " ")
-	want := []string{k + " log: " + line, k + " exited failed 1", "closed failed -1"}
+	want := []string{k + " log: " + line, k + " exited failed 1", "closed failed runtime_install_failed -1"}
 	if got := steps[n-3:]; strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("the steps end:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -63,8 +63,8 @@ func onceIn(t *testing.T, out, want string) {
 // gateway's 403 and its line, as the run's gateway does for a registry on a private
 // address that the node's policy does not list. The compose step's last line is the
 // install's cause and then the gateway's line, whole, the step ends failed with 1, and
-// only then the run closes, failed with -1. qory run prints the same lines once, and
-// starts no session.
+// only then the run closes, failed with runtime_install_failed and -1. qory run prints the
+// same lines once, and starts no session.
 func TestARefusedInstallEndsTheComposeStepWithTheGatewaysLine(t *testing.T) {
 	t.Run("from a run key", func(t *testing.T) {
 		reg, proxy := rt.StartRegistry(t), rt.StartProxy(t)
@@ -213,10 +213,13 @@ func TestAPersonsRefusedInstallEndsTheComposeStep(t *testing.T) {
 		"1 log: " + rt.GatewayRefusal,
 		"1 exited failed 1",
 	}
-	if len(got) < 5 || got[0] != "1 started compose: compose the harness for claude" || strings.Join(got[len(got)-4:], "\n") != strings.Join(want, "\n") {
+	if len(got) < 5 || got[0] != "1 started compose: compose the harness and install Claude Code" || strings.Join(got[len(got)-4:], "\n") != strings.Join(want, "\n") {
 		t.Fatalf("the steps:\n%s\nwant the compose step to end:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	onceIn(t, out, rt.GatewayRefusal)
+	if ends := endsOf(t, root); !slices.Equal(ends, []string{"failed/runtime_install_failed/-1"}) {
+		t.Errorf("the run ended %q, want failed with runtime_install_failed and -1", ends)
+	}
 	// The step ends before the run exits.
 	dir, _ := events(t, root)
 	data, readErr := os.ReadFile(filepath.Join(dir, "events.jsonl"))

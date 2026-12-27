@@ -99,15 +99,16 @@ func TestAFailedPushStepClosesWithItsEndCode(t *testing.T) {
 }
 
 // TestForagersCloseTakesTheEndCodes is a run that Forager opens at a gateway in this process,
-// closed failed with each end code as the reason, with exit code 1, or -1 for run_api_failed
-// as qory closes a run whose session does not join: the session's check of the outcome takes
-// it, and Close returns the reason as given.
+// closed failed with each end code as the reason, with exit code 1, or -1 for run_api_failed,
+// runtime_install_failed and step_out_of_disk as qory closes a run whose session does not
+// join: the session's check of the outcome takes it, and Close returns the reason as given.
 func TestForagersCloseTakesTheEndCodes(t *testing.T) {
 	for _, code := range []contracts.EndCode{
 		contracts.EndCodePushCredentialMissing, contracts.EndCodePushRefused,
 		contracts.EndCodePrebuiltImageTooLarge, contracts.EndCodePushNotRecorded,
 		contracts.EndCodeNextSessionFailed, contracts.EndCodeOutputsInvalid,
-		contracts.EndCodeRunAPIFailed,
+		contracts.EndCodeRunAPIFailed, contracts.EndCodeRuntimeInstallFailed,
+		contracts.EndCodeStepOutOfDisk,
 	} {
 		t.Run(string(code), func(t *testing.T) {
 			ctx := context.Background()
@@ -117,7 +118,7 @@ func TestForagersCloseTakesTheEndCodes(t *testing.T) {
 			}
 			defer at.g.Close(ctx)
 			exit := 1
-			if code == contracts.EndCodeRunAPIFailed {
+			if code == contracts.EndCodeRunAPIFailed || code == contracts.EndCodeRuntimeInstallFailed || code == contracts.EndCodeStepOutOfDisk {
 				exit = -1
 			}
 			closed, err := at.run.Close(ctx, session.Outcome{State: event.StateFailed, Reason: string(code), ExitCode: exit})
@@ -133,15 +134,16 @@ func TestForagersCloseTakesTheEndCodes(t *testing.T) {
 
 // TestForagersCloseTakesTheEndCodesAfterAJoin is a run that Forager opens at a gateway in this
 // process, where a session joined and then the run closes failed with each end code of the list
-// as the reason, with exit code 1, or -1 for next_session_failed as qory closes it: the
-// gateway takes the code after a join, as it does before one, and Close returns the reason as
-// given.
+// as the reason, with exit code 1, or -1 for next_session_failed, runtime_install_failed
+// and step_out_of_disk as qory closes it: the gateway takes the code after a join, as it does
+// before one, and Close returns the reason as given.
 func TestForagersCloseTakesTheEndCodesAfterAJoin(t *testing.T) {
 	for _, code := range []contracts.EndCode{
 		contracts.EndCodePushCredentialMissing, contracts.EndCodePushRefused,
 		contracts.EndCodePrebuiltImageTooLarge, contracts.EndCodePushNotRecorded,
 		contracts.EndCodeNextSessionFailed, contracts.EndCodeOutputsInvalid,
 		contracts.EndCodeRunAPIFailed, contracts.EndCodeHarnessInvalid,
+		contracts.EndCodeRuntimeInstallFailed, contracts.EndCodeStepOutOfDisk,
 	} {
 		t.Run(string(code), func(t *testing.T) {
 			ctx := context.Background()
@@ -154,10 +156,10 @@ func TestForagersCloseTakesTheEndCodesAfterAJoin(t *testing.T) {
 			if _, err := at.run.Join(ctx, spec); err != nil {
 				t.Fatal(err)
 			}
-			// A failed next-session request closes the run as a later session that does not
-			// join: with exit code -1.
+			// A failed next-session request, and a failed install before a later session, close
+			// the run as a later session that does not join: with exit code -1.
 			exit := 1
-			if code == contracts.EndCodeNextSessionFailed {
+			if code == contracts.EndCodeNextSessionFailed || code == contracts.EndCodeRuntimeInstallFailed || code == contracts.EndCodeStepOutOfDisk {
 				exit = -1
 			}
 			closed, err := at.run.Close(ctx, session.Outcome{State: event.StateFailed, Reason: string(code), ExitCode: exit})

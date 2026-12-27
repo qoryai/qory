@@ -224,7 +224,6 @@ func TestEnrolWritesTheServerSectionAndKeepsTheRest(t *testing.T) {
 	if want := string(configDir()) + " is now mode 0700: it holds the access key's secret\n" +
 		"access key fingerprint " + fp + "\n" +
 		"enrolled as ak_0123456789abcdef in the node nd_0123456789abcdef\n" +
-		"stored secrets: no\n" +
 		"the key is active: runs can start\n" +
 		"wrote gateway.server.url, gateway.server.access_key_id and gateway.server.apiary_public_key to " + foragerFile() + "\n"; errOut != want {
 		t.Errorf("stderr\n%s\nwant\n%s", errOut, want)
@@ -347,9 +346,9 @@ func TestEnrolCreatesTheForagerFileAndPinsOnlyTheCodesKeys(t *testing.T) {
 // it lets that do.
 func TestEnrolSaysWhatTheKeyBelongsTo(t *testing.T) {
 	for _, c := range []struct{ kind, prefix, want string }{
-		{"node", "qecn_", "enrolled as ak_0123456789abcdef in the node nd_0123456789abcdef\nstored secrets: no\nthe key is active: runs can start\n"},
-		{"pool", "qecp_", "enrolled as ak_0123456789abcdef in the node pool np_0123456789abcdef\nstored secrets: no\nthe key is active: runs can start\n"},
-		{"gateway", "qecg_", "enrolled as ak_0123456789abcdef in the gateway ng_0123456789abcdef\nstored secrets: no\nthe key is active: the gateway can serve runs\n"},
+		{"node", "qecn_", "enrolled as ak_0123456789abcdef in the node nd_0123456789abcdef\nthe key is active: runs can start\n"},
+		{"pool", "qecp_", "enrolled as ak_0123456789abcdef in the node pool np_0123456789abcdef\nthe key is active: runs can start\n"},
+		{"gateway", "qecg_", "enrolled as ak_0123456789abcdef in the gateway ng_0123456789abcdef\nthe key is active: the gateway can serve runs\n"},
 	} {
 		emptyDir(t)
 		srv := newEnrolServer(t)
@@ -901,7 +900,7 @@ func TestEnrolPrintWritesNothing(t *testing.T) {
 	if err != nil || len(pin) != 2 {
 		t.Errorf("the pin printed does not read: %v", err)
 	}
-	wants(t, errOut, "access key fingerprint "+key.Fingerprint(), "enrolled as ak_0123456789abcdef in the node nd_0123456789abcdef", "stored secrets: no", "the key is active: runs can start",
+	wants(t, errOut, "access key fingerprint "+key.Fingerprint(), "enrolled as ak_0123456789abcdef in the node nd_0123456789abcdef", "the key is active: runs can start",
 		"Only QORY_ACCESS_KEY_SECRET belongs in the starter's secret store; QORY_ACCESS_KEY_ID and QORY_APIARY_PUBLIC_KEY are plain settings. No key or setting was written on this machine.")
 	if strings.Contains(errOut, key.Secret()) {
 		t.Error("stderr carries the secret")

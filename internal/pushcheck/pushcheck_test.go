@@ -1097,6 +1097,8 @@ func TestARealCheckRunsInTheEngine(t *testing.T) {
 	if err := exec.Command("docker", "image", "inspect", realImage).Run(); err != nil {
 		t.Skipf("the engine does not hold %s", realImage)
 	}
+	// The first container on a busy machine can take longer than a run waits.
+	defer pushcheck.SetEngineWait(time.Minute)()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

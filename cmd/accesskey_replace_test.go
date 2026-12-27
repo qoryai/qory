@@ -122,7 +122,6 @@ func TestEnrolReplaceMovesTheMachineToANewKey(t *testing.T) {
 	key := heldKey(t)
 	if want := "access key fingerprint " + key.Fingerprint() + "\n" +
 		"enrolled as " + newID + " in the node nd_0123456789abcdef\n" +
-		"stored secrets: no\n" +
 		"the key is active: runs can start\n" +
 		"wrote gateway.server.access_key_id to " + foragerFile() + "\n" +
 		oldLine(oldID); errOut != want {
@@ -614,7 +613,6 @@ func TestEnrolReplaceWithNoKeyEnrols(t *testing.T) {
 	if want := string(configDir()) + " is now mode 0700: it holds the access key's secret\n" +
 		"access key fingerprint " + key.Fingerprint() + "\n" +
 		"enrolled as " + newID + " in the node nd_0123456789abcdef\n" +
-		"stored secrets: no\n" +
 		"the key is active: runs can start\n" +
 		"wrote gateway.server.url, gateway.server.access_key_id and gateway.server.apiary_public_key to " + foragerFile() + "\n"; errOut != want {
 		t.Errorf("stderr\n%s\nwant\n%s", errOut, want)

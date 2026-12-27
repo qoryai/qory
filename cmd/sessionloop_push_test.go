@@ -807,7 +807,7 @@ func TestEachSessionEndsAtItsTimeLimit(t *testing.T) {
 // TestACodexInstallThatFailsInAWriteRunKeepsThePushOfSession1 is a write run of claude whose
 // answer starts session 2 on codex, whose install fails: the run's host proxy returns 403 to
 // the request to npm. Session 1's commit stays on the branch with its version stored, the run
-// closes failed, exit 1, and session 2 does not join.
+// closes failed with runtime_install_failed, exit 1, and session 2 does not join.
 func TestACodexInstallThatFailsInAWriteRunKeepsThePushOfSession1(t *testing.T) {
 	defer cmd.SetNpmRegistry("http://127.0.0.1:9")()
 	p, requests := sharedPushRepo(t, laterAnswer(2, "codex", "example-provider-2", 30))
@@ -820,6 +820,7 @@ func TestACodexInstallThatFailsInAWriteRunKeepsThePushOfSession1(t *testing.T) {
 		t.Cleanup(cmd.SetInstallRuntimes(true))
 	}, numbered())
 	r.wantsClose(t, event.StateFailed, 1)
+	r.wantsReason(t, "runtime_install_failed")
 	if joins != 1 || requests() != 1 {
 		t.Errorf("%d joins and %d next-session requests, want 1 and 1", joins, requests())
 	}

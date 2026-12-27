@@ -1745,6 +1745,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A run whose runtime's program, such as Claude Code or Codex, cannot be installed closes
+  `failed` with `runtime_install_failed`, also when the pinned version does not exist.
+  Before, it closed with `no_session`. The printed lines and the exit status are the same.
+- The step that composes the harness is named `compose the harness and install Claude Code`,
+  or `… install Codex`, when it installs the runtime. It is `compose the harness` when it
+  installs none, or when you name no runtime. Before, it was named `compose the harness for
+  claude`.
+- `qory access-key enrol` no longer prints the line `stored secrets: yes` or
+  `stored secrets: no`.
 - When a locked check or a demo scenario fails before Verify's first session, the work item
   now returns to Build at once, with a finding for each failure. No session starts. Before,
   every session of Verify ran first. The workflow's entry in `process.yaml` needs a
@@ -3405,6 +3414,8 @@ release may change what an existing document does, and states it under Upgrading
   returned an error that a new try does not change, except a 407, or when the repository has
   no such ref or folder, and a run whose work item has no locked checks for the approved
   criteria. Before, each closed `no_session`.
+- A run whose step before the session, install or image resolver was stopped for disk space
+  now closes with `step_out_of_disk`. Before, it closed `no_session`.
 - The log of a failed step no longer ends with `; the code is used`.
 - The session that writes the locked checks may run `<versions> copy questions <N>`. No rule
   allowed it, so its agent copied `questions.json` by hand, and a long file could lose

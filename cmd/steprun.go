@@ -20,6 +20,7 @@ import (
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/sourcetext"
@@ -911,14 +912,30 @@ func (s stepsRun) runInstalls(ctx context.Context, pass, id string, clone *stepc
 // step's log has at most 1 MiB of the step's output.
 const maxInstallLog = 1 << 20
 
+// stepOutOfDisk is Forager's error for a step container that it stopped for disk space.
+type stepOutOfDisk struct{ err error }
+
+func (e *stepOutOfDisk) Error() string { return e.err.Error() }
+
+func (e *stepOutOfDisk) Unwrap() error { return e.err }
+
+// EndCode is step_out_of_disk.
+func (e *stepOutOfDisk) EndCode() contracts.EndCode { return contracts.EndCodeStepOutOfDisk }
+
 // timeStop returns the stop line of a step container that RunStep ended with runErr and
-// res: the time stop once the run's time limit has passed, else runErr. begun is true when
-// an install of the step ended before this container: the step has started then, even
-// when this container did not.
+// res: the time stop once the run's time limit has passed, else runErr, as a
+// [*stepOutOfDisk] when Forager stopped the container for disk space. begun is true when an
+// install of the step ended before this container: the step has started then, even when
+// this container did not.
 func timeStop(ctx context.Context, res *session.StepResult, runErr error, begun bool) (string, error) {
 	switch {
 	// A kept container may still run and write the clone: that is never a time stop.
-	case !pastDeadline(ctx) || errors.Is(runErr, wall.ErrContainerKept):
+	case errors.Is(runErr, wall.ErrContainerKept):
+		return "", runErr
+	case !pastDeadline(ctx):
+		if res != nil && res.OutOfDisk {
+			return "", &stepOutOfDisk{runErr}
+		}
 		return "", runErr
 	case res == nil && !begun:
 		return textStepTimeBefore, nil

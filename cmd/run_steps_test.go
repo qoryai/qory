@@ -79,7 +79,7 @@ func lineOf(out, prefix string) string {
 
 // TestARunWritesItsFetchAndComposeSteps is a run given a run key whose run
 // configuration lists acme/shop, with the fake runtime: qory run writes step 1, the
-// fetch of git.test/acme/shop, with its fetch line, then step 2, the compose for claude,
+// fetch of git.test/acme/shop, with its fetch line, then step 2, the compose,
 // with the line of the module's git source and the composed line, each succeeded with 0
 // and each line on stderr as before.
 func TestARunWritesItsFetchAndComposeSteps(t *testing.T) {
@@ -94,7 +94,7 @@ func TestARunWritesItsFetchAndComposeSteps(t *testing.T) {
 		"1 started fetch: fetch git.test/acme/shop",
 		"1 log: qory run: fetched acme/shop at " + shop[:12] + " in X\n",
 		"1 exited succeeded 0",
-		"2 started compose: compose the harness for claude",
+		"2 started compose: compose the harness",
 		"2 log: qory run: fetched " + h.server.URL("acme/harness") + "#main at " + harness[:12] + " in X\n",
 		"2 log: qory run: composed 0 entries from 1 module for claude\n",
 		"2 exited succeeded 0",
@@ -148,7 +148,7 @@ func TestAFailedComposeStepHasTheErrorLine(t *testing.T) {
 	line := "qory run: " + h.server.URL("acme/harness") + " has no branch or tag gone\n"
 	wants(t, out, "\n"+line)
 	got := shownSteps(steps)
-	if len(got) < 5 || got[0] != "1 started fetch: fetch git.test/acme/shop" || got[2] != "1 exited succeeded 0" || got[3] != "2 started compose: compose the harness for claude" {
+	if len(got) < 5 || got[0] != "1 started fetch: fetch git.test/acme/shop" || got[2] != "1 exited succeeded 0" || got[3] != "2 started compose: compose the harness" {
 		t.Fatalf("the steps:\n%s\nwant the fetch, then the compose", strings.Join(got, "\n"))
 	}
 	if tail := got[len(got)-2:]; tail[0] != "2 log: "+line || tail[1] != "2 exited failed 2" {
@@ -209,7 +209,7 @@ func TestARunRecordsItsComposeStepBeforeTheJoinStep(t *testing.T) {
 		t.Fatalf("%v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
 	equalLines(t, recordedSteps(t, root), []string{
-		"1 started compose: compose the harness for claude",
+		"1 started compose: compose the harness",
 		"1 log: qory run: composed 8 entries from 2 modules for claude\n",
 		"1 exited succeeded 0",
 		"2 started join: join session 1",

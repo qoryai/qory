@@ -571,7 +571,6 @@ func printEnrolled(info io.Writer, ans *accesskey.EnrolmentAnswer) {
 		kind, active = "gateway", "the gateway can serve runs"
 	}
 	fmt.Fprintf(info, "enrolled as %s in the %s %s\n", ans.AccessKeyID, kind, ans.NodeID)
-	fmt.Fprintf(info, "stored secrets: %s\n", yesNo(ans.StoredSecrets))
 	fmt.Fprintf(info, "the key is active: %s\n", active)
 }
 
@@ -848,12 +847,4 @@ func enrolFailed(dir foragerdir.Dir, err error, key *accesskey.Key, print bool, 
 		return err
 	}
 	return &refusedError{text: text, err: err}
-}
-
-// yesNo is a flag as a person reads it.
-func yesNo(b bool) string {
-	if b {
-		return "yes"
-	}
-	return "no"
 }
