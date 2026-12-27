@@ -104,6 +104,7 @@ var theAllowList = []string{
 	"Bash(/qory/qory run verdict escalate --points /tmp/qory-artifacts/points.json)",
 	"Bash(/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json)",
 	"Bash(/qory/qory artifact push questions /tmp/qory-artifacts/questions.json)",
+	"Bash(" + versions + " copy questions *)",
 	"Bash(" + versions + " compare questions * /tmp/qory-artifacts/questions.json)",
 	"Bash(" + versions + " time acceptance-lock *)",
 	"Bash(" + versions + " time)",
@@ -150,6 +151,7 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 		"Bash(" + checks + " run targeted *--commands*)", "Bash(" + checks + " run targeted *--artifacts*)",
 		"Bash(" + checks + " check acceptance-lock *)",
 		"Bash(" + checks + " notes *--tree*)",
+		"Bash(" + versions + " copy questions *>*)",
 		"Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
 		"Bash(find *-files0-from*)",
 		"Bash(" + git + " diff --name-only --no-renames -*)", "Bash(" + git + " diff --name-only --no-renames * *)",
@@ -294,7 +296,8 @@ func (m permissionModel) edit(path string) bool {
 // assignment; a push of the lock past the checks script; a test runner; an interpreter; a
 // test runner joined to an allowed command; git with a configuration option, with another
 // option, another pathspec or a second argument, or reset to a name of a revision; the
-// composed rule of the checks script through the variable; and
+// composed rule of the checks script through the variable; a copy of a type other than
+// questions, or with a second command or a redirect after it; and
 // qory commands in a form that the skills do not write. Each is typed plainly: the test's
 // matcher reads the rules as Claude Code's docs describe them, and a word in quotes or one
 // that the shell builds is not among these forms.
@@ -352,6 +355,12 @@ var deniedForms = []string{
 	"npm test",
 	"node -e 'require(1)'",
 	"node " + checks + " run targeted",
+	versions + " copy criteria 7",
+	versions + " copy acceptance-lock 7",
+	versions + " copy questions 7; id",
+	versions + " copy questions 7 && id",
+	versions + " copy questions 7 > /tmp/x",
+	versions + " copy questions 7>/tmp/x",
 	checks + " status; npm test",
 	checks + " status && npm test",
 	checks + " status | sh",
@@ -383,7 +392,6 @@ var deniedForms = []string{
 	git + " stash pop",
 	git + " stash drop",
 	git + " commit -m x",
-	versions + " copy questions 1",
 	versions + " compare build-plan 1 /tmp/qory-artifacts/build-plan.md",
 	versions + " time build-plan 1",
 }
@@ -438,6 +446,7 @@ var allowedForms = []string{
 	"/qory/qory run verdict escalate --points /tmp/qory-artifacts/points.json",
 	"/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json",
 	"/qory/qory artifact push questions /tmp/qory-artifacts/questions.json",
+	versions + " copy questions 7",
 	versions + " compare questions 3 /tmp/qory-artifacts/questions.json",
 	versions + " time acceptance-lock 1",
 	versions + " time",
@@ -697,6 +706,7 @@ var typedAs = map[string][]string{
 	"<skill folder>/checks.cjs starts <run> <name> <limit>":    {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
 	"<skill folder>/checks.cjs starts <run> <name> 2":          {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
 	"<skill folder>/checks.cjs findings open <file>":           {checks + " findings open " + in + "/open-findings.json"},
+	"<skill folder>/versions.cjs copy <type> <N>":              {versions + " copy questions 1"},
 	"<skill folder>/versions.cjs compare <type> <N> <file>...": {versions + " compare questions 1 " + artifacts + "/questions.json"},
 	"<skill folder>/versions.cjs time <type> <N>":              {versions + " time acceptance-lock 1"},
 	"<skill folder>/checks.cjs lock <file> --inputs <file>":    {checks + " lock " + artifacts + "/acceptance-lock.json --inputs " + inputs},
@@ -719,7 +729,6 @@ const runID = "5d0c3f7e-8a21-4b6e-9c4d-2f1a7b3e6c90"
 // otherWorkflows are the commands of the scripts in [sharedFiles] that the session does not
 // type: those of other workflows, and lock --verify, which the rules refuse.
 var otherWorkflows = []string{
-	"<skill folder>/versions.cjs copy <type> <N>",
 	"<skill folder>/checks.cjs keep-points <name> [--back]",
 	"<skill folder>/checks.cjs lock --verify [--version <N>]",
 	"<skill folder>/checks.cjs screens",

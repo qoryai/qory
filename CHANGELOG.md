@@ -3385,6 +3385,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The session that writes the locked checks may run `<versions> copy questions <N>`. No rule
+  allowed it, so its agent copied `questions.json` by hand, and a long file could lose
+  questions.
 - `index.json` of `qory artifact pull` and of a session's start artifacts has one line for each
   artifact and one for each version, so an agent can search it and read a part of it. Before,
   it was one line.
