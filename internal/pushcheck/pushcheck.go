@@ -50,12 +50,6 @@ const (
 	PIDs = 512
 	// Limit is how long the check's program may run, from the start of its container.
 	Limit = 30 * time.Second
-	// Budget is how long one check has for the fetch and the engine's commands. With
-	// the removal of its container, at most engineWait more, a check returns within 80
-	// seconds, within the 90-second limit of a walled run's forwarder.
-	Budget = 75 * time.Second
-	// fetchWait is how long the fetch of the notes and the artifacts may take.
-	fetchWait = 30 * time.Second
 	// maxOutput is the most read of the program's standard output, and of its standard
 	// error.
 	maxOutput = 64 << 10
@@ -65,9 +59,19 @@ const (
 	maxFinding  = 1000
 )
 
-// engineWait is how long one engine command other than the start may take. It is a
-// variable for the test on a real engine.
-var engineWait = 5 * time.Second
+// The times of one check, variables for the tests.
+var (
+	// Budget is how long one check has for the fetch and the engine's commands. With
+	// the removal of its container, at most engineWait more, a check of a session's push
+	// returns within 80 seconds, within the 90-second limit of a walled run's forwarder.
+	// For the push step, see [Checker.PushStep], it starts after the fetch.
+	Budget = 75 * time.Second
+	// fetchWait is how long the fetch of the notes and the artifacts may take for a
+	// session's push. The push step's fetch has no such limit.
+	fetchWait = 30 * time.Second
+	// engineWait is how long one engine command other than the start may take.
+	engineWait = 5 * time.Second
+)
 
 // The paths inside the check's container: the working folder, with the artifacts, the
 // folder of the pushed files, and the read-only clone of the session's commit, see
@@ -225,6 +229,10 @@ type Checker struct {
 	// check's container gets in [WorkflowVariable]; "" between sessions and in a run with
 	// no workflow, and the container then has no such variable.
 	Workflow string
+	// PushStep is whether the push step runs the check, between sessions and with no
+	// forwarder that waits for it. The fetch then ends only with the caller's context, so it
+	// waits for a gateway that is away as each other read of the step does.
+	PushStep bool
 }
 
 // Refused is an error of [Checker.Clone] for a session's commit that the check refuses, so a
@@ -347,7 +355,8 @@ func (c *Checker) RunAPICheck(ctx context.Context, req session.RunAPIRequest) (*
 }
 
 // Check runs the check of artifactType on files, the files of one version, each with a
-// name that is [runapi.LocalFilename], within [Budget]: nil, nil when artifactType has no
+// name that is [runapi.LocalFilename], within [Budget], which starts after the fetch with
+// [Checker.PushStep]: nil, nil when artifactType has no
 // check or the check exits 0. A check that exits otherwise, cannot start or runs past
 // [Limit] is a [Failure], and so are two files that are one file on this machine's file
 // system, which ignores case or the form of an accent, and a clone that [Checker.Clone]
@@ -359,8 +368,14 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 	if check == nil {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, Budget)
-	defer cancel()
+	fetchCtx := ctx
+	if !c.PushStep {
+		var cancel, cancelFetch context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, Budget)
+		defer cancel()
+		fetchCtx, cancelFetch = context.WithTimeout(ctx, fetchWait)
+		defer cancelFetch()
+	}
 	pulled, err := c.tempFolder()
 	if err != nil {
 		return nil, err
@@ -382,11 +397,14 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		}
 		paths = append(paths, path.Join(FilesDir, f.Name))
 	}
-	fetchCtx, cancelFetch := context.WithTimeout(ctx, fetchWait)
 	err = c.Fetch(fetchCtx, pulled, append([]string{artifactType}, check.Reads...))
-	cancelFetch()
 	if err != nil {
 		return nil, fmt.Errorf("the fetch of the artifacts for the check of %s failed: %w", artifactType, err)
+	}
+	if c.PushStep {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, Budget)
+		defer cancel()
 	}
 	// A clone of the session's commit is read-only: the check reads the commit, and the
 	// copy of the inputs points the entry of the cloned folder at it.

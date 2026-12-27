@@ -1,15 +1,21 @@
 package cmd
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/qoryai/forager/event"
+	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/compose"
@@ -90,5 +96,33 @@ func TestTheBuildGetsTheModulesVariablesAlone(t *testing.T) {
 	b := &runBuild{build: &contracts.Build{ImageDestination: "registry.example/target"}, moduleEnv: got}
 	if r := b.part(); !slices.Equal(r.ModuleEnv, want) {
 		t.Errorf("the build part has %q", r.ModuleEnv)
+	}
+}
+
+// awayRun is a run whose switch of the image is send.
+type awayRun struct {
+	openedRun
+	send func() error
+}
+
+func (r awayRun) SwitchImage(context.Context, string) (session.Image, error) {
+	return session.Image{}, r.send()
+}
+
+// TestACancelEndsTheWaitForTheSwitch is a run stopped while qory waits to send the switch
+// again to a gateway that is away: the wait of 1 hour ends at once, with no second send.
+func TestACancelEndsTheWaitForTheSwitch(t *testing.T) {
+	defer SetSwitchWait(time.Hour, 3*time.Hour)()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sends := 0
+	started := time.Now()
+	err := switchImage(ctx, awayRun{send: func() error {
+		sends++
+		time.AfterFunc(20*time.Millisecond, cancel)
+		return &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}}, "registry.example.com/targets/x@sha256:0")
+	if !errors.Is(err, context.Canceled) || sends != 1 || time.Since(started) > time.Minute {
+		t.Errorf("err = %v after %d sends and %s, want a cancel at once after 1", err, sends, time.Since(started))
 	}
 }

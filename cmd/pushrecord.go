@@ -13,6 +13,7 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/again"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
 )
@@ -36,13 +37,6 @@ const (
 	// textLastPushUnrecorded is the second line of the run's end, with the same prefix.
 	textLastPushUnrecorded = "qory run: The last push is on the branch, and Qory Apiary did not record it."
 )
-
-// The bounds of the report of a push: recordAttempts is the first send and the three that
-// follow, after the waits of recordWaits. The link has no Retry-After, so the waits are the
-// same for every status.
-const recordAttempts = 4
-
-var recordWaits = [recordAttempts - 1]time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // recordAttemptLimit is the time one send of the report has. The gateway waits 60 s for each
 // call to Qory Apiary, not counting a reopen of the run, so 65 s lets the gateway's response
@@ -99,22 +93,13 @@ func pushedCalls(landed []preparation.Landed) [][]runapi.PushedCommit {
 }
 
 // sendPushed sends body, again after a failure that leaves open whether Qory Apiary has it: a
-// request with no response, a status of 500 or above, and 429. It waits as [recordWaits] has it.
-// It returns the last error, also when ctx ended.
+// request with no response, a status of 500 or above, and 429. It goes on for [again.Limit],
+// as the run's gateway may restart, with the same waits for every status. It returns the last
+// error, or the context's when ctx ended in a wait.
 func sendPushed(ctx context.Context, send pushedSender, body []byte) error {
-	var last error
-	for attempt := range recordAttempts {
-		if attempt > 0 {
-			if err := submissionWait(ctx, recordWaits[attempt-1]); err != nil {
-				return err
-			}
-		}
-		last = sendPushedOnce(ctx, send, body)
-		if last == nil || ctx.Err() != nil || !retryPushed(last) {
-			return last
-		}
-	}
-	return last
+	return again.Loop{Limit: again.Limit, First: again.FirstWait, Max: again.MaxWait, Sleep: submissionWait, Again: retryPushed}.Do(ctx, func() error {
+		return sendPushedOnce(ctx, send, body)
+	})
 }
 
 // sendPushedOnce sends body once, within [recordAttemptLimit].

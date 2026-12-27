@@ -78,8 +78,8 @@ const (
 	textRefFailed = "The read of the environment definition in the fetched repository failed: %s" + codeUsed
 )
 
-// switchFor is how long the switch to the built image is sent again while the gateway
-// answers that it may take it later, see [switchAgain]; switchWait is the first wait
+// switchFor is how long the switch to the built image is sent again while the gateway is
+// away or may take it later, see [switchAgain]; switchWait is the first wait
 // between two sends, which doubles after each, up to switchWaitMost.
 const switchWaitMost = 30 * time.Second
 
@@ -433,7 +433,7 @@ func (b *runBuild) remove(said func(string)) {
 }
 
 // switchImage switches the run's image to ref, the built image pinned by its digest.
-// While the gateway answers that it may take the switch later, see [switchAgain], it
+// While the gateway is away or may take the switch later, see [switchAgain], it
 // sends the same ref again for up to [switchFor], waiting longer each time; never
 // another ref. Each send ends at the end of switchFor, so a send that hangs does not
 // keep the run past it. The error is the last send's.
@@ -458,8 +458,11 @@ func switchImage(ctx context.Context, run openedRun, ref string) error {
 
 // switchAgain reports whether err, a switch's error, says the same switch may pass if
 // sent again: one of Forager's errors that asks for the same switch again, whose fix
-// starts its text, whatever cause it wraps; or a 503 from the gateway, as while it
-// closes or reopens the run.
+// starts its text, whatever cause it wraps; a 503 from the gateway, as while it closes or
+// reopens the run; or a request with no answer, as while the gateway restarts, after which
+// the same switch changes nothing. A connection cut while the gateway proves its key has
+// the error of a wrong key, so a wrong key ends the switch after [switchFor]. A container
+// that may still run ends the switch at once, though its cause can be a timeout.
 func switchAgain(err error) bool {
 	text := err.Error()
 	if strings.HasPrefix(text, "Call SwitchImage again with the same reference") || strings.HasPrefix(text, "Switch the image again once the gateway is back") {
@@ -468,14 +471,19 @@ func switchAgain(err error) bool {
 	var (
 		status  *server.StatusError
 		refusal *accesskey.Refusal
+		key     *server.GatewayKeyError
 	)
 	switch {
+	case errors.Is(err, wall.ErrContainerKept):
+		return false
 	case errors.As(err, &status):
 		return status.Status == http.StatusServiceUnavailable
 	case errors.As(err, &refusal):
 		return refusal.Status == http.StatusServiceUnavailable
+	case errors.As(err, &key):
+		return key.Unproven
 	}
-	return false
+	return transportFailed(err)
 }
 
 // buildCause is the last line the run's build join wrote to stderr, as the record at

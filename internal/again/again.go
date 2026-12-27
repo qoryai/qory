@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// Limit is how long a fetch, a download or a read through the run's gateway is tried again
-// after its first failure. Forager holds a session's connections as long for a gateway that
-// restarts. A test of a remote that stays away shortens it.
+// Limit is how long a fetch, a download, a read through the run's gateway or the report of
+// a push is tried again after its first failure. Forager holds a session's connections as
+// long for a gateway that restarts. A test of a remote that stays away shortens it.
 var Limit = 2 * time.Minute
 
 // Line says that a download is tried again, for [Limit].
