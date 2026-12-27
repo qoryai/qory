@@ -1167,8 +1167,8 @@ A review comment's `on` has one of two forms:
 
 A version that a run pushes keeps `on` unchanged.
 
-For a spot in an output, `on` also has at most one of `screen`, `quote`, `criterion` and `file`,
-and `element` only beside `screen`:
+For a spot in an output, `on` also has at most one of `screen`, `quote`, `criterion` and
+`file`, and `element` only beside `screen`:
 
 | Member | The spot |
 |---|---|
@@ -1185,7 +1185,8 @@ and `element` only beside `screen`:
 {"artifact": "screenshot", "name": "checks", "version": 2, "file": "ac-4.png"}
 ```
 
-A JSON Schema cannot check that the version has that screen, element, criterion or file, and it does not count the bytes of `file`.
+A JSON Schema cannot check that the version has that screen, element,
+criterion or file, and it does not count the bytes of `file`.
 
 This is version 1 of the format ([review-comments.schema.json](review-comments.schema.json)).
 

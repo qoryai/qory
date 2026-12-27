@@ -1457,7 +1457,7 @@ func TestReviewCommentsSchema(t *testing.T) {
 		// a member this schema does not define, at each level
 		{replace(`{"review_comments": [`, `{"version": 1, "review_comments": [`), false},
 		{replace(`"id": "c-2"`, `"id": "c-2", "anchor": "line 4"`), false},
-		{replace(`"version": 2}`, `"version": 2, "file": "a.md"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "path": "a.md"}`), false},
 		{replace(`"text": "Agreed."`, `"text": "Agreed.", "note": "a"`), false},
 		{replace(`"by": {"name": "Kim Example"}`, `"by": {"name": "Kim Example", "email": "kim@example.com"}`), false},
 	} {
