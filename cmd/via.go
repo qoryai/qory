@@ -73,7 +73,7 @@ func registerThroughVia(ctx context.Context, r *config.Forager, id *serverIdenti
 	if err != nil {
 		return nil, err
 	}
-	if err := onDiscovery(dir, id.key, id.instanceID, "run", report, gateway.Discovery{NodeID: conf.NodeID, Secrets: conf.Secrets != nil}); err != nil {
+	if err := onDiscovery(dir, id.key, id.instanceID, "run", report, gateway.Discovery{NodeID: conf.NodeID}); err != nil {
 		return nil, err
 	}
 	body, err := server.GatewayRegistration{RunID: runID, Labels: labels, About: about}.Body()

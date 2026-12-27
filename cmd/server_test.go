@@ -390,16 +390,13 @@ func TestA410MidRunLeavesTheRuntimeRunning(t *testing.T) {
 	}
 }
 
-// TestTheMarkerNeedsNoWall is the stored-secrets marker on a machine without a wall:
-// a run that holds an access key is refused, key_needs_wall, naming where the key is. A
-// machine that has the marker but no key starts unwalled runs, --local and without a
-// server, and the marker stays. A run's lock file names it unwalled and stays for a key command to remove.
-func TestTheMarkerNeedsNoWall(t *testing.T) {
+// TestALocalRunNeedsAWallOnlyWithAKey is a run on a machine without a wall: one that
+// holds an access key is refused, key_needs_wall, naming where the key is. A machine
+// without a key starts unwalled runs, --local and without a server. A run's lock file
+// names it unwalled and stays for a key command to remove.
+func TestALocalRunNeedsAWallOnlyWithAKey(t *testing.T) {
 	root, srv := serverRun(t, "", "")
 	dir := configDir()
-	if err := dir.WriteMarker(); err != nil {
-		t.Fatal(err)
-	}
 	const tail = ", so qory needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
 	fromFile := dir.Path(foragerdir.SecretFile) + " holds this machine's access key" + tail
 	fromEnv := "QORY_ACCESS_KEY_SECRET holds an access key" + tail
@@ -433,10 +430,7 @@ func TestTheMarkerNeedsNoWall(t *testing.T) {
 		}
 		clearRuns(t, root)
 		if out, err := run(t, args...); err != nil || !strings.Contains(out, "hello from") {
-			t.Errorf("%s, the marker without a key: %v\n%s", name, err, out)
-		}
-		if has, _ := dir.HasMarker(); !has {
-			t.Errorf("%s: the marker is gone", name)
+			t.Errorf("%s, without a key: %v\n%s", name, err, out)
 		}
 	}
 	entries, _ := os.ReadDir(runsDir(t, root))
@@ -449,44 +443,31 @@ func TestTheMarkerNeedsNoWall(t *testing.T) {
 	}
 }
 
-// TestDiscoverySettlesTheMarker is the marker rule of a signed discovery under the
-// secret of access-key-secret, for a walled run: one that lists secrets writes it, and
-// the walled run goes on; one that lists none deletes the moved-aside secrets and
-// removes the marker; a key the server has revoked leaves both.
-func TestDiscoverySettlesTheMarker(t *testing.T) {
+// TestDiscoveryDeletesTheOldSecrets is a signed discovery under the secret of
+// access-key-secret, for a walled run: it deletes the moved-aside secrets, whether or not
+// it lists stored secrets. A key the server has revoked leaves them.
+func TestDiscoveryDeletesTheOldSecrets(t *testing.T) {
 	root, srv := serverRun(t, "", "")
-	dir := configDir()
-	srv.secrets = true
-	if out, err := run(t, "run"); err != nil {
-		t.Errorf("discovery with secrets: %v\n%s", err, out)
-	}
-	if has, _ := dir.HasMarker(); !has {
-		t.Error("discovery with secrets wrote no marker")
-	}
-	srv.secrets = false
-	old := dir.Path(foragerdir.OldPrefix + "1700000000")
-	writeFile(t, old, newKey(t).Secret()+"\n")
-	srv.revoked = true
-	clearRuns(t, root)
-	if _, err := run(t, "run"); err == nil || !strings.Contains(err.Error(), "unauthorized (status 401)") {
-		t.Errorf("a revoked key: %v", err)
-	}
-	if has, _ := dir.HasMarker(); !has {
-		t.Error("an unsuccessful discovery removed the marker")
-	}
-	if _, err := os.Stat(old); err != nil {
-		t.Error("an unsuccessful discovery deleted the secret moved aside")
-	}
-	srv.revoked = false
-	clearRuns(t, root)
-	if out, err := run(t, "run"); err != nil {
-		t.Fatalf("discovery without secrets: %v\n%s", err, out)
-	}
-	if has, _ := dir.HasMarker(); has {
-		t.Error("discovery without secrets kept the marker")
-	}
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Error("the secret moved aside is still there")
+	old := configDir().Path(foragerdir.OldPrefix + "1700000000")
+	for _, secrets := range []bool{true, false} {
+		srv.secrets = secrets
+		writeFile(t, old, newKey(t).Secret()+"\n")
+		srv.revoked = true
+		clearRuns(t, root)
+		if _, err := run(t, "run"); err == nil || !strings.Contains(err.Error(), "unauthorized (status 401)") {
+			t.Errorf("a revoked key: %v", err)
+		}
+		if _, err := os.Stat(old); err != nil {
+			t.Error("an unsuccessful discovery deleted the secret moved aside")
+		}
+		srv.revoked = false
+		clearRuns(t, root)
+		if out, err := run(t, "run"); err != nil {
+			t.Fatalf("discovery with stored secrets %v: %v\n%s", secrets, err, out)
+		}
+		if _, err := os.Stat(old); !os.IsNotExist(err) {
+			t.Errorf("discovery with stored secrets %v: the secret moved aside is still there", secrets)
+		}
 	}
 }
 

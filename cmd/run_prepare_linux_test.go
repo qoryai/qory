@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qoryai/forager/session/runtimes"
+	"github.com/qoryai/forager/link"
 
 	"github.com/qoryai/qory/internal/preparation"
 )
@@ -237,7 +237,7 @@ func TestAgentEnvRefusesAnAgentHomeTheSetupMade(t *testing.T) {
 
 // TestAgentEnvApprovesTheStandIn is the agent of a walled run of Claude Code started
 // through qory run agent-env, a person's run and a run given a run key alike, which
-// start the verb with the same words: with Forager's stand-in as the API key, the verb
+// start the verb with the same words: with Forager's stand-in for a named model key, the verb
 // writes .claude.json with the stand-in's approval, mode 0600, into the fresh home
 // before the launch starts and finds it; with a real key or none, it writes nothing.
 func TestAgentEnvApprovesTheStandIn(t *testing.T) {
@@ -245,7 +245,7 @@ func TestAgentEnvApprovesTheStandIn(t *testing.T) {
 		env  []string
 		want string
 	}{
-		"a run with the stand-in": {[]string{"ANTHROPIC_API_KEY=" + runtimes.Placeholder}, ".claude.json\n"},
+		"a run with the stand-in": {[]string{"ANTHROPIC_API_KEY=" + link.KeyPlaceholder("model")}, ".claude.json\n"},
 		"a run with a real key":   {[]string{"ANTHROPIC_API_KEY=real-key-example"}, ""},
 		"a run with no key":       {nil, ""},
 	} {
@@ -260,7 +260,7 @@ func TestAgentEnvApprovesTheStandIn(t *testing.T) {
 			}
 			path := filepath.Join(preparation.AgentHome, ".claude.json")
 			data, err := os.ReadFile(path)
-			key := strings.TrimSpace(runtimes.Placeholder)
+			key := link.KeyPlaceholder("model")
 			want := `{"customApiKeyResponses":{"approved":["` + key[len(key)-20:] + `"],"rejected":[]}}`
 			if err != nil || string(data) != want {
 				t.Errorf(".claude.json is %s (%v), want %s", data, err, want)

@@ -1,9 +1,9 @@
 // Package foragerdir is the directory of forager.yaml, everything qory keeps on this
 // machine for its server beside forager.yaml: the access key's secret, the moved-aside
 // secrets, the new secret of a key being enrolled, the replaced secret of a key being
-// replaced, the instance id, the stored-secrets marker, the pending enrolment and its
-// answer, and the lock files. The directory is the user's configuration directory,
-// $XDG_CONFIG_HOME/qory or ~/.config/qory, mode 0700.
+// replaced, the instance id, the pending enrolment and its answer, and the lock files.
+// The directory is the user's configuration directory, $XDG_CONFIG_HOME/qory or
+// ~/.config/qory, mode 0700.
 //
 // Every file is created with O_CREAT|O_EXCL|O_NOFOLLOW and an exact mode, and the secret
 // is read only from a regular file the effective user owns that grants nothing to the
@@ -41,9 +41,6 @@ const (
 	// ReplacedFile is a second name of the secret --replace replaces, made just before
 	// the new one takes its place and removed once forager.yaml names the new key.
 	ReplacedFile = SecretFile + ".replaced"
-	// MarkerFile is the stored-secrets marker, which a discovery that lists stored
-	// secrets writes. No run reads it.
-	MarkerFile = "stored-secrets"
 	// PendingFile records an enrolment that has not been answered yet: the SHA-256 of
 	// its code, the fingerprint of the public key made for it and the time.
 	PendingFile = "enrolment-pending"
@@ -399,42 +396,6 @@ func (d Dir) DeleteOldSecrets() error {
 		if err := os.Remove(d.Path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-	}
-	return nil
-}
-
-// HasMarker reports whether the stored-secrets marker exists. A marker that cannot be
-// looked at is an error, which a caller treats as a marker.
-func (d Dir) HasMarker() (bool, error) {
-	_, err := os.Lstat(d.Path(MarkerFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return true, err
-	}
-	return true, nil
-}
-
-// markerText is the text of the marker file, for a person who finds it.
-const markerText = "This machine's access key may receive stored secrets.\nqory writes this file when the server lists stored secrets for the key whose secret is in access-key-secret, or before an enrolment makes a key. It removes the file when a later discovery for that key lists none.\n"
-
-// WriteMarker writes the stored-secrets marker, mode 0600; one that exists stays.
-func (d Dir) WriteMarker() error {
-	err := create(d.Path(MarkerFile), 0o600, []byte(markerText))
-	if errors.Is(err, fs.ErrExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("write the stored-secrets marker %s: %w", d.Path(MarkerFile), err)
-	}
-	return nil
-}
-
-// RemoveMarker removes the stored-secrets marker.
-func (d Dir) RemoveMarker() error {
-	if err := os.Remove(d.Path(MarkerFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
 	}
 	return nil
 }

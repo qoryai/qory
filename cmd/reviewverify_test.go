@@ -1190,7 +1190,7 @@ func TestTheReviewAfterVerifyStopsWithoutStepResults(t *testing.T) {
 // run stops before session 1, and before a later session of such a workflow, with the fix
 // first, and no verdict is recorded.
 func TestAWorkflowThatStartsReviewersAtWriteNoPushStopsTheRun(t *testing.T) {
-	const fix = "qory run: Remove review_group from this workflow, and start its reviewers from a later workflow at read.\n" +
+	const fix = "qory run: Remove review_group from this workflow, and start its reviewers from a later workflow with `access: read`.\n" +
 		"  The workflow %s starts reviewers in a write-no-push session, so the session did not start; the code is used"
 	old := "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    review_group: reviewers\n"
 	later := "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    judges: false\n  review-changes:\n    name: Review changes\n    access: write-no-push\n    review_group: reviewers\n"

@@ -5,10 +5,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/qoryai/forager/session/runtimes"
+	"github.com/qoryai/forager/link"
 )
 
 // keyFor is a getenv with ANTHROPIC_API_KEY at key and no other variable.
@@ -21,43 +20,39 @@ func keyFor(key string) func(string) string {
 	}
 }
 
-// TestTheApprovedKeyIsTheStandInsLast20 is the approval of Forager's stand-in: its last
-// 20 characters once the space around it is trimmed, as approved() in Forager's
-// session/runtimes/claude/approve.go has it.
-func TestTheApprovedKeyIsTheStandInsLast20(t *testing.T) {
-	got := approvedKey()
-	if len(got) != 20 || !strings.HasSuffix(strings.TrimSpace(runtimes.Placeholder), got) {
-		t.Errorf("the approved key is %q, want the last 20 characters of %q", got, runtimes.Placeholder)
-	}
-}
+// standIn is Forager's stand-in for a model key named model.
+var standIn = link.KeyPlaceholder("model")
 
-// TestPrepareHomeWritesTheApproval is a walled run of Claude Code whose API key is
-// Forager's stand-in, interactive or not: the fresh home gets .claude.json with the
-// approval alone, mode 0600, whatever the umask.
+// TestPrepareHomeWritesTheApproval is a walled run of Claude Code whose API key is a
+// stand-in of Forager's, with a model key's name or without one, interactive or not: the
+// fresh home gets .claude.json with the approval alone, mode 0600, whatever the umask.
 func TestPrepareHomeWritesTheApproval(t *testing.T) {
-	home := t.TempDir()
-	if err := (claude{}).PrepareHome(home, keyFor(runtimes.Placeholder)); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(home, ".claude.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"customApiKeyResponses":{"approved":["` + approvedKey() + `"],"rejected":[]}}`
-	if string(data) != want {
-		t.Errorf(".claude.json is %s, want %s", data, want)
-	}
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
-		t.Errorf(".claude.json is %v (%v), want a file of mode 0600", fi, err)
+	for _, key := range []string{standIn, link.Placeholder} {
+		home := t.TempDir()
+		if err := (claude{}).PrepareHome(home, keyFor(key)); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(home, ".claude.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = `{"customApiKeyResponses":{"approved":["utside-the-enclosure"],"rejected":[]}}`
+		if string(data) != want {
+			t.Errorf("%s: .claude.json is %s, want %s", key, data, want)
+		}
+		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: .claude.json is %v (%v), want a file of mode 0600", key, fi, err)
+		}
 	}
 }
 
-// TestPrepareHomeNeedsTheStandIn is a run whose API key is a real one, an unset one or
-// the stand-in with space around it: no file is written.
-func TestPrepareHomeNeedsTheStandIn(t *testing.T) {
+// TestPrepareHomeWritesNoPartOfARealKey is a run whose API key is a real one, an unset
+// one, or a stand-in with anything after it: no file is written, so none has a part of
+// the key.
+func TestPrepareHomeWritesNoPartOfARealKey(t *testing.T) {
 	home := t.TempDir()
-	for _, key := range []string{"real-key-example", "", " " + runtimes.Placeholder + " "} {
+	for _, key := range []string{"sk-ant-api03-example-0123456789abcdefghij", "", standIn + " ", standIn + "-0123456789abcdefghij"} {
 		if err := (claude{}).PrepareHome(home, keyFor(key)); err != nil {
 			t.Errorf("%q: %v", key, err)
 		}
@@ -75,7 +70,7 @@ func TestPrepareHomeKeepsAFileThere(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := (claude{}).PrepareHome(home, keyFor(runtimes.Placeholder)); !errors.Is(err, fs.ErrExist) {
+	if err := (claude{}).PrepareHome(home, keyFor(standIn)); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("err %v, want %v", err, fs.ErrExist)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{}" {
@@ -87,7 +82,7 @@ func TestPrepareHomeKeepsAFileThere(t *testing.T) {
 // no error, as Forager's script leaves it; Claude Code then asks for the approval.
 func TestPrepareHomeWritesNothingWithoutAHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "qory-agent-home")
-	if err := (claude{}).PrepareHome(home, keyFor(runtimes.Placeholder)); err != nil {
+	if err := (claude{}).PrepareHome(home, keyFor(standIn)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(home); !errors.Is(err, fs.ErrNotExist) {

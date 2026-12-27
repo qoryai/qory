@@ -604,8 +604,8 @@ release may change what an existing document does, and states it under Upgrading
   judges proposes one.` on line 2. A `track` of `null` is no track.
 - In a run at `write-no-push`, a workflow that declares `access: write-no-push` and a
   `review_group` stops the run before its session starts, `failed` with
-  `harness_invalid`: `Remove review_group from this workflow, and start its reviewers
-  from a later workflow at read.` on line 1 and `The workflow <name> starts
+  `harness_invalid`: ``Remove review_group from this workflow, and start its reviewers
+  from a later workflow with `access: read`.`` on line 1 and `The workflow <name> starts
   reviewers in a write-no-push session, so the session did not start` on line 2. Give Verify's
   workflow `judges: false` and no `review_group`, and start the reviewers from a workflow
   with `access: read` and the `review_group`.
@@ -3267,8 +3267,9 @@ release may change what an existing document does, and states it under Upgrading
   credential's file, or by running its adapter. It can also read every other credential
   this machine holds. To keep the value out of the agent's reach, run with a wall or
   through a separate gateway.
-- The `stored-secrets` marker refuses no run. Before, while it existed, an unwalled run
-  that contacts no server was refused, `server_needs_wall`. On a machine that holds an
+- qory no longer writes or reads the `stored-secrets` marker beside `forager.yaml`; one
+  that is there may stay. Before, while it existed, an unwalled run that contacts no
+  server was refused, `server_needs_wall`. On a machine that holds an
   access key, qory still refuses every unwalled run, `key_needs_wall`.
 - `wall.ca_env` applies to a run without a wall too. When the run has a credential, its
   variables point the run's programs at `ca-bundle.pem` in the run's directory: this

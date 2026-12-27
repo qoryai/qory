@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qoryai/forager/session/runtimes"
+	"github.com/qoryai/forager/link"
 
 	"github.com/qoryai/qory/internal/render"
 	_ "github.com/qoryai/qory/internal/render/claude"
@@ -228,7 +228,7 @@ func TestPrepareHomeIsTheRenderers(t *testing.T) {
 		if err := freshHome(home); err != nil {
 			t.Fatal(err)
 		}
-		env := envFor(home+c.at, runtimes.Placeholder)
+		env := envFor(home+c.at, link.KeyPlaceholder("model"))
 		getenv := func(name string) string {
 			if name == "OTHER_HOME" {
 				return home
@@ -255,7 +255,7 @@ func TestPrepareHomeRefusesAFileThere(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := prepareHomeAt(envFor(home, runtimes.Placeholder), home, claudeRuntime)
+	err := prepareHomeAt(envFor(home, link.KeyPlaceholder("model")), home, claudeRuntime)
 	want := "leave no program running that writes into " + home + "\n  The agent's home held something once qory made it, so the run does not start; a program that the image or the setup commands started can write there"
 	if err == nil || err.Error() != want {
 		t.Errorf("err %v\nwant %s", err, want)

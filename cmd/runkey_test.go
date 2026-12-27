@@ -614,34 +614,6 @@ func TestARunKeyInTheEnvironmentNeedsAWall(t *testing.T) {
 	lacks(t, out, key[4:40])
 }
 
-// TestARunKeyStillNeedsAWallBesideTheMarker is a run key in QORY_RUN_KEY on a machine
-// that has the stored-secrets marker and no access key: an unwalled run is still refused,
-// run_key_needs_wall, as input, before anything starts.
-func TestARunKeyStillNeedsAWallBesideTheMarker(t *testing.T) {
-	root := runKeyCheckout(t)
-	dir := configDir()
-	if _, err := dir.Ensure(); err != nil {
-		t.Fatal(err)
-	}
-	if err := dir.WriteMarker(); err != nil {
-		t.Fatal(err)
-	}
-	gw := newKeyedGateway(t)
-	key := mintRunKey(t, keyRunID, gw.url())
-	t.Setenv("QORY_RUN_KEY", key)
-	out, err := run(t, "run")
-	if err == nil || !strings.HasSuffix(err.Error(), "(run_key_needs_wall)") || cmd.ExitCode(err) != cmd.ExitInput {
-		t.Errorf("unwalled beside the marker: %v (exit %d)", err, cmd.ExitCode(err))
-	}
-	lacks(t, out, key[4:40], "hello from")
-	if _, n := gw.received(); n != 0 {
-		t.Error("the unwalled run reached the gateway")
-	}
-	if ids := recorded(t, root); len(ids) != 0 {
-		t.Errorf("the refused run left records %v", ids)
-	}
-}
-
 // TestResendTakesTheRunKeyFromADescriptor is qory run resend with --run-key-fd: the
 // record goes to the gateway the key names, as with QORY_RUN_KEY, and the key reaches
 // nothing before its TLS.

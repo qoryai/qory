@@ -203,7 +203,7 @@ gateway:
 `
 
 // TestEnrolWritesTheServerSectionAndKeepsTheRest is an enrolment with a code typed in
-// groups: qory writes the marker and the secret, mode 0600, in the directory made
+// groups: qory writes the secret, mode 0600, in the directory made
 // mode 0700, prints the fingerprint before it posts, sends the normalised code, the
 // name session.instance.name sets and the User-Agent of Forager's requests, then writes the
 // server's URL, the key's id and the pin into forager.yaml, keeping its comments and
@@ -243,10 +243,8 @@ func TestEnrolWritesTheServerSectionAndKeepsTheRest(t *testing.T) {
 	if m := mode(t, string(dir)); m != 0o700 {
 		t.Errorf("the directory is mode %v", m)
 	}
-	for _, name := range []string{foragerdir.SecretFile, foragerdir.MarkerFile} {
-		if m := mode(t, dir.Path(name)); m != 0o600 {
-			t.Errorf("%s is mode %v", name, m)
-		}
+	if m := mode(t, dir.Path(foragerdir.SecretFile)); m != 0o600 {
+		t.Errorf("%s is mode %v", foragerdir.SecretFile, m)
 	}
 	if exists(dir.Path(foragerdir.PendingFile)) {
 		t.Error("enrolment-pending is still there")
@@ -433,7 +431,7 @@ func TestEnrolRefusesBeforeItMakesAKey(t *testing.T) {
 			t.Setenv(k, "")
 		}
 		dir := configDir()
-		for _, name := range []string{foragerdir.SecretFile, foragerdir.NewSecretFile, foragerdir.MarkerFile, foragerdir.PendingFile} {
+		for _, name := range []string{foragerdir.SecretFile, foragerdir.NewSecretFile, foragerdir.PendingFile} {
 			if exists(dir.Path(name)) {
 				t.Errorf("%s: %s was written", c.name, name)
 			}

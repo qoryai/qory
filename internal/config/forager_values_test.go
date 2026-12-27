@@ -234,7 +234,12 @@ func TestForagerRefusalsSayWhatIsWrongWithoutTheValue(t *testing.T) {
 		if err == nil || err.Error() != strings.ReplaceAll(c.want, "{path}", path) {
 			t.Errorf("%q: %v, want %q", c.body, err, strings.ReplaceAll(c.want, "{path}", path))
 		}
-		if err != nil && (strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "-7") || strings.Contains(err.Error(), "QORY_ACCESS_KEY_SECRET")) {
+		if err == nil {
+			continue
+		}
+		// The path of the temporary folder can have a value's text, such as -7, in it.
+		said := strings.ReplaceAll(err.Error(), path, "")
+		if strings.Contains(said, marker) || strings.Contains(said, "-7") || strings.Contains(said, "QORY_ACCESS_KEY_SECRET") {
 			t.Errorf("%q: the refusal holds the value: %v", c.body, err)
 		}
 	}
