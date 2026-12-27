@@ -32,8 +32,8 @@ const (
 	textFaultFileTooBig = "the file has more than %d bytes"
 )
 
-// textFaultReport is the line of a reviewer with no valid report in the review after Verify:
-// the module of the reviewer's agent, and the cause of [roleReport.cause].
+// textFaultReport is the line of a reviewer with no valid report in a review: the module of
+// the reviewer's agent, and the cause of [roleReport.cause].
 const textFaultReport = "Fix the harness's %s module: %s"
 
 // textReadTooBig is the error of [readRegular] for a file over its limit, which a test keeps

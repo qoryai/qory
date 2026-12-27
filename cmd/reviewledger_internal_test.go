@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
@@ -695,31 +696,42 @@ func TestASignedURLAtTheCutOfTheSuiteTailHasNoPartInThePostedText(t *testing.T) 
 	}
 }
 
-func TestAKeyInABadProofDoesNotReachThePostedText(t *testing.T) {
+// faultTexts is the texts that qory writes for rr, a role with no valid report: the line of
+// the run's fault on stderr and the line in the run's log, both before the run's masker,
+// which masks each of them again.
+func faultTexts(t *testing.T, rr roleReport) string {
+	t.Helper()
+	fault := reportFault([]roleReport{rr}, "review-changes", report.Report{})
+	if rr.Report != nil || fault == nil {
+		t.Fatalf("the report %+v gives the fault %v, want a role with no valid report and a fault", rr, fault)
+	}
+	return fault.Error() + "\n" + string(stepFailure(errors.New(fault.Error())))
+}
+
+// TestAKeyInABadReportDoesNotReachTheFault is a report with a key in a proof of the wrong
+// form, and one with a key in the name of a member, across the cut of the cause: no part of
+// the key is in the texts of the fault.
+func TestAKeyInABadReportDoesNotReachTheFault(t *testing.T) {
 	const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
-	proof := "nothing: " + strings.Repeat("x", 230) + key
-	data := `{"reviewer":"code-reviewer","findings":[{"severity":"non-blocking","quote":"q","problem":"p","fix":"f","proof":"` +
-		proof + `","point":"p"}]}`
-	report, err := reviewround.Parse("code-reviewer", []byte(data), maskText)
-	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), buildStage)}, listing())
-	if err == nil || evErr != nil || len(events) != 1 {
-		t.Fatalf("the report gives the error %v, and %d events with the error %v, want an error and one event", err, len(events), evErr)
-	}
-	posted, mErr := json.Marshal(maskedEvents(events))
-	if mErr != nil {
-		t.Fatal(mErr)
-	}
-	for _, part := range []string{"sk-ant", "abcdefghij", "xxxxxxxxxx"} {
-		if strings.Contains(string(posted), part) {
-			t.Errorf("the posted text has %q: %s", part, posted)
+	for name, data := range map[string]string{
+		"a proof": `{"reviewer":"code-reviewer","findings":[{"severity":"non-blocking","quote":"q","problem":"p","fix":"f","proof":"nothing: ` +
+			strings.Repeat("x", 230) + key + `","point":"p"}]}`,
+		"a member name": `{"reviewer":"code-reviewer","findings":[],"` + strings.Repeat("x", 239) + " " + key + `":1}`,
+	} {
+		report, err := reviewround.Parse("code-reviewer", []byte(data), maskText)
+		texts := faultTexts(t, readRoleReport("code-reviewer", report, err, listing(), buildStage))
+		for _, part := range []string{"sk-ant", "abcdefghij"} {
+			if strings.Contains(texts, part) {
+				t.Errorf("%s: the fault has %q: %s", name, part, texts)
+			}
 		}
 	}
 }
 
 // TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText is a secret of 37 characters
-// in the run's masker, in four texts that qory cuts before it posts them: the name of a
-// member of a report, which the error of the report quotes, the cause of a report that has
-// no valid report, the point of the full suite, and the kind of a reply of the build
+// in the run's masker, in four texts that qory cuts before it writes or posts them: the name
+// of a member of a report, which the error of the report quotes, and the cause of a role
+// with no valid report, both in the run's fault, the point of the full suite, and the kind of a reply of the build
 // ledger.
 func TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText(t *testing.T) {
 	const secret = "Zq7mK2vXr9TnB4wLp8Yc3HdJ6sFg1UeAo5Nit"
@@ -744,10 +756,10 @@ func TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText(t *testing.T) {
 	if err == nil {
 		t.Fatal("the report has no error")
 	}
-	noPart("the line of the member name", readRoleReport("code-reviewer", report, err, listing(), buildStage).cause())
+	noPart("the line of the member name", faultTexts(t, readRoleReport("code-reviewer", report, err, listing(), buildStage)))
 
 	// A cause that is not from reviewround, 490 characters before the secret, is cut at 500.
-	noPart("the line of the cause", roleReport{Role: "code-reviewer", Why: strings.Repeat("a", 490) + secret}.cause())
+	noPart("the line of the cause", faultTexts(t, roleReport{Role: "code-reviewer", Why: strings.Repeat("a", 490) + secret}))
 
 	// The point of a suite, 490 characters before the secret, is cut at 500.
 	events, err := ledgerWhere.suiteEvents(&refs{}, suiteEnding{State: suite.Failed, Point: strings.Repeat("a", 490) + secret}, listing())
