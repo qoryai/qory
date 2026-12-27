@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
@@ -344,38 +345,12 @@ func TestReviewLedgerReportEvents(t *testing.T) {
 	validateEvents(t, nil, got)
 }
 
-func TestReviewLedgerAMissingOrInvalidReportIsABlockingCheckFinding(t *testing.T) {
-	why := "Reviewer code-reviewer wrote no report."
-	missing := roleReport{Role: "code-reviewer", Why: why}
-	// First round: no finding of the check yet.
-	got, err := ledgerWhere.reportsEvents(&refs{}, []roleReport{missing}, listing())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].Kind != "raise" || got[0].By != "report-code-reviewer" || got[0].Severity != "blocking" ||
-		got[0].Source.Kind != "check" || got[0].Source.Name != "report-code-reviewer" || got[0].Point != why ||
-		got[0].Stage != buildStage || got[0].Ref != "r1" || *got[0].Target != ledgerTarget {
-		t.Errorf("the events are %+v", got)
-	}
-	validateEvents(t, nil, got)
-
-	// The finding is open: a repeat, whichever other finding of the check there is.
+func TestReviewLedgerAValidReportClosesTheFindingOfAMissingOne(t *testing.T) {
 	open := apiaryFinding("f8", "check", "report-code-reviewer", "open")
-	closed := apiaryFinding("f7", "check", "report-code-reviewer", "fixed")
-	elsewhere := apiaryFinding("f6", "check", "report-code-reviewer", "open")
-	elsewhere.Stage = verifyStage
 	others := apiaryFinding("f5", "check", "report-security-reviewer", "open")
-	got, err = ledgerWhere.reportsEvents(&refs{}, []roleReport{missing}, listing(open, closed, elsewhere, others))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []contracts.FindingsPostEvent{{Kind: "repeat", By: "report-code-reviewer", ID: "f8"}}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("the events are %+v, want %+v", got, want)
-	}
-
-	// The next valid report closes it, then the events of that report follow.
+	// The valid report closes it, then the events of that report follow.
 	valid := roleReport{Role: "code-reviewer", Report: ledgerReport(nil, reviewround.Close{ID: "f3", State: reviewround.Fixed, Reason: "Done."})}
-	got, err = ledgerWhere.reportsEvents(&refs{}, []roleReport{valid}, listing(open, others))
+	got, err := ledgerWhere.reportsEvents(&refs{}, []roleReport{valid}, listing(open, others))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,16 +369,9 @@ func TestReviewLedgerAMissingOrInvalidReportIsABlockingCheckFinding(t *testing.T
 		t.Errorf("the events are %+v and the error %v", got, err)
 	}
 	// A cause with line breaks and more than 500 characters is one line of at most 500.
-	long := roleReport{Role: "code-reviewer", Why: "a\nb​c " + strings.Repeat("x", 600)}
-	got, err = ledgerWhere.reportsEvents(&refs{}, []roleReport{long}, listing())
-	if err != nil || len([]rune(got[0].Point)) != 500 || strings.ContainsAny(got[0].Point, "\n​") {
-		t.Errorf("the point is %q and the error %v", got[0].Point, err)
-	}
-	validateEvents(t, nil, got)
-	// A cause of nothing still gives a finding with a point.
-	got, _ = ledgerWhere.reportsEvents(&refs{}, []roleReport{{Role: "code-reviewer"}}, listing())
-	if got[0].Point != "Reviewer code-reviewer wrote no valid report." {
-		t.Errorf("the point is %q", got[0].Point)
+	why := roleReport{Role: "code-reviewer", Why: "a\nb​c " + strings.Repeat("x", 600)}.cause()
+	if len([]rune(why)) != 500 || strings.ContainsAny(why, "\n​") {
+		t.Errorf("the cause is %q", why)
 	}
 	if _, err := ledgerWhere.reportsEvents(&refs{}, nil, listing(open, open)); err == nil {
 		t.Error("a GET that lists one id twice gives events")
@@ -728,31 +696,42 @@ func TestASignedURLAtTheCutOfTheSuiteTailHasNoPartInThePostedText(t *testing.T) 
 	}
 }
 
-func TestAKeyInABadProofDoesNotReachThePostedText(t *testing.T) {
+// faultTexts is the texts that qory writes for rr, a role with no valid report: the line of
+// the run's fault on stderr and the line in the run's log, both before the run's masker,
+// which masks each of them again.
+func faultTexts(t *testing.T, rr roleReport) string {
+	t.Helper()
+	fault := reportFault([]roleReport{rr}, "review-changes", report.Report{})
+	if rr.Report != nil || fault == nil {
+		t.Fatalf("the report %+v gives the fault %v, want a role with no valid report and a fault", rr, fault)
+	}
+	return fault.Error() + "\n" + string(stepFailure(errors.New(fault.Error())))
+}
+
+// TestAKeyInABadReportDoesNotReachTheFault is a report with a key in a proof of the wrong
+// form, and one with a key in the name of a member, across the cut of the cause: no part of
+// the key is in the texts of the fault.
+func TestAKeyInABadReportDoesNotReachTheFault(t *testing.T) {
 	const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
-	proof := "nothing: " + strings.Repeat("x", 230) + key
-	data := `{"reviewer":"code-reviewer","findings":[{"severity":"non-blocking","quote":"q","problem":"p","fix":"f","proof":"` +
-		proof + `","point":"p"}]}`
-	report, err := reviewround.Parse("code-reviewer", []byte(data), maskText)
-	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), buildStage)}, listing())
-	if err == nil || evErr != nil || len(events) != 1 {
-		t.Fatalf("the report gives the error %v, and %d events with the error %v, want an error and one event", err, len(events), evErr)
-	}
-	posted, mErr := json.Marshal(maskedEvents(events))
-	if mErr != nil {
-		t.Fatal(mErr)
-	}
-	for _, part := range []string{"sk-ant", "abcdefghij", "xxxxxxxxxx"} {
-		if strings.Contains(string(posted), part) {
-			t.Errorf("the posted text has %q: %s", part, posted)
+	for name, data := range map[string]string{
+		"a proof": `{"reviewer":"code-reviewer","findings":[{"severity":"non-blocking","quote":"q","problem":"p","fix":"f","proof":"nothing: ` +
+			strings.Repeat("x", 230) + key + `","point":"p"}]}`,
+		"a member name": `{"reviewer":"code-reviewer","findings":[],"` + strings.Repeat("x", 239) + " " + key + `":1}`,
+	} {
+		report, err := reviewround.Parse("code-reviewer", []byte(data), maskText)
+		texts := faultTexts(t, readRoleReport("code-reviewer", report, err, listing(), buildStage))
+		for _, part := range []string{"sk-ant", "abcdefghij"} {
+			if strings.Contains(texts, part) {
+				t.Errorf("%s: the fault has %q: %s", name, part, texts)
+			}
 		}
 	}
 }
 
 // TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText is a secret of 37 characters
-// in the run's masker, in four texts that qory cuts before it posts them: the name of a
-// member of a report, which the error of the report quotes, the cause of a report that has
-// no valid report, the point of the full suite, and the kind of a reply of the build
+// in the run's masker, in four texts that qory cuts before it writes or posts them: the name
+// of a member of a report, which the error of the report quotes, and the cause of a role
+// with no valid report, both in the run's fault, the point of the full suite, and the kind of a reply of the build
 // ledger.
 func TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText(t *testing.T) {
 	const secret = "Zq7mK2vXr9TnB4wLp8Yc3HdJ6sFg1UeAo5Nit"
@@ -774,30 +753,21 @@ func TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText(t *testing.T) {
 
 	member := `{"reviewer":"code-reviewer","findings":[],"` + strings.Repeat("a", 250) + secret + `":1}`
 	report, err := reviewround.Parse("code-reviewer", []byte(member), maskText)
-	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), buildStage)}, listing())
-	if err == nil || evErr != nil || len(events) != 1 {
-		t.Fatalf("the report gives the error %v, and %d events with the error %v, want an error and one event", err, len(events), evErr)
+	if err == nil {
+		t.Fatal("the report has no error")
 	}
-	posted, mErr := json.Marshal(maskedEvents(events))
-	if mErr != nil {
-		t.Fatal(mErr)
-	}
-	noPart("the posted member name", string(posted))
+	noPart("the line of the member name", faultTexts(t, readRoleReport("code-reviewer", report, err, listing(), buildStage)))
 
 	// A cause that is not from reviewround, 490 characters before the secret, is cut at 500.
-	why := roleReport{Role: "code-reviewer", Why: strings.Repeat("a", 490) + secret}
-	events = ledgerWhere.reportEvents(&refs{}, why, listing())
-	if posted, err = json.Marshal(maskedEvents(events)); err != nil {
-		t.Fatal(err)
-	}
-	noPart("the posted cause", string(posted))
+	noPart("the line of the cause", faultTexts(t, roleReport{Role: "code-reviewer", Why: strings.Repeat("a", 490) + secret}))
 
 	// The point of a suite, 490 characters before the secret, is cut at 500.
-	events, err = ledgerWhere.suiteEvents(&refs{}, suiteEnding{State: suite.Failed, Point: strings.Repeat("a", 490) + secret}, listing())
+	events, err := ledgerWhere.suiteEvents(&refs{}, suiteEnding{State: suite.Failed, Point: strings.Repeat("a", 490) + secret}, listing())
 	if err != nil || len(events) != 1 {
 		t.Fatalf("the suite gives %d events and the error %v, want one event", len(events), err)
 	}
-	if posted, err = json.Marshal(maskedEvents(events)); err != nil {
+	posted, err := json.Marshal(maskedEvents(events))
+	if err != nil {
 		t.Fatal(err)
 	}
 	noPart("the posted point of the suite", string(posted))

@@ -336,19 +336,34 @@ func TestAReviewRoundThatRecordedAVerdictAndLeftNoReportPostsNoReportEvent(t *te
 	}
 }
 
-// TestAReviewRoundWithNoReportRaisesTheReportCheckAndSendsChangesRequested is a review
-// session that records no verdict and leaves no report: qory raises the blocking check
-// finding report-code-reviewer and sends changes-requested.
-func TestAReviewRoundWithNoReportRaisesTheReportCheckAndSendsChangesRequested(t *testing.T) {
-	l := &ledger{open: 1}
-	r, _, p := reviewRunWith(t, reviewCfg{findings: l.get, postFindings: l.post}, answerFor(2, "review-changes"))
-	r.wantsClose(t, event.StateSucceeded, 0)
-	events := l.events()
-	if len(events) != 1 || events[0].Kind != "raise" || events[0].By != "report-code-reviewer" {
-		t.Errorf("the events are %v, want one raise by report-code-reviewer", kindsOf(events))
-	}
-	if got := roundVerdicts(t, p); len(got) != 1 || verdictOf(t, got[0]) != "changes-requested" {
-		t.Errorf("the verdicts sent are %v, want one changes-requested", got)
+// TestAReviewRoundWithNoReportEndsTheRunHarnessInvalid is a review session after Build that
+// records no verdict and leaves no report, with no finding before it and with the finding
+// report-code-reviewer open from a run of an earlier release: qory posts no event of the
+// report, sends no verdict and starts no later session, and the run closes as after a fault
+// file of the harness.
+func TestAReviewRoundWithNoReportEndsTheRunHarnessInvalid(t *testing.T) {
+	check := reviewerFinding("f2")
+	check.Source = contracts.FindingSource{Kind: "check", Name: "report-code-reviewer"}
+	for name, before := range map[string][]contracts.Finding{"no finding": nil, "the finding of a missing report": {check}} {
+		t.Run(name, func(t *testing.T) {
+			l := &ledger{}
+			l.got.Findings = before
+			r, joins, p := reviewRunWith(t, reviewCfg{green: true, findings: l.get, postFindings: l.post, review: func(*pushRepo, *reviewSeen) {}},
+				answerFor(2, "review-changes"), answerFor(3, "hello"))
+			r.wantsClose(t, event.StateFailed, 1)
+			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+			wantsFault(t, r, &session.Fault{Module: "hello", From: "workspace"})
+			wants(t, r.out, "qory run: Fix the harness's hello module: Reviewer code-reviewer wrote no report.\n")
+			if len(joins) != 2 {
+				t.Errorf("%d joins, want 2\n%s", len(joins), r.out)
+			}
+			if got := kindsOf(l.events()); len(got) != 0 {
+				t.Errorf("the events are %v, want none", got)
+			}
+			if len(p.api.verdicts) != 0 {
+				t.Errorf("qory sent the verdicts %v, want none", p.api.verdicts)
+			}
+		})
 	}
 }
 
@@ -458,7 +473,7 @@ func TestAReviewRoundWhoseFindingsAreNotPostedStopsTheRunAndSendsNoVerdict(t *te
 			return nil, fmt.Errorf("run closed: %w", session.ErrRunClosed)
 		}
 		return l.post(ctx, body)
-	}}
+	}, review: func(_ *pushRepo, seen *reviewSeen) { writeReport(t, seen, "code-reviewer", reportOf) }}
 	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
 	r.wantsClose(t, event.StateFailed, 1)
 	if got := roundVerdicts(t, p); len(got) != 0 {

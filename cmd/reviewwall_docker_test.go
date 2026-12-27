@@ -27,7 +27,8 @@ const reviewerWithBash = "---\nname: code-reviewer\ndescription: Review code.\nt
 // [TestARealWallShowsAReviewerNoBashAndALockedCopy], in place of Claude Code. A session
 // whose working folder is writable commits a file. A session whose working folder is
 // read-only prints the two agent files of the harness home, and the result of a write into
-// the copy of the commit and what `ls` of the copy lists.
+// the copy of the commit and what `ls` of the copy lists, and it writes the report of
+// code-reviewer, with no finding.
 const reviewWallAgent = `#!/bin/sh
 if [ -w . ]; then
 	echo "agent: a write session"
@@ -56,6 +57,8 @@ if ls "$copy" | grep -q '^file-.*\.txt$'; then
 else
 	echo "agent: ls of the copy lists no file of the commit"
 fi
+reports=$(sed -n 's/.*"reports": *"\([^"]*\)".*/\1/p' "$QORY_HARNESS_HOME/inputs.json")
+echo '` + cleanReport + `' >"$reports/code-reviewer.json" || exit 8
 `
 
 // TestARealWallShowsAReviewerNoBashAndALockedCopy is a write run behind a real wall on

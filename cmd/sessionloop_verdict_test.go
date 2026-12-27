@@ -154,7 +154,7 @@ func loopRepo(t *testing.T, workflows string, answers ...string) *pushRepo {
 	files := map[string]string{
 		"loop/qory-stack.yaml": "apiVersion: qory.dev/v1alpha1\nname: loop\nextending:\n  instructions: true\n" +
 			"modules:\n  - name: hello\n    source: {path: modules/hello}\n" + workflows,
-		"loop/modules/hello/process.yaml":         pullRequestProcess,
+		"loop/modules/hello/process.yaml":         pullRequestProcess + verifyStage,
 		"loop/modules/hello/" + helloScopeProgram: "#!/bin/sh\n",
 		"loop/modules/hello/commands/hello.md":    helloFiles(t)["examples/hello/modules/hello/commands/hello.md"],
 	}

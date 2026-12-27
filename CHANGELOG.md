@@ -1706,8 +1706,7 @@ release may change what an existing document does, and states it under Upgrading
 - A review join ends with the findings of its round. qory reads the report of each expected
   reviewer from the reports folder, posts the raise, repeat and close events in batches of at
   most 100 events and 8 MiB, and sends the verdict: `passed` when the answer lists no open
-  blocking finding of the stage, `changes-requested` otherwise. A reviewer with no valid report
-  gets a blocking check finding `report-<role>`. When a session records `changes-requested`
+  blocking finding of the stage, `changes-requested` otherwise. When a session records `changes-requested`
   or `escalate`, qory posts the events and sends no verdict; when it records a verdict and
   leaves no report, qory posts nothing. A `report-<role>` finding of a reviewer that no file
   of the change needs is closed as fixed, only when the work item has a base for the target
@@ -2041,8 +2040,8 @@ release may change what an existing document does, and states it under Upgrading
   in a work item with two repositories of one collection, the base of one repository is
   no longer the base of the other, and each repository gets its base.
 - A review report is invalid when it has more than 100 findings or more than 100 closes,
-  or an `id` twice in its findings or twice in its closes. An invalid report gets the
-  blocking finding `report-<role>`, as any other. The limits are in the review report
+  or an `id` twice in its findings or twice in its closes. An invalid report counts
+  as no report. The limits are in the review report
   schema and in `contracts/harness/v1/README.md`.
 - qory masks the point, the problem, the fix, the proof, the reason and the place of each
   event of the findings that it posts, with the masker that it uses for the text that it
@@ -3367,9 +3366,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
-- A reviewer that leaves no valid report in the review after Verify now ends the run
-  `harness_invalid`. When the reviewer's agent is from a module of the Qory harness, Qory
-  Apiary pauses the work item. Before, qory raised the finding `report-<role>`, and the work
+- A run that Qory Apiary starts to continue a review, such as one that stopped at the limit
+  of its model key, starts that session as a review again, with `qory.review_session`, and
+  after Verify with the results of the locked checks. Before, the session was a plain
+  read session, the review ended with no verdict, and the next session that writes stopped
+  the run.
+- A reviewer that leaves no valid report in a review, after Build or after Verify, now ends
+  the run `harness_invalid`. When the reviewer's agent is from a module of the Qory harness,
+  Qory Apiary pauses the work item. Before, qory raised the finding `report-<role>`, and the work
   item went back to Build, which had nothing to repair.
 - A locked check may name the base commit that the work branch had when the checks were
   locked: each step's clone has that commit too. Before, once qory had merged a newer base,

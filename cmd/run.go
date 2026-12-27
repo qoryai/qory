@@ -866,7 +866,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// the run's level: until a session above read does, leveled is false, and level is the
 			// documents' access, so the branch and the setup are those of a run that writes. Once
 			// leveled, a later session never changes level.
-			var readOnly, reviewJoin, reading, leveled bool
+			// atReview is whether the run starts at a review, see [startsAtReview]. Its first
+			// compose prepares the run as one that starts at a reading session. Once the setup and
+			// the steps are done, prepareLater prepares session 1 as the review join of a later
+			// session.
+			var readOnly, reviewJoin, reading, leveled, atReview bool
 			var level string
 			// answeredFirst is whether the answer before the first session changed the workflow,
 			// runtime, settings, full suite or session_access of the documents, which session 1 composes again:
@@ -963,7 +967,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// which session 1's time limit leaves out. unlocked is the acceptance criteria that
 			// the run reads when stepsBefore has no steps to run, as the work item needs no
 			// locked check, nil otherwise, see [planSteps].
+			// stepsWorkflow is the workflow that declares stepsBefore: session 1's, or, in a run
+			// that starts at a review after Verify, the one whose results the review reads.
 			var stepsBefore *stack.BeforeSession
+			var stepsWorkflow string
 			var snapshotPlans []string
 			var steps *stepsPlan
 			var stepResults string
@@ -1119,8 +1126,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return nil
 			}
 			prepareLaunch := func(stepCtx context.Context, w io.Writer, n int) (freshHome bool, err error) {
-				// later is a session after the run's first.
-				later := n > 1
+				// later is a session after the run's first, or the review that the run starts at,
+				// once the run's first compose set atReview.
+				later := n > 1 || atReview
 				// A later session composes the home that the run made for itself for its runtime
 				// alone; a home from --home or harness.home keeps every runtime's tree, so the
 				// checkout's links into it still resolve after the run.
@@ -1189,9 +1197,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				extensions, commands, fetch, pins, pinFile = rep.Extensions, c.conf.Commands, c.res.Fetch, c.runtimes, c.pinFile
 				generatedFolders = c.res.GeneratedFolders
 				planWorkflow, planType = planOf(fromCode, workflows)
+				var reviewLevel, reviewSteps string
+				if !later && !answeredFirst && startsAtReview(fromCode, workflows) {
+					if reviewLevel, reviewSteps, atReview, err = continuedReview(stepCtx, run, fromCode, workflows, harnessStage(rep, fromCode.process)); err != nil {
+						return false, &runLineError{err}
+					}
+				}
 				// A read run stays one: its later sessions that read are at the run's level.
-				reading = !readOnly && joinsReading(fromCode, workflows)
-				reviewNext := later && leveled && fromCode != nil && joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
+				reading = !readOnly && (joinsReading(fromCode, workflows) || atReview && !later)
+				reviewNext := later && (leveled || atReview) && fromCode != nil && joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
 				// A session gets a Docker daemon only when its workflow sets docker: true and
 				// the session writes. Forager reads it from here on, the session's inputs too.
 				spec.Docker = fromCode != nil && !readsOnly(fromCode, workflows) && (&stack.Stack{Workflows: workflows}).DockerOf(fromCode.workflow)
@@ -1204,10 +1218,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					laterSteps = later && unlocked == nil && workflows[fromCode.workflow].BeforeSession != nil && !reviewNext
 					if !later {
-						if err := beforeSessionWall(&spec, workflows, fromCode.workflow, true); err != nil {
+						if stepsWorkflow = fromCode.workflow; atReview {
+							stepsWorkflow = reviewSteps
+						}
+						if err := beforeSessionWall(&spec, workflows, stepsWorkflow, true); err != nil {
 							return false, err
 						}
-						stepsBefore = workflows[fromCode.workflow].BeforeSession
+						stepsBefore = workflows[stepsWorkflow].BeforeSession
 						spec.unprivilegedSetup = stepsBefore != nil
 					}
 				}
@@ -1396,8 +1413,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					if leveled = !reading; leveled {
 						level = got
-					} else {
-						level = fromCode.access
+					} else if level = fromCode.access; atReview {
+						level = reviewLevel
 					}
 					readOnly = leveled && readsOnly(fromCode, workflows)
 					if fromCode != nil && verifiesAsReview(workflows, fromCode.workflow, got, level) {
@@ -2043,7 +2060,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					enter(stepStepSources)
 					p, criteria, err := planSteps(setupCtx, stepsSetup{
 						run: run, branch: branch, cwd: cwd, in: in, snapshot: startSnapshot,
-						plans: snapshotPlans, written: fromCode.writtenTypes(), workflow: fromCode.workflow,
+						plans: snapshotPlans, written: fromCode.writtenTypes(), workflow: stepsWorkflow,
 						before: *stepsBefore, runLimit: timeout,
 					})
 					if err != nil {
@@ -2718,11 +2735,30 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return nil
 				}
 				said(fmt.Sprintf(textLaterStarts, 1, fromCode.workflow, fromCode.runtime) + fromCode.processText())
+				// The review that the run starts at is composed with the answer in reviewWork.
+				if atReview = atReview && fromCode.workflow == workflow; atReview {
+					return nil
+				}
 				// The compose of session 1 is done: the new one reads the run's cache alone.
 				composedSessions = nil
 				composing.memo.Seal()
 				answeredFirst = true
 				return prepareLater(1)
+			}
+			// reviewWork prepares the review that the run starts at as a later session, see
+			// atReview, after the setup and the steps before session 1. The run pushed the
+			// commit of each folder before it paused, and its suite ran then: the review reads
+			// that commit as one of a session that made no commit, with no suite result.
+			reviewWork := func() error {
+				lastStarts = headsOf(setupCtx, cwd, branch)
+				composedSessions = nil
+				composing.memo.Seal()
+				if err := prepareLater(1); err != nil {
+					return err
+				}
+				var err error
+				firstHooks, err = hooksOf(1)
+				return err
 			}
 			// noSession closes a run whose request before the first session got the end of the
 			// run: succeeded, with no session, exit 0; failed, exit 1, when the abort at the close
@@ -2776,7 +2812,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if prepErr == nil && fromCode != nil && walled {
 					gitHooks = takeGitHooks(at.root, run.Dir())
 				}
-				if prepErr == nil {
+				if prepErr == nil && !atReview {
 					firstHooks, prepErr = hooksOf(1)
 				}
 				if prepErr == nil && walled && fetches {
@@ -2809,11 +2845,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// After the setup, qory writes the session's inputs.json; a step that adds to
 				// inputs.json goes before this one.
-				if prepErr == nil {
+				switch {
+				case prepErr != nil:
+				case atReview:
+					prepErr = reviewWork()
+				default:
 					prepErr = writeSessionInputs(spec.SessionSpec)
 				}
-				// The last check of the step results, on the session's final mounts.
-				if prepErr == nil && stepResults != "" {
+				// The last check of the step results, on the session's final mounts. A review join
+				// has its own, see [reviewJoinPlan.check].
+				if prepErr == nil && stepResults != "" && !reviewJoin {
 					root := sessionCheckout()
 					if err := checkStepResults(stepResults, root, filepath.Join(checkout.QoryDir(root), artifactsDir), at.home, spec.Mounts, os.Geteuid()); err != nil {
 						prepErr = &runLineError{codeLine(err)}
@@ -2884,8 +2925,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var suiteErr, pushErr, sessionErr error
 			// sessionFault is the fault file that the last session left, see [readFault].
 			var sessionFault error
-			// reviewFault is the fault of a review after Verify with a reviewer that left no valid
-			// report, see [reportFault].
+			// reviewFault is the fault of a review with a reviewer that left no valid report,
+			// see [reportFault].
 			var reviewFault error
 			var ending pushEnding
 			var returns, afterClose, returnFailed bool
@@ -3353,9 +3394,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return noJoin(laterErr, number)
 			}
 			// A local run whose harness left a fault file in the copy's outbox closes as
-			// [faultOutcome] has it, and pushes and submits nothing. So does a review after
-			// Verify with a reviewer that left no valid report: its run has no push step, so the
-			// step of a stop has the fault's lines in the run's log, see [stopStep].
+			// [faultOutcome] has it, and pushes and submits nothing. So does a review with
+			// a reviewer that left no valid report: its session has no push step, so the step of
+			// a stop has the fault's lines in the run's log, see [stopStep].
 			fault := reviewFault
 			if fault != nil {
 				stopStep(run, number, fault, []string{fault.Error()})

@@ -108,6 +108,8 @@ type pushAPI struct {
 	// versionStage, when set, is the stage that the index shows for each version, in place
 	// of st_a, the stage of the run.
 	versionStage string
+	// writerWorkflow, when set, is the workflow of the run that wrote each version.
+	writerWorkflow string
 	// stages is the ids of the process's stages, as JSON, "null" when "".
 	stages string
 	// inputs is the stage's inputs, as JSON, "[]" when "".
@@ -356,9 +358,13 @@ func (a *pushAPI) writeIndex(w http.ResponseWriter) {
 			g = &group{kind: kind}
 			groups = append(groups, g)
 		}
+		writer := map[string]any{"kind": "run", "run_id": cmp.Or(a.writer, a.writerOf(kind))}
+		if a.writerWorkflow != "" {
+			writer["workflow"] = a.writerWorkflow
+		}
 		g.versions = append(g.versions, map[string]any{
 			"id": fmt.Sprintf("av_%d", i+1), "number": len(g.versions) + 1, "stage_id": cmp.Or(a.versionStage, "st_a"),
-			"at": fmt.Sprintf("2026-11-02T09:%02d:00Z", i), "writer": map[string]any{"kind": "run", "run_id": cmp.Or(a.writer, a.writerOf(kind))},
+			"at": fmt.Sprintf("2026-11-02T09:%02d:00Z", i), "writer": writer,
 			"files": []map[string]any{{
 				"filename": kind.filename, "content_type": "application/json", "size": len(file), "sha256": hex.EncodeToString(sum[:]),
 			}},

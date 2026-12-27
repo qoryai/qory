@@ -2,11 +2,9 @@ package cmd_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,51 +13,6 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 )
-
-// blockingLedger is a ledger that keeps the findings that a post raises for a missing
-// report, as Qory Apiary does, so a later GET lists them open, and counts them with open
-// as the open blocking findings of the stage.
-type blockingLedger struct {
-	ledger
-	raised int
-}
-
-// blocking is the number of open blocking findings of the stage.
-func (l *blockingLedger) blocking() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.open + l.raised
-}
-
-func (l *blockingLedger) post(ctx context.Context, body []byte) ([]byte, error) {
-	var post contracts.FindingsPost
-	if err := json.Unmarshal(body, &post); err != nil {
-		return nil, err
-	}
-	l.mu.Lock()
-	for _, e := range post.Events {
-		if e.Kind == "raise" && strings.HasPrefix(e.By, "report-") {
-			l.raised++
-			f := reviewerFinding(fmt.Sprintf("f%d", 10+l.raised))
-			f.Source = contracts.FindingSource{Kind: "check", Name: e.By}
-			l.got.Findings = append(l.got.Findings, f)
-		}
-	}
-	l.mu.Unlock()
-	out, err := l.ledger.post(ctx, body)
-	if err != nil {
-		return nil, err
-	}
-	var answer contracts.FindingsPostAnswer
-	if err := json.Unmarshal(out, &answer); err != nil {
-		return nil, err
-	}
-	answer.OpenBlocking = nil
-	if n := l.blocking(); n > 0 {
-		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "st_a", Count: n}}
-	}
-	return json.Marshal(answer)
-}
 
 // withSecurityReviewer adds the role security-reviewer, which reads *.txt, beside
 // code-reviewer, which reads every change, to the group reviewers of the module hello. The
@@ -75,32 +28,16 @@ func withSecurityReviewer(t *testing.T) {
 	t.Cleanup(func() { reviewFiles = was })
 }
 
-// bothMissing are the events that qory posts for a session with no report, with the
-// security reviewer expected beside the code reviewer.
-var bothMissing = []string{"raise report-code-reviewer", "raise report-security-reviewer"}
-
-// raisesOf are the events of the ledger that raise a finding, sorted.
-func raisesOf(events []string) []string {
-	var raises []string
-	for _, e := range events {
-		if strings.HasPrefix(e, "raise ") {
-			raises = append(raises, e)
-		}
-	}
-	slices.Sort(raises)
-	return raises
-}
-
 // reviewSending is a run whose session 2 is a review join with the roles code-reviewer
 // and security-reviewer, both expected, whose session runs agent: it starts no reviewer
 // and leaves no report. send sends one POST through the check that the run set, as the
 // gateway does, and returns the refusal and the error of the check. The full suite
 // passes, so qory sends no verdict for it. stack is the workflows table of the
 // run, "" for the default one, in which every workflow judges.
-func reviewSending(t *testing.T, stack string, agent func(p *pushRepo, send func(path string, body []byte) (*session.RunAPIRefusal, error))) (*blockingLedger, pushed, *pushRepo) {
+func reviewSending(t *testing.T, stack string, agent func(p *pushRepo, send func(path string, body []byte) (*session.RunAPIRefusal, error))) (*ledger, pushed, *pushRepo) {
 	t.Helper()
 	withSecurityReviewer(t)
-	l := &blockingLedger{}
+	l := &ledger{}
 	var mu sync.Mutex
 	var check runAPICheck
 	cfg := reviewCfg{green: true, stack: stack, findings: l.get, postFindings: l.post,
@@ -126,13 +63,13 @@ func reviewSending(t *testing.T, stack string, agent func(p *pushRepo, send func
 	return l, r, p
 }
 
-// TestAReviewJoinReturns422ForAPassedWithNoReportAndRaisesTheMissingReportFindings is a
+// TestAReviewJoinReturns422ForAPassedWithNoReportAndEndsTheRun is a
 // review session that starts no reviewer, leaves no report and records passed by a POST
 // of /verdict or a push of the type verdict, in a run where every workflow judges and in
 // one whose workflow review-changes sets judges false: the check returns 422 with the
-// first line of its rule, qory stores no passed, raises the blocking finding
-// report-<role> of each expected role and sends changes-requested.
-func TestAReviewJoinReturns422ForAPassedWithNoReportAndRaisesTheMissingReportFindings(t *testing.T) {
+// first line of its rule, qory stores no passed, raises no finding, sends no verdict and
+// closes the run harness_invalid with a line for each expected role.
+func TestAReviewJoinReturns422ForAPassedWithNoReportAndEndsTheRun(t *testing.T) {
 	const (
 		reviewFix = "Record changes-requested, escalate or no verdict: qory sends passed after the round."
 		judgeFix  = "Record escalate or no verdict: a later workflow of the stage judges this work."
@@ -152,7 +89,9 @@ func TestAReviewJoinReturns422ForAPassedWithNoReportAndRaisesTheMissingReportFin
 			l, r, p := reviewSending(t, c.stack, func(p *pushRepo, send func(string, []byte) (*session.RunAPIRefusal, error)) {
 				refusal, err = send(c.path, c.body(t))
 			})
-			r.wantsClose(t, event.StateSucceeded, 0)
+			r.wantsClose(t, event.StateFailed, 1)
+			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+			wants(t, r.out, "module: Reviewer code-reviewer wrote no report.", "module: Reviewer security-reviewer wrote no report.")
 			if err != nil || refusal == nil {
 				t.Fatalf("the check returned the refusal %+v and the error %v, want a refusal", refusal, err)
 			}
@@ -163,11 +102,11 @@ func TestAReviewJoinReturns422ForAPassedWithNoReportAndRaisesTheMissingReportFin
 			if !strings.Contains(refusal.Message, `The session sent the verdict "passed".`) {
 				t.Errorf("the refusal text is %q, want the cause that the session sent passed", refusal.Message)
 			}
-			if got := kindsOf(l.events()); !slices.Equal(raisesOf(got), bothMissing) || len(got) != 2 {
-				t.Errorf("the events are %v, want %v", got, bothMissing)
+			if got := kindsOf(l.events()); len(got) != 0 {
+				t.Errorf("the events are %v, want none", got)
 			}
-			if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {
-				t.Errorf("the verdicts that Qory Apiary got are %v, want one changes-requested", p.api.verdicts)
+			if len(p.api.verdicts) != 0 {
+				t.Errorf("the verdicts that Qory Apiary got are %v, want none", p.api.verdicts)
 			}
 		})
 	}
@@ -226,7 +165,7 @@ func TestAReviewJoinChecksPassedAgainstTheHeadItReviews(t *testing.T) {
 		p.api.verdict, p.api.verdictExtra = "", ""
 		p.api.mu.Unlock()
 	})
-	r.wantsClose(t, event.StateSucceeded, 0)
+	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
 	if len(head) != 40 {
 		t.Fatalf("the branch head is %q, want a commit", head)
 	}

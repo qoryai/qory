@@ -56,6 +56,17 @@ func verifyWork(t *testing.T, p *pushRepo, based bool) (head string) {
 const verifyStack = "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    judges: false\n" + stepsBefore +
 	"\n  review-changes:\n    name: Review changes\n    access: read\n    review_group: reviewers\n"
 
+// verifyStage is the process section of the module of [loopRepo]: the stage of verifyProcess
+// runs hello, then review-changes, as in [verifyStack].
+const verifyStage = "process:\n  schema: qory.process/v1\n  stages:\n    - id: st_0000000002\n      name: Verify\n" +
+	"      sequence: [{workflow: hello}, {workflow: review-changes}]\n"
+
+// verifyProcess is the process of the documents of a run of the stage of [verifyStage].
+var verifyProcess = map[string]any{"id": "pr_6t2m9k4v0q", "stage": "st_0000000002"}
+
+// verifyOutputs is the stage's outputs of a Verify run that stored no verification.
+const verifyOutputs = `[{"type":"verification","required":false,"version":null,"check":"missing"},{"type":"pull-request","required":false,"version":null,"check":"missing"}]`
+
 // liveLedger keeps the findings and the bases of a work item as Qory Apiary does: a raise adds an open
 // finding, a close_fixed or close_dismissed closes it, and the answer of a post counts the open blocking findings
 // of each stage.
@@ -192,6 +203,8 @@ type verifyReview struct {
 	noCriteria, draft bool
 	// noReport, when true, makes code-reviewer leave no report.
 	noReport bool
+	// paused is [reviewCfg]'s.
+	paused int
 }
 
 // verifyReviewRun is a Verify run of two sessions with [verifyStack]: session 1 is hello,
@@ -210,7 +223,7 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 		stack = verifyStack
 	}
 	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: stack, joined: v.joined,
-		onSetCheck: v.onSetCheck,
+		onSetCheck: v.onSetCheck, paused: v.paused,
 		setup: func(p *pushRepo) {
 			if v.work != nil {
 				head = v.work(p)
