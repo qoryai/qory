@@ -38,8 +38,8 @@ func TestNewComposeReadsTheCheckoutsOwnStack(t *testing.T) {
 	}{
 		{"no runtime", Target{Model: "opus"}, "Set target.runtime to one runtime name or a list of names.\n  No runtime is set.\n  target.runtime is in {path}."},
 		{"an empty list", Target{Runtimes: Runtimes{}}, "Set target.runtime to one runtime name or a list of names.\n  No runtime is set.\n  target.runtime is in {path}."},
-		{"an empty name", Target{Runtimes: Runtimes{"claude", ""}}, "Remove the empty name from target.runtime.\n  A runtime name is not empty.\n  target.runtime is in {path}."},
-		{"the same runtime twice", Target{Runtimes: Runtimes{"claude", "codex", "claude"}}, "List claude once in target.runtime.\n  target.runtime lists it twice.\n  target.runtime is in {path}."},
+		{"an empty name", Target{Runtimes: Runtimes{"claude", ""}}, "Remove the empty name from target.runtime.\n  target.runtime has an empty name.\n  target.runtime is in {path}."},
+		{"the same runtime twice", Target{Runtimes: Runtimes{"claude", "codex", "claude"}}, "List claude once in target.runtime.\n  target.runtime lists claude twice.\n  target.runtime is in {path}."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := compose(t, &Stack{Target: c.target, Modules: []Module{{Name: "app"}}})
@@ -81,8 +81,8 @@ func TestNewComposeReadsATargetBesideExtends(t *testing.T) {
 		target Target
 		want   string
 	}{
-		{"an empty name", Target{Runtimes: Runtimes{"claude", ""}}, "Remove the empty name from target.runtime.\n  A runtime name is not empty.\n  target.runtime is in {path}."},
-		{"the same runtime twice", Target{Runtimes: Runtimes{"claude", "claude"}}, "List claude once in target.runtime.\n  target.runtime lists it twice.\n  target.runtime is in {path}."},
+		{"an empty name", Target{Runtimes: Runtimes{"claude", ""}}, "Remove the empty name from target.runtime.\n  target.runtime has an empty name.\n  target.runtime is in {path}."},
+		{"the same runtime twice", Target{Runtimes: Runtimes{"claude", "claude"}}, "List claude once in target.runtime.\n  target.runtime lists claude twice.\n  target.runtime is in {path}."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := compose(t, &Stack{Extends: base, Target: c.target})

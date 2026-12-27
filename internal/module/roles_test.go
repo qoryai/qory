@@ -41,10 +41,10 @@ func TestReadManifestRefusesRolesItDoesNotRead(t *testing.T) {
 	const head = "apiVersion: qory.dev/v1alpha1\nname: typescript\n"
 	for _, c := range []struct{ body, want string }{
 		{"roles:\n  skills:\n    x: many\n", "Set roles.skills.x of the module to one.\n  Only an agents role can be a group. The map is in {path}."},
-		{"roles:\n  agents:\n    developer: [one, one]\n", "Set roles.agents.developer to one or many.\n  One entry fills a role and several fill a group, and the value is a list.\n  roles is in {path}."},
-		{"provides:\n  skills:\n    lint: [a, b]\n", "Write one name for provides.skills.lint.\n  Only an agents role can be a group, and the value is a list.\n  provides is in {path}."},
+		{"roles:\n  agents:\n    developer: [one, one]\n", "Set roles.agents.developer to one or many.\n  One entry fills a role and several fill a group, and roles.agents.developer is a list.\n  roles is in {path}."},
+		{"provides:\n  skills:\n    lint: [a, b]\n", "Write one name for provides.skills.lint.\n  Only an agents role can be a group, and provides.skills.lint is a list.\n  provides is in {path}."},
 		{"provides:\n  agents/developer: typescript-developer\n", "Write provides as provides.agents.developer: typescript-developer.\n  The keys of provides are kinds, and agents/developer is a kind and a role.\n  provides is in {path}."},
-		{"provides:\n  mcp:\n    a: b\n", "Use agents, commands, or skills as a kind under provides: \"mcp\" is none of them.\n  provides is in {path}."},
+		{"provides:\n  mcp:\n    a: b\n", "Use agents, commands, or skills as a kind under provides.\n  provides has the kind \"mcp\", which is none of them.\n  provides is in {path}."},
 		{"provides:\n  agents:\n    developer: qak_/x\n", "Set provides.agents.developer to an entry's name"},
 		{"provides:\n  skills:\n    qak_x: [a, b]\n", "Write one name for provides.skills.(a name that contains an access key secret).\n"},
 		{"roles:\n  skills:\n    qak_x: many\n", "Set roles.skills.(a name that contains an access key secret) of the module to one.\n  Only an agents role can be a group. The map is in {path}."},

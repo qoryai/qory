@@ -143,9 +143,10 @@ func TestASelectedKindWithASecretIsPlacedByItsLine(t *testing.T) {
 	isolate(t)
 	const rest = "\n  Kinds: skills, agents, commands, output-styles, hooks, mcp, files.\n  Parts: instructions, settings, env.\n  The "
 	for _, c := range []struct{ block, want string }{
-		{"exclude:\n  qak_x: [greet]", "Rename the name at line 5 in the exclude of module core to a kind or a part." + rest + "exclude is in "},
-		{"only:\n  skills: [a]\n  QRK_ab: [greet]", "Rename the name at line 6 in the only of module core to a kind or a part." + rest + "only is in "},
-		{"exclude:\n  prompts: [greet]", `Rename "prompts" in the exclude of module core to a kind or a part.` + rest + "exclude is in "},
+		{"exclude:\n  qak_x: [greet]", "Rename the name at line 5 in the exclude of module core to a kind or a part.\n  The name at line 5 in the exclude of module core is not a kind or a part." + rest + "exclude is in "},
+		{"only:\n  skills: [a]\n  QRK_ab: [greet]", "Rename the name at line 6 in the only of module core to a kind or a part.\n  The name at line 6 in the only of module core is not a kind or a part." + rest + "only is in "},
+		{"exclude:\n  prompts: [greet]", `Rename "prompts" in the exclude of module core to a kind or a part.
+  "prompts" in the exclude of module core is not a kind or a part.` + rest + "exclude is in "},
 	} {
 		_, err := Load(write(t, selectionStack(c.block)))
 		if err == nil || !strings.HasPrefix(err.Error(), c.want) {

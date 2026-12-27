@@ -271,13 +271,12 @@ const (
 // readFolderExtensions sets HarnessExtensions and Commands of each entry of c.changeRequests
 // whose folder is not ".": harness.extensions and commands of the folder's qory.yaml or
 // harness.yaml at its start commit in branch, {} and none when the commit has neither or
-// branch lacks the folder. git reads the
-// commit with [preparation.CommitFiles], never the files that a session can write. A file
-// stops the run as the working folder's file would, see [config.Extensions], with the
-// file's path in the working folder cwd in the line, and so do both names in one commit, a
-// file that is a link, no regular file or more than [maxFolderFile] bytes, and a failed
-// read. It reads once a run: a later call finds every entry set and reads nothing, so a
-// later session gets the same values.
+// branch lacks the folder. git reads the commit with [preparation.CommitFiles], never the
+// files that a session can write. A file stops the run as the working folder's file
+// would, see [config.Extensions] and [stopCompose], with the file's path in the working folder
+// cwd in the line, and so do both names in one commit, a file that is a link, no
+// regular file or more than [maxFolderFile] bytes, and a failed read. It reads once a run: a
+// later call finds every entry set and reads nothing, so a later session gets the same values.
 func (c *codeRun) readFolderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string) error {
 	if c == nil {
 		return nil
@@ -298,7 +297,7 @@ func (c *codeRun) readFolderExtensions(ctx context.Context, branch *preparation.
 		}
 		extensions, commands, err := folderExtensions(ctx, branch, cwd, *e)
 		if err != nil {
-			return err
+			return stopCompose(composeCause(err, error.Error), err)
 		}
 		read[e.Folder] = file{extensions, commands}
 		e.HarnessExtensions, e.Commands = extensions, commands

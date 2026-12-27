@@ -30,7 +30,7 @@ func TestReadManifestReadsReadDeniedCommands(t *testing.T) {
 func TestReadManifestFailsOnReadDeniedCommands(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: core\nread_denied_commands:\n"
 	for _, c := range []struct{ name, item, want string }{
-		{"a number", "  - [rm]\n  - [kill, 9]\n", "Set read_denied_commands[1] to a list of words, such as [git, push].\n  Each word is a non-empty string, quoted when it reads as a number or a boolean."},
+		{"a number", "  - [rm]\n  - [kill, 9]\n", "Set read_denied_commands[1] to a list of words, such as [git, push].\n  read_denied_commands[1] is not a list of words, or a word is empty or not a string."},
 		{"an empty word", "  - [git, \"\"]\n", "Set read_denied_commands[0] to a list of words"},
 		{"an empty list", "  - []\n", "Set read_denied_commands[0] to a list of words"},
 		{"a string item", "  - git push\n", "Set read_denied_commands[0] to a list of words"},

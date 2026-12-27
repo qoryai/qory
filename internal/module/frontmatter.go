@@ -272,7 +272,7 @@ func frontCap(data []byte, kind string) error {
 		return nil
 	}
 	return exports.Refuse("Shorten the frontmatter of the "+kind+" "+exports.FilePlace+" to 64 KiB or less, then run again",
-		fmt.Sprintf("The frontmatter has %d bytes.", n), "The "+kind+" is in "+exports.ModulePlace+".")
+		fmt.Sprintf("The frontmatter of the %s %s has %d bytes.", kind, exports.FilePlace, n), "The "+kind+" is in "+exports.ModulePlace+".")
 }
 
 // FrontText is the frontmatter of data as written, without its fences, "" when data has

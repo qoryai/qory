@@ -3398,6 +3398,19 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run that Qory Apiary started shows only the cause when it stops at its compose, at a
+  version of the locked checks that is missing or that qory cannot read, or at a work item
+  whose stage has no round. So does one whose host proxy or stack proxy did not open.
+  Before, the line on the run page started with a fix. A run that you start still prints the
+  fix.
+- Causes that a fix line had to explain, such as `It is a group role.` or `The list is
+  empty.`, now name the key, module or file.
+- A run that stops on a mistake in its harness now closes `harness_invalid`. So does one
+  that stops at a git source of the harness when the source's host or the run's stack proxy
+  returned an error that a new try does not change, except a 407, or when the repository has
+  no such ref or folder, and a run whose work item has no locked checks for the approved
+  criteria. Before, each closed `no_session`.
+- The log of a failed step no longer ends with `; the code is used`.
 - The session that writes the locked checks may run `<versions> copy questions <N>`. No rule
   allowed it, so its agent copied `questions.json` by hand, and a long file could lose
   questions.

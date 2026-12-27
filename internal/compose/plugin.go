@@ -107,8 +107,8 @@ func checkPluginServers(l *module.Module, file string) error {
 		if e.Kind != "mcp" {
 			continue
 		}
-		if fix, _ := module.CheckServer(l.MCP[e.Name]); fix != "" {
-			parts = append(parts, Refused{Entry: Entry{Kind: e.Kind, Name: e.Name}, Edit: fix})
+		if fix, cause := module.CheckServer(l.MCP[e.Name]); fix != "" {
+			parts = append(parts, Refused{Entry: Entry{Kind: e.Kind, Name: e.Name}, Cause: cause, Edit: fix})
 		}
 	}
 	if len(parts) == 0 {

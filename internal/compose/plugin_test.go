@@ -121,8 +121,10 @@ func TestAPluginsServerThatQoryRefusesTakesAnExclude(t *testing.T) {
 	}
 	_, err := composeTree(t, files)
 	want := `Add these parts to the exclude of module acme-chat in qory-stack.yaml.
-  The parts are {mcp: [chat, old]}.
+  Module acme-chat has the parts {mcp: [chat, old]}.
   qory cannot give these servers to a runtime.
+    mcp/chat: The MCP server has the unknown key "oauth". A server has only type, command, args, env, url, headers, and description.
+    mcp/old: The MCP server sets neither command nor url, and a server sets one of them.
   Or, if you maintain the module, edit them:
     mcp/chat: Remove the key "oauth" from the MCP server file.
     mcp/old: Add command or url to the MCP server file.`

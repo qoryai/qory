@@ -1350,7 +1350,7 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	var collision *compose.CollisionError
 	switch {
 	case errors.As(err, &collision):
-		printCollision(ui.New(errOut), collision, o.named())
+		printCollision(ui.New(errOut), collision, o.named(), o.inCheckout)
 		return nil, reported(err)
 	case err != nil:
 		return nil, composeError(err)
@@ -2221,8 +2221,9 @@ func collisionFile(e *compose.CollisionError) string {
 
 // printCollision prints what happened, the modules involved, and the stack lines that
 // resolve it, see [compose.CollisionError.Suggest]. A base module's lines
-// are the whole entry to write in qory.yaml, with the exclude qory.yaml lists for it.
-func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named) {
+// are the whole entry to write in qory.yaml, with the exclude qory.yaml lists for it. With
+// causeOnly, for a run from Qory Apiary, it prints no line that resolves the collision.
+func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named, causeOnly bool) {
 	for _, c := range e.Collisions {
 		u.Fail(fmt.Errorf("%s is provided by %d modules", accesskey.ShownName(c.Kind+"/"+c.Name, false), len(c.Modules)))
 		var rows [][]string
@@ -2235,7 +2236,11 @@ func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named) {
 		}
 		u.Table(rows)
 		if c.Rename {
-			u.Text("It belongs to the base stack " + accesskey.ShownName(c.Base, false) + "; rename yours.")
+			line := "It belongs to the base stack " + accesskey.ShownName(c.Base, false)
+			if !causeOnly {
+				line += "; rename yours"
+			}
+			u.Text(line + ".")
 			continue
 		}
 		for _, l := range c.Modules {
@@ -2243,11 +2248,14 @@ func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named) {
 				continue
 			}
 			line := "Module " + accesskey.ShownName(l, false) + " belongs to the base stack " + accesskey.ShownName(c.Base, false)
-			if e.ExcludeName(l) != l {
+			if e.ExcludeName(l) != l && !causeOnly {
 				line += "; list it in " + collisionFile(e) + " as " + accesskey.ShownName(e.ExcludeName(l), false)
 			}
 			u.Text(line + ".")
 		}
+	}
+	if causeOnly {
+		return
 	}
 	modules, excludes := e.Suggest(e.Order)
 	if len(modules) == 0 {

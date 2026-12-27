@@ -74,7 +74,7 @@ func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 		file = filepath.Base(p.File)
 	}
 	if base == nil {
-		return exports.Errorf("Remove hooks from %s, or extend a stack that allows them.\n  A hook extends a workflow of a base stack.", file)
+		return exports.Errorf("Remove hooks from %s, or extend a stack that allows them.\n  %[1]s has hooks, and it extends no base stack.", file)
 	}
 	if base.Extending == nil || base.Extending.Hooks == nil {
 		return exports.Errorf("Remove hooks from %s, or extend a stack that allows them.\n  The base stack %s has no extending.hooks.", file, base)
@@ -87,7 +87,7 @@ func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 		}
 	}
 	if len(points) == 0 {
-		return exports.Errorf("Remove hooks from %s, or extend a stack that declares hook points.\n  The base stack %s declares none.", file, base)
+		return exports.Errorf("Remove hooks from %s, or extend a stack that declares hook points.\n  The base stack %s declares no hook points.", file, base)
 	}
 	timeout := limits.Timeout
 	if timeout == 0 {
@@ -111,7 +111,7 @@ func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 		}
 		if !slices.Contains(hp.point.Kinds, h.Kind) {
 			if len(hp.point.Kinds) == 1 {
-				return exports.Errorf("Set hooks[%d].kind to %s.\n  %s allows only that kind.", i, hp.point.Kinds[0], h.At)
+				return exports.Errorf("Set hooks[%d].kind to %s.\n  %s allows only the kind %[2]s, and hooks[%[1]d].kind is %[4]s.", i, hp.point.Kinds[0], h.At, shown(h.Kind))
 			}
 			return exports.Errorf("Set hooks[%d].kind to %s.\n  %s allows only %s, and hooks[%d].kind is %s.", i, orList(hp.point.Kinds), h.At, andList(hp.point.Kinds), i, shown(h.Kind))
 		}

@@ -78,7 +78,7 @@ func TestAManifestNameWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 		{head + "env:\n  qak_x-y: bin\n", "Rename the key " + accessKeyPhrase + " in env of the manifest.\n  " + accessKeyPhrase + " is not an environment variable name."},
 		{head + "variants:\n  qak_v: [x]\n", "Set variants." + accessKeyPhrase + " to a map of a kind to a directory.\n  "},
 		{head + "variants:\n  claude: {skills: s}\n  default: qrk_v\n", "Set variants.default to a variant the manifest declares, or `fail`.\n  variants.default is " + runKeyPhrase + ", which is not a variant."},
-		{head + "requires:\n  - skill: deploy\n    qak_x: [a]\n", "Remove the key " + accessKeyPhrase + " from requires[0].\n  An item selects its entry as skill, agent, command, output-style, hook, mcp, or file, and lists what it needs under skills, agents, commands, output-styles, hooks, mcp, and files."},
+		{head + "requires:\n  - skill: deploy\n    qak_x: [a]\n", "Remove the key " + accessKeyPhrase + " from requires[0].\n  requires[0] has the unknown key " + accessKeyPhrase + ".\n  An item selects its entry as skill, agent, command, output-style, hook, mcp, or file, and lists what it needs under skills, agents, commands, output-styles, hooks, mcp, and files."},
 		{head + "requires:\n  - skill: qak_x\n    agents: [a]\n  - skill: qak_x\n    agents: [b]\n", "Remove one of the two requires items for skill " + accessKeyPhrase + ".\n  The requires lists skill " + accessKeyPhrase + " twice."},
 	} {
 		dir := tree(t, map[string]string{ManifestName: c.body})
@@ -129,7 +129,7 @@ func TestAVariantNameWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 	}
 	dir := tree(t, map[string]string{"skills/deploy/SKILL.md": "---\nname: deploy\ndescription: d\n---\n"})
 	m = &Manifest{Variants: map[string]Variant{"qak_v": {"qrk_kind": "x"}}}
-	if _, err := Read("core", dir, m, "qak_v"); err == nil || err.Error() != exports.Fit("Remove "+runKeyPhrase+" from variant "+accessKeyPhrase+" of module core.\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files.") {
+	if _, err := Read("core", dir, m, "qak_v"); err == nil || err.Error() != exports.Fit("Remove "+runKeyPhrase+" from variant "+accessKeyPhrase+" of module core.\n  Variant "+accessKeyPhrase+" of module core sets a directory of "+runKeyPhrase+".\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files.") {
 		t.Errorf("kind: %v", err)
 	}
 	m = &Manifest{Requires: map[string][]string{"skills/qak_x": {"agents/a"}}}
@@ -144,7 +144,7 @@ func TestAVariantNameWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 func TestAnMCPServerKeyWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 	isolate(t)
 	for _, c := range []struct{ server, want string }{
-		{`{"command": "x", "qak_x": 1}`, "Remove the key " + accessKeyPhrase + " from the MCP server file.\n  An MCP server has only type, command, args, env, url, headers, and description.\n  The file is mcp/s.json in module core."},
+		{`{"command": "x", "qak_x": 1}`, "Remove the key " + accessKeyPhrase + " from the MCP server file.\n  The MCP server has the unknown key " + accessKeyPhrase + ". A server has only type, command, args, env, url, headers, and description.\n  The file is mcp/s.json in module core."},
 		{`{"command": "x", "env": {"QRK_X": 1}}`, "Set each value of env of the MCP server to a string.\n  env." + runKeyPhrase + " is 1, which is not a string.\n  The file is mcp/s.json in module core."},
 	} {
 		dir := tree(t, map[string]string{"mcp/s.json": c.server})
@@ -170,8 +170,8 @@ func TestAModuleNameWithASecretIsLeftOutOfItsRefusals(t *testing.T) {
 		m             *Manifest
 		want          string
 	}{
-		{"qak_m", "v", &Manifest{Variants: map[string]Variant{"v": {"prompts": "x"}}}, "Remove \"prompts\" from variant v of module " + accessKeyPhrase + ".\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files."},
-		{"QRK_m", "v", &Manifest{Variants: map[string]Variant{"v": {"skills": "../x"}}}, "Set the skills directory of variant v to a directory inside the module.\n  Variant v of module " + runKeyPhrase + " reads skills from \"../x\", which is not one."},
+		{"qak_m", "v", &Manifest{Variants: map[string]Variant{"v": {"prompts": "x"}}}, "Remove \"prompts\" from variant v of module " + accessKeyPhrase + ".\n  Variant v of module " + accessKeyPhrase + " sets a directory of \"prompts\".\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files."},
+		{"QRK_m", "v", &Manifest{Variants: map[string]Variant{"v": {"skills": "../x"}}}, "Set the skills directory of variant v to a directory inside the module.\n  Variant v of module " + runKeyPhrase + " reads skills from \"../x\", which is not a directory inside the module."},
 		{"qak_m", "", &Manifest{Requires: map[string][]string{"skills/absent": {"agents/a"}}}, "Ship skill absent in module " + accessKeyPhrase + ".\n  You can also remove it from the requires of the module.\n  The requires of module " + accessKeyPhrase + " lists skill absent, and the module does not ship it."},
 	} {
 		if _, err := Read(c.name, dir, c.m, c.variant); err == nil || err.Error() != c.want {
@@ -183,9 +183,9 @@ func TestAModuleNameWithASecretIsLeftOutOfItsRefusals(t *testing.T) {
 		t.Errorf("a skill without SKILL.md: %v", err)
 	}
 	for _, c := range []struct{ body, want string }{
-		{"[1]", "Write the MCP server file in module core as one JSON object.\n  The file is mcp/" + accessKeyPhrase + ".json.\n  The file does not contain a JSON object: "},
-		{"null", "Write the MCP server file in module core as one JSON object.\n  The file is mcp/" + accessKeyPhrase + ".json.\n  The file contains null, which is no JSON object."},
-		{`{"command": "x", "bad": 1}`, "Remove the key \"bad\" from the MCP server file.\n  An MCP server has only type, command, args, env, url, headers, and description.\n  The file is mcp/" + accessKeyPhrase + ".json in module core."},
+		{"[1]", "Write the MCP server file in module core as one JSON object.\n  mcp/" + accessKeyPhrase + ".json in module core does not contain a JSON object: "},
+		{"null", "Write the MCP server file in module core as one JSON object.\n  mcp/" + accessKeyPhrase + ".json in module core contains null, which is no JSON object."},
+		{`{"command": "x", "bad": 1}`, "Remove the key \"bad\" from the MCP server file.\n  The MCP server has the unknown key \"bad\". A server has only type, command, args, env, url, headers, and description.\n  The file is mcp/" + accessKeyPhrase + ".json in module core."},
 	} {
 		d := tree(t, map[string]string{"mcp/qak_srv.json": c.body})
 		if _, err := Read("core", d, nil, ""); err == nil || !strings.HasPrefix(err.Error(), c.want) {
@@ -221,7 +221,7 @@ func TestAManifestThatIsNotThereLeavesOutASecretInItsDirectory(t *testing.T) {
 		root := tree(t, map[string]string{name + "/AGENTS.md": "# M\n"})
 		_, err := ReadManifest(filepath.Join(root, name))
 		shown := strings.Replace(name, "qak_m", accessKeyPhrase, 1)
-		if want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  " + filepath.Join(root, shown) + " has neither, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."; err == nil || err.Error() != want {
+		if want := "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  " + filepath.Join(root, shown) + " has no qory-module.yaml and no .claude-plugin/plugin.json, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."; err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %q", name, err, want)
 		}
 	}

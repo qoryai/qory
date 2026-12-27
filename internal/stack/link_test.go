@@ -50,7 +50,7 @@ func TestLoadRefusesABadLinkOrExtension(t *testing.T) {
 		{"link: tools/bin", "Set the link of module tree to one path segment.\n  The link is \"tools/bin\"."},
 		{"link: .harness", "Set the link of module tree to one path segment.\n  The link is \".harness\"."},
 		{"link: .qory", "Set the link of module tree to one path segment.\n  The link is \".qory\"."},
-		{"link: harness\n  - name: other\n    source: {path: modules/other}\n    link: harness", "Give module tree and module other different links.\n  Both link harness."},
+		{"link: harness\n  - name: other\n    source: {path: modules/other}\n    link: harness", "Give module tree and module other different links.\n  The link harness is set for module tree and for module other."},
 	} {
 		_, err := load(t, strings.Replace(linked, "link: harness", c.edit, 1))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

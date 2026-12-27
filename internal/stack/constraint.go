@@ -133,7 +133,7 @@ func (c Constraint) Join(other Constraint) Constraint {
 func (c *Constraint) UnmarshalYAML(n *yaml.Node) error {
 	var s string
 	if err := n.Decode(&s); err != nil {
-		return exports.Refuse("Set qory to one or more comparators, such as >=0.3.0, as a string.", "qory is in "+exports.FilePlace+".")
+		return exports.Refuse("Set qory to one or more comparators, such as >=0.3.0, as a string.", "The value of qory is not a string.", "qory is in "+exports.FilePlace+".")
 	}
 	parsed, err := ParseConstraint(s)
 	if err != nil {

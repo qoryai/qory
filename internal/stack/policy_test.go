@@ -59,10 +59,10 @@ func TestLoadRefusesABadExtendingTarget(t *testing.T) {
 	for _, c := range []struct{ block, want string }{
 		{"{}", "List a runtime, a model, or both in extending.target.\n  The block lists neither."},
 		{"runtime: []", "List a runtime, a model, or both in extending.target.\n  The block lists neither."},
-		{"runtime: [claude, \"\"]", "Remove the empty name from extending.target.runtime.\n  A name is not empty."},
-		{"model: \"\"", "Remove the empty name from extending.target.model.\n  A name is not empty."},
-		{"runtime: [claude, codex, claude]", "List claude once in extending.target.runtime.\n  extending.target.runtime lists it twice."},
-		{"model: [opus, opus]", "List opus once in extending.target.model.\n  extending.target.model lists it twice."},
+		{"runtime: [claude, \"\"]", "Remove the empty name from extending.target.runtime.\n  extending.target.runtime has an empty name."},
+		{"model: \"\"", "Remove the empty name from extending.target.model.\n  extending.target.model has an empty name."},
+		{"runtime: [claude, codex, claude]", "List claude once in extending.target.runtime.\n  extending.target.runtime lists claude twice."},
+		{"model: [opus, opus]", "List opus once in extending.target.model.\n  extending.target.model lists opus twice."},
 		{"runtime: {claude: opus}", "Set extending.target.runtime and extending.target.model each to one name or a list of names.\n  The decoder reports: "},
 	} {
 		_, err := Load(write(t, policyStack(c.block)))

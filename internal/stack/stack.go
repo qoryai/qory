@@ -240,10 +240,10 @@ func (r Runtimes) ValidateAt(key, where string) error {
 	seen := map[string]bool{}
 	for _, name := range r {
 		if name == "" {
-			return exports.Refuse("Remove the empty name from "+key+".", "A runtime name is not empty.", where)
+			return exports.Refuse("Remove the empty name from "+key+".", key+" has an empty name.", where)
 		}
 		if seen[name] {
-			return exports.Refuse(fmt.Sprintf("List %s once in %s.", accesskey.ShownName(name, false), key), key+" lists it twice.", where)
+			return exports.Refuse(fmt.Sprintf("List %s once in %s.", accesskey.ShownName(name, false), key), key+" lists "+accesskey.ShownName(name, false)+" twice.", where)
 		}
 		seen[name] = true
 	}
@@ -337,10 +337,10 @@ func (t *TargetPolicy) validate() error {
 		seen := map[string]bool{}
 		for _, name := range l.names {
 			if name == "" {
-				return exports.Refuse(fmt.Sprintf("Remove the empty name from extending.target.%s.", l.key), "A name is not empty.", "extending.target is in "+exports.FilePlace+".")
+				return exports.Refuse(fmt.Sprintf("Remove the empty name from extending.target.%s.", l.key), "extending.target."+l.key+" has an empty name.", "extending.target is in "+exports.FilePlace+".")
 			}
 			if seen[name] {
-				return exports.Refuse(fmt.Sprintf("List %s once in extending.target.%s.", l.shown(name), l.key), "extending.target."+l.key+" lists it twice.", "extending.target is in "+exports.FilePlace+".")
+				return exports.Refuse(fmt.Sprintf("List %s once in extending.target.%s.", l.shown(name), l.key), "extending.target."+l.key+" lists "+l.shown(name)+" twice.", "extending.target is in "+exports.FilePlace+".")
 			}
 			seen[name] = true
 		}
@@ -1118,7 +1118,7 @@ func (p *Stack) validate(compose, runDocument bool) error {
 		}
 		for _, key := range p.Extending.Settings {
 			if key == "" || strings.HasPrefix(key, ".") || strings.HasSuffix(key, ".") {
-				return exports.Refuse("Set each entry of extending.settings to a dotted key path.", "extending.settings lists "+accesskey.ShownName(key, true)+", which is not one.", "extending.settings is in "+exports.FilePlace+".")
+				return exports.Refuse("Set each entry of extending.settings to a dotted key path.", "extending.settings lists "+accesskey.ShownName(key, true)+", which is not a dotted key path.", "extending.settings is in "+exports.FilePlace+".")
 			}
 		}
 		for _, prefix := range p.Extending.Files {
@@ -1222,7 +1222,7 @@ func (p *Stack) validate(compose, runDocument bool) error {
 	}
 	for _, name := range p.AllowedSkills {
 		if strings.Contains(name, AllSkills) && (name != AllSkills || len(p.AllowedSkills) > 1) {
-			return exports.Refuse(`Set allowed_skills to skill names without *, or to "*" alone.`, "allowed_skills is in "+exports.FilePlace+".")
+			return exports.Refuse(`Set allowed_skills to skill names without *, or to "*" alone.`, "allowed_skills has * inside a name or beside other names.", "allowed_skills is in "+exports.FilePlace+".")
 		}
 	}
 	// A stack that a checkout's qory.yaml defines cannot be extended, so no hook can
@@ -1255,7 +1255,7 @@ func (p *Stack) validate(compose, runDocument bool) error {
 				return exports.Refuse(fmt.Sprintf("Rename the name of modules[%d] to one path segment.", i), "A module name contains no slash, backslash, @, or leading dot, and the name is "+accesskey.ShownName(l.Name, true)+".", "modules is in "+exports.FilePlace+".")
 			}
 			if seen[l.Name] {
-				return exports.Refuse(fmt.Sprintf("List module %s once in modules.", accesskey.ShownName(l.Name, false)), "modules lists it twice.", "modules is in "+exports.FilePlace+".")
+				return exports.Refuse(fmt.Sprintf("List module %s once in modules.", accesskey.ShownName(l.Name, false)), "modules lists module "+accesskey.ShownName(l.Name, false)+" twice.", "modules is in "+exports.FilePlace+".")
 			}
 			seen[l.Name] = true
 		}
@@ -1292,7 +1292,7 @@ func (p *Stack) validate(compose, runDocument bool) error {
 				return exports.Prefixed(who, exports.Refuse("Set the link of "+exports.ModulePlace+" to one path segment.", "The link is "+accesskey.ShownName(l.Link, true)+". A link contains no slash, backslash, @, or leading dot.", "modules is in "+exports.FilePlace+"."))
 			}
 			if links[l.Link] != "" {
-				return exports.Refuse(fmt.Sprintf("Give %s and %s different links.", links[l.Link], who), "Both link "+accesskey.ShownName(l.Link, false)+".", "modules is in "+exports.FilePlace+".")
+				return exports.Refuse(fmt.Sprintf("Give %s and %s different links.", links[l.Link], who), fmt.Sprintf("The link %s is set for %s and for %s.", accesskey.ShownName(l.Link, false), links[l.Link], who), "modules is in "+exports.FilePlace+".")
 			}
 			links[l.Link] = who
 		}
@@ -1315,7 +1315,7 @@ func (l Module) besideOnly() error {
 		for _, name := range l.Exclude.Kinds[kind] {
 			if slices.Contains(l.Only.Kinds[kind], name) {
 				entry := accesskey.ShownName(kind, false) + "/" + accesskey.ShownName(name, false)
-				return exports.Refuse(fmt.Sprintf("Remove %s from the only or the exclude of %s.", entry, exports.ModulePlace), fmt.Sprintf("Both blocks list %s.", entry), "The blocks are in "+exports.FilePlace+".")
+				return exports.Refuse(fmt.Sprintf("Remove %s from the only or the exclude of %s.", entry, exports.ModulePlace), fmt.Sprintf("The only and the exclude of %s both list %s.", exports.ModulePlace, entry), "The blocks are in "+exports.FilePlace+".")
 			}
 		}
 	}
@@ -1328,7 +1328,7 @@ func (l Module) besideOnly() error {
 // export or a path, not both.
 func (s Source) validate() error {
 	if s.Module != "" && s.Stack != "" {
-		return exports.Refuse("Remove source.module or source.stack from "+exports.ModulePlace+".", "A source selects one export.", "source is in "+exports.FilePlace+".")
+		return exports.Refuse("Remove source.module or source.stack from "+exports.ModulePlace+".", "The source of "+exports.ModulePlace+" sets both source.module and source.stack.", "source is in "+exports.FilePlace+".")
 	}
 	for _, e := range []struct{ key, name string }{{"module", s.Module}, {"stack", s.Stack}} {
 		if e.name != "" && !segment(e.name) {
@@ -1337,21 +1337,21 @@ func (s Source) validate() error {
 	}
 	if s.Git == "" {
 		if s.Ref != "" {
-			return exports.Refuse("Set source.git of "+exports.ModulePlace+", or remove source.ref.", "source.ref needs source.git.", "source is in "+exports.FilePlace+".")
+			return exports.Refuse("Set source.git of "+exports.ModulePlace+", or remove source.ref.", "The source of "+exports.ModulePlace+" has a ref and no git URL.", "source is in "+exports.FilePlace+".")
 		}
 		if s.Path == "" {
 			if s.exported() {
-				return exports.Refuse("Set source.path of "+exports.ModulePlace+" to the repository that exports it.", "With an export selected, source.path is required.", "source is in "+exports.FilePlace+".")
+				return exports.Refuse("Set source.path of "+exports.ModulePlace+" to the repository that exports it.", "The source of "+exports.ModulePlace+" selects an export and has no path.", "source is in "+exports.FilePlace+".")
 			}
-			return exports.Refuse("Set source.path of "+exports.ModulePlace+".", "source.path is required.", "source is in "+exports.FilePlace+".")
+			return exports.Refuse("Set source.path of "+exports.ModulePlace+".", "The source of "+exports.ModulePlace+" has no path.", "source is in "+exports.FilePlace+".")
 		}
 		return nil
 	}
 	if s.Ref == "" {
-		return exports.Refuse("Set source.ref of "+exports.ModulePlace+" to a branch, tag, or commit.", "source.ref is required with source.git.", "source is in "+exports.FilePlace+".")
+		return exports.Refuse("Set source.ref of "+exports.ModulePlace+" to a branch, tag, or commit.", "The source of "+exports.ModulePlace+" has a git URL and no ref.", "source is in "+exports.FilePlace+".")
 	}
 	if s.Path != "" && s.exported() {
-		return exports.Refuse("Remove source.path or the export from "+exports.ModulePlace+".", "Both select the directory, and an export's directory is what the repository's "+exports.FileName+" or "+exports.AltFileName+" sets.", "source is in "+exports.FilePlace+".")
+		return exports.Refuse("Remove source.path or the export from "+exports.ModulePlace+".", "The source of "+exports.ModulePlace+" sets source.path and an export, and both select the directory.", "source is in "+exports.FilePlace+".")
 	}
 	if s.Path != "" {
 		clean := filepath.Clean(s.Path)
@@ -1530,17 +1530,17 @@ func baseName(l Module) string {
 func checkoutExclude(l Module, extending *Extending, file string) error {
 	name := accesskey.ShownName(l.Name, false)
 	if l.Source.Path != "" || l.Source.Git != "" || l.Source.exported() || !l.Only.Empty() || l.Variant != "" || l.Link != "" {
-		return exports.Errorf("List module %s with its name and exclude only.\n  It belongs to the base stack, and a checkout's %s cannot change its source, only, variant, or link.", name, file)
+		return exports.Errorf("List module %s with its name and exclude only.\n  Module %[1]s belongs to the base stack, and a checkout's %s cannot change its source, only, variant, or link.", name, file)
 	}
 	if l.Exclude.Empty() {
-		return exports.Errorf("Add an exclude to module %s, or remove its entry.\n  It belongs to the base stack, and a checkout's %s lists a base module only to exclude entries from it.", name, file)
+		return exports.Errorf("Add an exclude to module %s, or remove its entry.\n  Module %[1]s belongs to the base stack, and a checkout's %s lists a base module only to exclude entries from it.", name, file)
 	}
 	for _, part := range []struct {
 		key string
 		set bool
 	}{{"instructions", l.Exclude.Instructions}, {"settings", l.Exclude.Settings.Set()}, {"env", l.Exclude.Env.Set()}} {
 		if part.set {
-			return exports.Errorf("Remove %s from the exclude of module %s.\n  It belongs to the base stack, and a checkout's %s excludes entries from a base module, not its instructions, settings, or env.", part.key, name, file)
+			return exports.Errorf("Remove %s from the exclude of module %s.\n  Module %[2]s belongs to the base stack, and a checkout's %s excludes entries from a base module, not its instructions, settings, or env.", part.key, name, file)
 		}
 	}
 	for _, kind := range l.Exclude.KindNames() {

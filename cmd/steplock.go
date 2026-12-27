@@ -23,20 +23,17 @@ import (
 // qory reads: the step manifest in it has at most 8 MiB.
 const maxLockFileBytes = 16 << 20
 
-// The stops of a run whose step manifest qory cannot read, see [readStepManifest]. Each
-// starts with its fix. Only a run from a run code has a workflow, so each ends with
-// [codeUsed].
+// The stops of a run whose step manifest qory cannot read, see [readStepManifest]. Each is
+// the cause alone, since each member reads it on the run page. [textLockManifest] starts with
+// the cause of the contract's rule, without its fix line. Only a run from a run code has a
+// workflow, so each ends with [codeUsed].
 const (
-	textLockNoArtifacts = "Run this workflow from a Qory Apiary that serves the work item's artifacts, then take the work item in again.\n" +
-		"  The workflow %s runs the steps of a version of %s before its session, and this run cannot read the work item's artifacts" + codeUsed
-	textLockNone = "Run the workflow %s so that it pushes %s for version %d of %s, then take the work item in again.\n" +
-		"  The workflow %s runs the steps of that version before its session, and the work item has no such version" + codeUsed
-	textLockSeveral = "Have the workflow %s push %s under the name main, then take the work item in again.\n" +
-		"  The work item has %d artifacts of %s and none is named main, so qory cannot tell which one has the steps of %s" + codeUsed
-	textLockBroken = "Have the workflow %s push a version of %s that has its steps, then take the work item in again.\n" +
-		"  Version %d of %s %s, so the steps of %s did not run" + codeUsed
-	textLockManifest = "%s\n  The steps are in version %d of %s, which the workflow %s pushed, so none of them ran" + codeUsed
-	textLockRead     = "Take the work item in again in Qory Apiary: reading the versions of %s failed, so the steps of %s did not run.\n  Cause: %s"
+	textLockNoArtifacts = "The workflow %s runs the steps of a version of %s before its session, and this run cannot read the work item's artifacts" + codeUsed
+	textLockNone        = "The work item has no %s for version %d of %s, which the workflow %s needs before its session" + codeUsed
+	textLockSeveral     = "The work item has %d artifacts of %s and none is named main, so qory cannot tell which one has the steps of %s" + codeUsed
+	textLockBroken      = "Version %d of %s %s, so the steps of %s did not run" + codeUsed
+	textLockManifest    = "%s\n  The steps are in version %d of %s, which the workflow %s pushed, so none of them ran" + codeUsed
+	textLockRead        = "Reading the versions of %s failed, so the steps of %s did not run.\n  Cause: %s"
 )
 
 // readStepManifest reads the step manifest of the session of the workflow name, whose
@@ -81,12 +78,13 @@ func readStepManifest(ctx context.Context, client *runapi.Client, snapshot strin
 	}
 	m, err := stepmanifest.Parse(raw, runLimit)
 	if err != nil {
-		first, rest, _ := strings.Cut(err.Error(), "\n")
-		if rest != "" {
-			first += "\n  " + strings.ReplaceAll(rest, "\n", "\n  ")
+		// The rule's first line is its fix when it has more than one.
+		cause := err.Error()
+		if _, rest, ok := strings.Cut(cause, "\n"); ok {
+			cause = strings.ReplaceAll(rest, "\n", "\n  ")
 		}
 		return nil, stepSource{}, runapi.Version{}, &reasonError{code: string(contracts.EndCodeHarnessInvalid),
-			text: fmt.Sprintf(textLockManifest, first, src.Version, src.Artifact, before.PushedBy)}
+			text: fmt.Sprintf(textLockManifest, cause, src.Version, src.Artifact, before.PushedBy)}
 	}
 	return m, src, criteria, nil
 }
@@ -184,12 +182,14 @@ func lockReadFailed(before stack.BeforeSession, name string, err error) error {
 // [withheldByPushedBy], and every changed check shows on the gate card where a member
 // approves. A version that another workflow pushed never runs.
 //
-// It stops with [textLockNone] when no version qualifies, [textLockSeveral] for several
-// artifacts of the type and none named main, and [textLockBroken], harness_invalid, for a
-// version of the workflow whose document cannot be read: a document that is not read
-// cannot be compared, and skipping it could run an earlier version that it replaces.
+// It stops with [textLockNone], harness_invalid, when no version qualifies,
+// [textLockSeveral] for several artifacts of the type and none named main, and
+// [textLockBroken], harness_invalid, for a version of the workflow whose document cannot be
+// read: a document that is not read cannot be compared, and skipping it could run an earlier
+// version that it replaces.
 func pinnedLock(ctx context.Context, client *runapi.Client, index *runapi.Index, before stack.BeforeSession, criteria int, name string) (stepSource, []byte, error) {
-	none := fmt.Errorf(textLockNone, before.PushedBy, before.Artifact, criteria, before.PinnedBy.Artifact, name)
+	none := &reasonError{code: string(contracts.EndCodeHarnessInvalid),
+		text: fmt.Sprintf(textLockNone, before.Artifact, criteria, before.PinnedBy.Artifact, name)}
 	var all []runapi.Artifact
 	for _, a := range index.Artifacts {
 		if a.Type == before.Artifact {
@@ -201,7 +201,7 @@ func pinnedLock(ctx context.Context, client *runapi.Client, index *runapi.Index,
 	}
 	chosen := slices.IndexFunc(all, func(a runapi.Artifact) bool { return a.Name == defaultName || len(all) == 1 })
 	if chosen < 0 {
-		return stepSource{}, nil, fmt.Errorf(textLockSeveral, before.PushedBy, before.Artifact, len(all), before.Artifact, name)
+		return stepSource{}, nil, fmt.Errorf(textLockSeveral, len(all), before.Artifact, name)
 	}
 	versions := slices.Clone(all[chosen].Versions)
 	slices.SortStableFunc(versions, func(a, b runapi.Version) int { return b.Number - a.Number })
@@ -212,7 +212,7 @@ func pinnedLock(ctx context.Context, client *runapi.Client, index *runapi.Index,
 		}
 		broken := func(what string) error {
 			return &reasonError{code: string(contracts.EndCodeHarnessInvalid),
-				text: fmt.Sprintf(textLockBroken, before.PushedBy, before.Artifact, v.Number, before.Artifact, what, name)}
+				text: fmt.Sprintf(textLockBroken, v.Number, before.Artifact, what, name)}
 		}
 		at := slices.IndexFunc(v.Files, func(f runapi.File) bool { return f.Filename == file })
 		switch {

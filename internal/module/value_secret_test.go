@@ -153,7 +153,7 @@ func TestAnEntryPathWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 		v     Variant
 		want  string
 	}{
-		{map[string]string{"AGENTS.md": "x\n"}, Variant{"skills": "../qak_x"}, "Set the skills directory of variant v to a directory inside the module.\n  Variant v of module core reads skills from " + accessKeyValuePhrase + ", which is not one."},
+		{map[string]string{"AGENTS.md": "x\n"}, Variant{"skills": "../qak_x"}, "Set the skills directory of variant v to a directory inside the module.\n  Variant v of module core reads skills from " + accessKeyValuePhrase + ", which is not a directory inside the module."},
 		{map[string]string{"skills/qak_s/x.md": "x\n"}, nil, "Add SKILL.md to the folder.\n  skills/" + accessKeyPhrase + " in module core has no SKILL.md and no skill below it."},
 		{map[string]string{"qrk_d/s/x.md": "x\n"}, Variant{"skills": "qrk_d"}, "Add SKILL.md to the folder.\n  " + runKeyPhrase + "/s in module core has no SKILL.md and no skill below it."},
 		{map[string]string{"hooks/qak_d/x.sh": "x\n"}, nil, "Move hooks/" + accessKeyPhrase + " out of the hooks directory of module core.\n  hooks/" + accessKeyPhrase + " is a directory, and a hook is one file.\n  A hook reads its helpers at $QORY_HARNESS_HOME/modules/core/<path>."},
@@ -260,8 +260,8 @@ func TestAManifestValueWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 		{"apiVersion: qak_v1\nname: core\n", "Set apiVersion to qory.dev/v1alpha1.\n  This qory reads qory.dev/v1alpha1, and apiVersion is " + accessKeyValuePhrase + ".\n  apiVersion is in {path}."},
 		{"apiVersion: v1\nname: core\n", "Set apiVersion to qory.dev/v1alpha1.\n  This qory reads qory.dev/v1alpha1, and apiVersion is \"v1\".\n  apiVersion is in {path}."},
 		{head + "env:\n  BIN: ../qak_x\n", "Set env.BIN to a path inside the module or an absolute path.\n  " + accessKeyValuePhrase + " is neither a path inside the module nor an absolute path."},
-		{head + "egress: [QRK_x.example]\n", "Set each egress entry to a lower-case host name or a *. suffix.\n  " + runKeyValuePhrase + " is not one, and an entry has no port, path, or scheme."},
-		{head + "egress: [Git.example]\n", "Set each egress entry to a lower-case host name or a *. suffix.\n  \"Git.example\" is not one, and an entry has no port, path, or scheme."},
+		{head + "egress: [QRK_x.example]\n", "Set each egress entry to a lower-case host name or a *. suffix.\n  The egress entry " + runKeyValuePhrase + " is not a lower-case host name or a *. suffix."},
+		{head + "egress: [Git.example]\n", "Set each egress entry to a lower-case host name or a *. suffix.\n  The egress entry \"Git.example\" is not a lower-case host name or a *. suffix."},
 		{head + "variants:\n  v: qak_x\n", "Set variants.v to a map of a kind to a directory.\n  yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str " + accessKeyValuePhrase + " into module.Variant"},
 		{head + "variants:\n  v: qrk_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA\n", "Set variants.v to a map of a kind to a directory.\n  yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str " + runKeyValuePhrase + " into module.Variant"},
 	} {

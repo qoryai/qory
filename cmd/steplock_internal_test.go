@@ -178,7 +178,7 @@ func TestAWorkItemWithNoVersionOfItsCriteriaHasNone(t *testing.T) {
 		}
 	}
 	_, err := noCriteria(t.Context(), serve(http.StatusForbidden, `{"error":{"code":"forbidden","message":"no"}}`), lockBefore, "verify")
-	if err == nil || !strings.HasPrefix(err.Error(), "Take the work item in again in Qory Apiary: reading the versions of check-lock failed, so the steps of verify did not run.") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Reading the versions of check-lock failed, so the steps of verify did not run.") {
 		t.Errorf("a failed read returned %v", err)
 	}
 	if none, err := noCriteria(t.Context(), serve(http.StatusNotFound, ""), lockBefore, "verify"); none || err != nil {
@@ -307,10 +307,9 @@ func TestALockOfTheCriteriaRunsWhenNoNewerOneCounts(t *testing.T) {
 
 // TestNoLockOfThePushingWorkflowStopsTheRun stops a run whose versions for the approved
 // criteria come from another workflow, a run with no workflow or a person, and a run whose
-// lock has no version at all, with the line that starts with its fix.
+// lock has no version at all, harness_invalid.
 func TestNoLockOfThePushingWorkflowStopsTheRun(t *testing.T) {
-	want := "Run the workflow write-checks so that it pushes check-lock for version 3 of check-criteria, then take the work item in again.\n" +
-		"  The workflow verify runs the steps of that version before its session, and the work item has no such version; the code is used"
+	want := "The work item has no check-lock for version 3 of check-criteria, which the workflow verify needs before its session; the code is used"
 	for name, versions := range map[string][]lockVersion{
 		"other writers": {{n: 1, writer: byOther, content: lockDoc(3, "a")}, {n: 2, writer: byNull, content: lockDoc(3, "b")},
 			{n: 3, writer: byPerson, content: lockDoc(3, "c")}},
@@ -319,7 +318,7 @@ func TestNoLockOfThePushingWorkflowStopsTheRun(t *testing.T) {
 	} {
 		api := newLockAPI(t, 3, versions)
 		_, _, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
-		if err == nil || err.Error() != want {
+		if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
 			t.Errorf("%s: %v, want\n%s", name, err, want)
 		}
 	}
@@ -340,8 +339,7 @@ func TestALockThatCannotBeReadStopsTheRun(t *testing.T) {
 	} {
 		api := newLockAPI(t, 3, []lockVersion{{n: 1, writer: byChecks, content: lockDoc(3, "earlier")}, c.v})
 		_, _, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
-		want := "Have the workflow write-checks push a version of check-lock that has its steps, then take the work item in again.\n" +
-			"  Version 2 of check-lock " + c.what + ", so the steps of verify did not run; the code is used"
+		want := "Version 2 of check-lock " + c.what + ", so the steps of verify did not run; the code is used"
 		if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
 			t.Errorf("%s: %v, want\n%s", name, err, want)
 		}
@@ -374,8 +372,7 @@ func TestSeveralLocksNoneMainStopTheRun(t *testing.T) {
 	versions := []lockVersion{{n: 1, writer: byChecks, content: lockDoc(3, "a")}}
 	api := newLockAPI(t, 3, versions, "first", "second")
 	_, _, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
-	want := "Have the workflow write-checks push check-lock under the name main, then take the work item in again.\n" +
-		"  The work item has 2 artifacts of check-lock and none is named main, so qory cannot tell which one has the steps of verify; the code is used"
+	want := "The work item has 2 artifacts of check-lock and none is named main, so qory cannot tell which one has the steps of verify; the code is used"
 	if err == nil || err.Error() != want {
 		t.Errorf("%v, want\n%s", err, want)
 	}
@@ -386,12 +383,12 @@ func TestSeveralLocksNoneMainStopTheRun(t *testing.T) {
 }
 
 // TestARefusedManifestStopsTheRun stops on a manifest that the reader refuses, with the
-// reader's fix first and the version on the last line, harness_invalid; a step's minutes
+// reader's cause, without its fix, first and the version on the last line, harness_invalid; a step's minutes
 // over the run's time limit is refused too.
 func TestARefusedManifestStopsTheRun(t *testing.T) {
 	api := newLockAPI(t, 3, []lockVersion{{n: 4, writer: byChecks, content: lockDoc(3, "a")}})
 	_, _, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, 2*time.Minute)
-	want := "Set minutes of step a to at most 2, the run's time limit.\n  The step has 5.\n" +
+	want := "minutes of step a is 5, and the run's time limit is 2.\n" +
 		"  The steps are in version 4 of check-lock, which the workflow write-checks pushed, so none of them ran; the code is used"
 	if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
 		t.Errorf("%v, want\n%s", err, want)
@@ -402,8 +399,7 @@ func TestARefusedManifestStopsTheRun(t *testing.T) {
 // one whose server has the artifacts off, with the line for such a run: no version can be
 // approved there.
 func TestARunThatCannotReadArtifactsStops(t *testing.T) {
-	want := "Run this workflow from a Qory Apiary that serves the work item's artifacts, then take the work item in again.\n" +
-		"  The workflow verify runs the steps of a version of check-lock before its session, and this run cannot read the work item's artifacts; the code is used"
+	want := "The workflow verify runs the steps of a version of check-lock before its session, and this run cannot read the work item's artifacts; the code is used"
 	off := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(off.Close)
 	offClient, err := runapi.New(off.URL+"/v1/runs/r", off.Client())

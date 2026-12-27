@@ -136,11 +136,11 @@ func TestTheExportsRowsPrintAPhraseForAValueWithASecret(t *testing.T) {
 func TestConfigRefusalsPrintAPhraseForASecret(t *testing.T) {
 	isolate(t)
 	for _, c := range []struct{ body, want string }{
-		{"harness: {runtime: [qak_r, qak_r]}\n", "List " + accessKeyPhrase + " once in harness.runtime.\n  harness.runtime lists it twice.\n  harness.runtime is in {path}."},
+		{"harness: {runtime: [qak_r, qak_r]}\n", "List " + accessKeyPhrase + " once in harness.runtime.\n  harness.runtime lists " + accessKeyPhrase + " twice.\n  harness.runtime is in {path}."},
 		{"harness: {update: qak_u}\n", "Set harness.update to always or never.\n  The value is " + accessKeyValue + ".\n  harness.update is in {path}."},
 		{"harness: {links: qrk_l}\n", "Set harness.links to checkout or none.\n  The value is " + runKeyValue + ".\n  harness.links is in {path}."},
 		{"git: {timeout: qak_t}\n", "Set git.timeout to a duration above zero, such as 10m.\n  The value is " + accessKeyValue + ".\n  git.timeout is in {path}."},
-		{"env: {QAK_X-1: v}\n", "Rename each variable in env to an environment variable name.\n  " + accessKeyPhrase + " is not one.\n  env is in {path}."},
+		{"env: {QAK_X-1: v}\n", "Rename each variable in env to an environment variable name.\n  " + accessKeyPhrase + " is not an environment variable name.\n  env is in {path}."},
 		{"harness: {tiers: {qak_tier: m}}\n", "Use one of the tiers light, balanced, and thinking.\n  " + accessKeyPhrase + " is not a tier.\n  The name is in harness.tiers." + accessKeyPhrase + ".\n  The file is {path}."},
 		{"harness: {tiers: {balanced: \"${qory:qak_x}\"}}\n", "Set harness.tiers.balanced to a model id.\n  " + accessKeyValue + " is a tier placeholder, which goes only in an agent's model.\n  harness.tiers.balanced is in {path}."},
 		{"worktree: {name: qak_w}\n", "Add {branch} to worktree.name.\n  worktree.name is " + accessKeyValue + ", and without {branch} two worktrees share one directory.\n  worktree.name is in {path}."},
@@ -153,7 +153,7 @@ func TestConfigRefusalsPrintAPhraseForASecret(t *testing.T) {
 		{"worktree: {link: [{from: /opt/qak_f, to: ../qrk_t}]}\n", "Set the to of the entry of worktree.link to a path inside the worktree.\n  worktree.link maps " + accessKeyValue + " to " + runKeyValue + ", which is not one.\n  worktree.link is in {path}."},
 		{"harness: {launch: {qak_rt: {command: \" \"}}}\n", "Set harness.launch." + accessKeyPhrase + ".command to the program, or remove it.\n  An empty command is no program. Leave it out for the runtime's program.\n  harness.launch." + accessKeyPhrase + " is in {path}."},
 		{"harness: {launch: {qak_rt: {args: [[]]}}}\n", "Set harness.launch." + accessKeyPhrase + ".args[0] to a word or a list of words.\n  The group is empty.\n  harness.launch." + accessKeyPhrase + " is in {path}."},
-		{"harness: {launch: {qak_rt: {env: {QRK_X-1: v}}}}\n", "Rename each variable in harness.launch." + accessKeyPhrase + ".env to an environment variable name.\n  " + runKeyPhrase + " is not one.\n  harness.launch." + accessKeyPhrase + " is in {path}."},
+		{"harness: {launch: {qak_rt: {env: {QRK_X-1: v}}}}\n", "Rename each variable in harness.launch." + accessKeyPhrase + ".env to an environment variable name.\n  " + runKeyPhrase + " is not an environment variable name.\n  harness.launch." + accessKeyPhrase + " is in {path}."},
 		{"harness: {launch: {qak_rt: {env: {QORY_HARNESS_HOME: v}}}}\n", "Remove QORY_HARNESS_HOME from harness.launch." + accessKeyPhrase + ".env.\n  Every launch sets it to the home.\n  harness.launch." + accessKeyPhrase + " is in {path}."},
 	} {
 		root := t.TempDir()

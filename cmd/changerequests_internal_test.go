@@ -494,8 +494,8 @@ func TestALinkLeftAfterTheReviewPlanStopsItsReads(t *testing.T) {
 
 // TestAFolderWithBothFileNamesOrALinkStopsTheRun is the folder of a change request whose start
 // commit has a qory.yaml and a harness.yaml, then one whose qory.yaml is a link: each read
-// stops as an input mistake, the first with the refusal of a folder that has both and the
-// folder's path, the second with the file's path and the change request.
+// stops as an input mistake, the first with the cause and the folder's path, and
+// harness_invalid, the second with the file's path and the change request.
 func TestAFolderWithBothFileNamesOrALinkStopsTheRun(t *testing.T) {
 	const dir = ".qory/change-requests/r-35"
 	read := func(t *testing.T, files map[string]string, links map[string]string) error {
@@ -524,7 +524,7 @@ func TestAFolderWithBothFileNamesOrALinkStopsTheRun(t *testing.T) {
 	}
 	const text = "harness:\n  extensions: {}\n"
 	err := read(t, map[string]string{"qory.yaml": text, "harness.yaml": text}, nil)
-	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "Remove qory.yaml or harness.yaml.") || !strings.Contains(err.Error(), dir+" at commit ") {
+	if err == nil || ExitCode(err) != ExitInput || endCodeOf(err) != "harness_invalid" || !strings.HasPrefix(err.Error(), dir+" at commit ") {
 		t.Errorf("both names: %v", err)
 	}
 	err = read(t, map[string]string{"settings.yaml": text}, map[string]string{"qory.yaml": "settings.yaml"})

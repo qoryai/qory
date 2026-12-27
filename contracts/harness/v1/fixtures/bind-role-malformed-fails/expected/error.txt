@@ -1,3 +1,4 @@
 Rename role ".coder" of bind.agents to one path segment.
+  The role name ".coder" in bind.agents is not one path segment.
   A path segment has no space, @, or leading dot.
   bind is in qory.yaml.

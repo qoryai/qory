@@ -20,7 +20,7 @@ func TestReadRefusesMCPValuesOfTheWrongType(t *testing.T) {
 		{`{"command": "x", "type": "grpc"}`, "Set type of the MCP server to stdio, http, or sse.\n  type is grpc." + file},
 		{`{"command": ""}`, "Set command of the MCP server to a non-empty string.\n  command is not a non-empty string." + file},
 		{`{"command": "x", "description": 3}`, "Set description of the MCP server to a string.\n  description is 3, which is not a string." + file},
-		{`{"command": "x"} trailing`, "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: invalid character 't' after top-level value"},
+		{`{"command": "x"} trailing`, "Write mcp/db.json in module core as one JSON object.\n  mcp/db.json in module core does not contain a JSON object: invalid character 't' after top-level value"},
 	} {
 		dir := tree(t, map[string]string{"mcp/db.json": c.body})
 		_, err := Read("core", dir, nil, "")
@@ -136,7 +136,7 @@ func TestReadNamesTheVariantDirectoryInItsMessages(t *testing.T) {
 	dir = tree(t, map[string]string{"codex/mcp/db.json": "[]\n", "qory-module.yaml": manifest})
 	m, _ = ReadManifest(dir)
 	_, err = Read("core", dir, m, "codex")
-	if err == nil || !strings.HasPrefix(err.Error(), "Write codex/mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Write codex/mcp/db.json in module core as one JSON object.\n  codex/mcp/db.json in module core does not contain a JSON object") {
 		t.Errorf("mcp: %v", err)
 	}
 }

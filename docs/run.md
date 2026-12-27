@@ -25,21 +25,48 @@ such as `qory run: composed 42 entries from 3 modules for claude`. `-f`/`--file`
 `--model`, `--effort`, `--tier` and `--tier-effort` mean what they mean on `qory harness compose`, and so do
 `qory.yaml` and `harness.yaml`. A compose that fails stops the run before the agent
 starts, with the exit status of `qory harness compose`. The run's record shows that the
-run failed with no session started (`no_session`), and qory prints the path of the run's
-record after the error line. Four stops of a run from a run code, right after the
-compose, close with their reason in place of `no_session`: `workflow_not_in_harness` (see
-[What the run takes from the response](#what-the-run-takes-from-the-response)),
-`read_needs_wall` or `read_needs_setup_outside` (see [Read workflows](#read-workflows)),
-or `write_needs_wall` for a run that may write and has no wall. A read run whose setup container was not removed stops after
-the setup and closes with `read_needs_setup_removed`. In a folder that is not a git
-working tree, `qory run` starts only with the home outside the folder, as `qory harness
-compose` composes only then.
+run failed before a session started, with `no_session` or another end code, and qory prints
+the path of the run's record after the error line. A run from a run code can also stop right
+after the compose, such as with `workflow_not_in_harness` (see
+[What the run takes from the response](#what-the-run-takes-from-the-response)), with
+`read_needs_wall` or `read_needs_setup_outside` (see [Read workflows](#read-workflows)), or
+with `write_needs_wall` for a run that may write and has no wall. A read run whose setup
+container was not removed stops after the setup and closes with `read_needs_setup_removed`.
+
+A run that Qory Apiary started, with a run code or a run key, shows the cause of a failed
+compose without the fix, since each member of the workspace reads it on the run page. On
+your machine, `qory run` prints both:
+
+```text
+Correct the YAML syntax of the file.
+  Line 1: did not find expected node content.
+  The file is qory-module.yaml.
+```
+
+The same stop of a run from a run code whose harness is hidden:
+
+```text
+the workspace's harness: Line 1: did not find expected node content.
+  The file is qory-module.yaml in the module tools; the code is used
+```
+
+Such a run closes with `harness_invalid` when the harness has a mistake, exit 2 or a
+collision, and when the source's host or the run's stack proxy returned an error that a new
+try does not change: no access, no such repository, or a host that no list of stack hosts
+contains. It closes with `no_session` when the source's host did not answer, when the run's
+stack proxy returned 407, and for an error of the machine, such as a full disk. A run that
+you start on a machine with `gateway.server.via` closes with the same codes, and prints the
+fix.
+
+In a folder that is not a git working tree, `qory run` starts only with the home outside the
+folder, as `qory harness compose` composes only then.
 
 A run that stops on one of qory run's own lines before a session joins also records the
 stop as a failed step of kind `host`, `start session <n>`, before the close. The step's log
-has the lines qory prints on stderr, so the run's record holds the cause that `no_session`
-cannot. A stop inside a step, such as the fetch, the compose, the image fetch or a setup
-command, has its line or its output in that step's log and gets no further step.
+has the lines qory prints on stderr, without `; the code is used`, so the run's record holds
+the cause that `no_session` cannot. A stop inside a step, such as the fetch, the compose, the
+image fetch or a setup command, has its line or its output in that step's log and gets no
+further step.
 
 A walled run, and any run with a run key, writes no harness into the folder it runs in. The harness goes into
 a home under `qory/homes` in your cache directory: `~/.cache/qory/homes/<name>-<hash>` on
@@ -314,20 +341,23 @@ qory run: fetched example-org/shop at 7aa0a0103d7f, base 0d62793fbf11, in 3.2s
 ```
 
 A fetch that fails stops the run before the agent starts, and the run's record shows it
-as failed with no session, `no_session`. The line starts with the fix: add a credential
-for a repository the host does not let the run read, check that the run's policy allows a
-host the gateway does not reach, or check a git source's URL and ref, that a list of the
-stack proxy contains its host, and, for a private repository, that the run configuration
-has a harness credential for it. qory exits 2 for a ref that the remote does not have
-and for a git source that is not https, and 1 for any other failed fetch:
+as failed. For a repository of the run, the end code is `no_session`, and the line starts
+with the fix: add a credential for a repository the host does not let the run read, or
+check that the run's policy allows a host the gateway does not reach. For a git source of
+the harness, the line is the cause, and the end code is `harness_invalid` when the host or
+the run's stack proxy returned an error that a new try does not change, except a 407. qory
+exits 2 for a ref that the remote does not have and for a git source that is not https, and 1
+for any other failed fetch:
 
-- `check that <url> has the branch, tag or commit <ref> and that gateway.stack_hosts in
-  the gateway's forager.yaml or the run configuration's stack_hosts lists <host>, and,
-  for a private repository, that the run configuration has a harness credential whose
-  hosts and paths include the repository. The fetch through the run's stack proxy
-  failed: <cause>`, for a git source of the harness
-- `run again: the run's stack proxy, through which qory fetches the run's harness, did
-  not open: <error>`, exit 1
+- `The fetch of <url> at <ref> through the run's stack proxy failed: <cause>`, `<url> has no
+  branch or tag <ref>` or `<url> is not an https URL; qory fetches git sources only over
+  https`, for a git source of the harness
+- `The run's stack proxy, through which qory fetches the run's harness, did not open:
+  <error>`, exit 1
+
+A run that you start on a machine with `gateway.server.via` prints the fix too, such as
+`check that <url> has the branch, tag or commit <ref> and that …` or `run again: the run's
+stack proxy, through which qory fetches the run's harness, did not open: <error>`.
 
 A run from a run code has used its one-use code by the time it fetches. In such a run, each
 line of a failed fetch of the run's repositories has `then take the work item in again in
@@ -3162,10 +3192,8 @@ These stop it after the redemption, exit 1. The code is used, so qory needs a ne
   codex runs no command by its name from a headless start, and the composed harness has
   no skill workflow-<workflow> or <workflow>; the code is used`, after the compose, for
   a workflow that is only a command on `codex`
-- `take the work item in again in Qory Apiary: the run's host proxy, through which qory
-  fetches the run's repositories, did not open: <error>; the code is used`, where a run
-  without a run code prints `run again: the run's host proxy, through which qory fetches
-  the run's code, did not open: <error>`
+- `The run's host proxy, through which qory fetches the run's repositories, did not open:
+  <error>; the code is used`, without `; the code is used` for a run given a run key
 
 #### The build of the target's image
 
@@ -3267,8 +3295,8 @@ the built image.
 
 The fetch for the build runs on the machine through the run's host proxy, which does not
 start without that CA bundle. The run then closes `failed` with `target_fetch_failed` and
-stops with `take the work item in again in Qory Apiary: the run's host proxy, through
-which qory fetches the run's repositories, did not open: install a CA bundle at …`.
+stops with `The run's host proxy, through which qory fetches the run's repositories, did not
+open: install a CA bundle at …`.
 
 The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
 the 30 minutes of the steps before the agent's start. The build's session, with the push
@@ -3678,42 +3706,34 @@ a run key. Such a run shows `the checkout's harness` or `the run's harness` in p
 `the workspace's harness`, and a module of the checkout's file `in the checkout's
 harness` or `in the run's harness`. A run given a run key has no `harness_hidden` and
 shows its addresses, so the fifth line applies to it. In place of the sixth, it prints
-`run again: the run's stack proxy, through which qory fetches the run's harness, did not
-open: <error>`:
+`The run's stack proxy, through which qory fetches the run's harness, did not open:
+<error>`. The first four have `<harness>: ` in front of them in a run whose harness is
+hidden:
 
-- `Remove the user name and password from the URL of the base of the checkout's harness.`,
-  with the line `The run's stack proxy sets the harness credentials of the run
-  configuration, so a source's URL needs none.` after it, exit 2, before the base is
+- `The URL of the base of the checkout's harness has a user name or a password, and it needs
+  none: the run's stack proxy sets the harness credentials.`, exit 2, before the base is
   fetched, for a checkout's file whose `extends` has a URL with a user part or an `@`
-  between `://` and the first `/` after it; `Correct the URL of the base of ….` and
-  `Write the host in the URL of the base of … in ASCII.` for the other two checks of a
-  module source below
-- `Remove the user name and password from the URL in the source of the module
-  <module>.`, with the lines `The run's stack proxy sets the harness credentials of the
-  run configuration, so a source's URL needs none.` and `The source of the module
+  between `://` and the first `/` after it; `qory could not read the URL of the base of ….`
+  and `The host in the URL of the base of … has a character outside ASCII, which git may map
+  to another, such as a fullwidth @ to @.` for the other two checks of a module source below
+- `The URL of the module <module> has a user name or a password, and it needs none: the
+  run's stack proxy sets the harness credentials.`, with the line `The source of the module
   <module> is in the base of the workspace's harness.` after it, exit 2, before any
   module is fetched, for a module source in the stack's file whose URL has a user part
-  or an `@` between `://` and the first `/` after it, and `the source of modules[<n>]`
-  for a module listed without a name
-- `Correct the URL in the source of the module <module>.`, with the lines `qory could
-  not read it as a URL.` and `The source of the module <module> is in the base of the
-  workspace's harness.` after it, exit 2, before any module is fetched
-- `Write the host in the source of the module <module> in ASCII.`, with the lines `Use
-  the xn-- form for an international name.`, `The host has a character outside ASCII,
-  which git may map to another, such as a fullwidth @ to @.` and `The source of the
-  module <module> is in the base of the workspace's harness.` after it, exit 2, before
+  or an `@` between `://` and the first `/` after it, and `modules[<n>]` in place of `the
+  module <module>` for a module listed without a name
+- `qory could not read the URL of the module <module>.`, with the same line after it, exit
+  2, before any module is fetched
+- `The host in the URL of the module <module> has a character outside ASCII, which git may
+  map to another, such as a fullwidth @ to @.`, with the same line after it, exit 2, before
   any module is fetched
-- `check that <url> has the branch, tag or commit <ref> and that gateway.stack_hosts in
-  the gateway's forager.yaml or the run configuration's stack_hosts lists <host>, and,
-  for a private repository, that the run configuration has a harness credential whose
-  hosts and paths include the repository. The fetch through the run's stack proxy
-  failed: <cause>`, when `harness_hidden` is
-  `false`: exit 2 when the repository has no branch or tag `<ref>`, with `<url> has no
-  branch or tag <ref>` as the cause, and exit 1 when the fetch failed, as it does for a
-  commit that the repository does not have
-- `take the work item in again in Qory Apiary: the run's stack proxy, through which qory
-  fetches <harness>, did not open: <error>; the code is used`, exit 1, where `<harness>`
-  is `the workspace's harness` or `the checkout's harness`
+- when `harness_hidden` is `false`, `<url> has no branch or tag <ref>`, exit 2, when the
+  repository has none, and `The fetch of <url> at <ref> through the run's stack proxy
+  failed: <cause>`, exit 1, when the fetch failed, as it does for a commit that the
+  repository does not have
+- `The run's stack proxy, through which qory fetches <harness>, did not open: <error>; the
+  code is used`, exit 1, where `<harness>` is `the workspace's harness` or `the checkout's
+  harness`
 - `check the run's folder <folder>: qory run could not write the workspace's harness
   there: <error>; the code is used`, exit 1
 
@@ -3722,14 +3742,17 @@ The stack file of a git base, the `qory.yaml` of the base's repository, and the
 the repository contains. When such a link leads outside the clone, qory stops with
 exit 2 before it reads the file, for a run from a run code and for any other run:
 
-- `Make the qory-stack.yaml link in the folder of <base> point inside its repository.`,
-  where `<base>` is `the base of the workspace's harness` or `the base of the checkout's
-  harness`, and `Make the qory-stack.yaml link in the base stack point inside the
-  repository.` with the line `extends is <url>#<ref>:<path>.` last when the harness is
-  shown
-- `Make the qory.yaml link at the root of <base> point inside its repository.`, and
-  `Make the qory.yaml link at the root of the base stack's repository point inside it.`
-  with the line `extends is <url>#<ref>:<path>.` last when the harness is shown
+- `Make the qory-stack.yaml link in the base stack point inside the repository.`, then
+  `The qory-stack.yaml of the base stack links outside its repository.` and `extends is
+  <url>#<ref>:<path>.`; a run that Qory Apiary started prints only the last two. When the
+  harness is hidden, the line is `<harness>: The qory-stack.yaml in the folder of <base>
+  links outside its repository; the code is used`, where `<base>` is `the base of the
+  workspace's harness` or `the base of the checkout's harness`
+- `Make the qory.yaml link at the root of the base stack's repository point inside it.`,
+  then `The qory.yaml at the root of the base stack's repository links outside it.` and the
+  same last line; a run that Qory Apiary started prints only the last two. When the harness is
+  hidden, the line is `<harness>: The qory.yaml at the root of <base> links outside its
+  repository; the code is used`
 - `the qory.yaml of the repository of <source> links outside its repository`, and
   `qory.yaml in <url> at <ref> links outside the repository` when the harness is shown
 
@@ -3761,46 +3784,33 @@ fetched, as [What `qory run` does](#what-qory-run-does) describes.
 These stop a run whose harness is hidden during the compose, each with the source by its
 phrase:
 
-- `add the host of <source> to gateway.stack_hosts in the gateway's forager.yaml or to
-  the stack_hosts of the run configuration that Qory Apiary sends, and, for a private
-  repository, a harness credential for <source> to that run configuration, then take
-  the work item in again: the fetch of <source> through the run's stack proxy failed:
-  <cause>; the code is used`, exit 1, where `<cause>` is the status the stack proxy or
-  the host returned, such as `the stack proxy returned 403, as it does for a
-  host that neither list of stack hosts contains, and for a host of the run
-  configuration's stack_hosts that the gateway's policy denies or has path rules for`,
-  or git's exit status
-- `take the work item in again in Qory Apiary: the run's stack proxy returned 407 Proxy
-  Authentication Required to the password Forager set for the run, so the fetch of
-  <source> failed; the code is used`, exit 1
-- `set the ref of <source> to a branch, tag or commit its repository has, then take the
-  work item in again in Qory Apiary: the repository of <source> has no branch or tag by
-  the ref it is set to; the code is used`, exit 2
-- `use an https URL for <source>, then take the work item in again.` on line 1, and
-  `A run from Qory Apiary fetches git sources only over https; the code is used` on
-  line 2, exit 2
-- `correct exports.dir in the qory.yaml of <source>, or set <source> to a ref whose
-  repository has the folder of <export>, then take the work item in again in Qory Apiary:
-  <source> exports <export> at a folder that is not there; the code is used`, exit 2
-- `set the path of the module <module> to a folder inside its repository, then take the
-  work item in again in Qory Apiary: the path is absolute, the repository's root, or
-  leads out of the repository; the code is used`, exit 2, for a module of the stack's
-  file or of the checkout's file. A module with no name shows as `modules[<i>]`. For the
-  `extends` of the checkout's file, the line starts with `set the path of the base of
-  <harness>`.
-- `correct <harness>, then take the work item in again in Qory Apiary: <text>; the code
-  is used`, for any other error of exit 2, where `<harness>` is the workspace's harness or
-  the checkout's harness. One such `<text>` is `module <module>: qory.yaml in <source>: Set the <stacks or
-  modules> directory of exports.dir to a path inside the repository.`, and on the next line
-  `exports.dir <stacks or modules> is not a directory inside the repository.`, for an
-  `exports.dir` that is absolute or leads out of its repository.
-- `fix the cause, then take the work item in again in Qory Apiary: <text>; the code is
-  used`, for any other error of any other exit status, which stays as it is
+- `The fetch of <source> through the run's stack proxy failed: <cause>; the code is used`,
+  exit 1, where `<cause>` is the status the stack proxy or the host returned, such as `the
+  stack proxy returned 403, as it does for a host that neither list of stack hosts contains,
+  and for a host of the run configuration's stack_hosts that the gateway's policy denies or
+  has path rules for`, or git's exit status
+- `The run's stack proxy returned 407 Proxy Authentication Required to the password Forager
+  set for the run, so the fetch of <source> failed; the code is used`, exit 1
+- `The repository of <source> has no branch or tag by the ref it is set to; the code is
+  used`, exit 2
+- `The URL of <source> is not an https URL; qory fetches git sources only over https; the
+  code is used`, exit 2
+- `<source> exports <export> at a folder that is not there; the code is used`, exit 2, with
+  the first letter in upper case
+- `The path of the module <module> is absolute, the repository's root, or leads out of the
+  repository; the code is used`, exit 2, for a module of the stack's file or of the
+  checkout's file. A module with no name shows as `modules[<i>]`. For the `extends` of the
+  checkout's file, the line starts with `The path of the base of <harness>`.
+- `<harness>: <cause>; the code is used`, for any other error of exit 2, where `<harness>` is
+  the workspace's harness or the checkout's harness. One such `<cause>` is `module <module>:
+  qory.yaml in <source>: exports.dir <stacks or modules> is not a directory inside the
+  repository`, for an `exports.dir` that is absolute or leads out of its repository.
+- `<cause>; the code is used`, for any other error of any other exit status, which stays as
+  it is
 
-Every other line of the compose starts with one of the last two texts, also when `<text>` starts
-with a fix, such as `check <source>: <cause>`. A final full stop of `<text>`
-is left out before the end. A line that already ends with `; the code is used` stays as it
-is. A collision prints its table and the stack lines that resolve it, with no such line.
+`<cause>` is the error without its fix line, and without its final full stop. A cause that
+already ends with `; the code is used` stays as it is. A collision prints its table, without
+the stack lines that resolve it, and no such line.
 
 When `harness_hidden` is `false`, the lines and errors show the addresses, as for any
 harness.
@@ -3816,8 +3826,7 @@ The copy follows these rules:
 
 - A link inside a module is copied as the file or directory it leads to.
 - A link that leads out of the module stops the run, exit 1, before the session starts,
-  with one of these errors, each after `fix the cause, then take the work item in again
-  in Qory Apiary: ` and with `; the code is used` as its end:
+  with one of these errors, each with `; the code is used` as its end:
   - `module <name>: Remove the link <path> or point it inside the module. It links to
     <target>, outside the module, and qory copies only the module's files into the
     home`, for a link to a file or directory outside the module;
@@ -4327,7 +4336,8 @@ without the keys of a stack that the file extends; `.` has the composed keys. qo
 folder's file with git once, before session 1, so a later session gets the same value, and a
 change in the folder does not count. qory checks the file as it checks the working folder's
 `qory.yaml`, and does not compose its harness. A file that does not pass stops the run before
-session 1, and so do a commit with both names and a file that is a link or more than 1 MiB.
+session 1 with `harness_invalid`, and so do a commit with both names and a file that is a
+link or more than 1 MiB.
 The refusal names the file, and the change request or the folder. The top-level `base_held` holds the merge of every folder. A scope check of a folder other than `.` reads that folder's `merge_start`,
 `unfinished_merge_commits` and `branch_base` as the top-level members, and gets `--folder
 <name>`. The next-session request
@@ -4814,9 +4824,9 @@ A run from a run code checks the `process.yaml` of each module that it fetched a
 `qory.yaml` of the module's repository lists under `exports.modules`, as every command that
 reads a checkout's `qory.yaml` checks it (see [A factory's
 process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml)). A file
-that does not pass stops the run after the compose, exit 2, with `qory run: correct <harness>,
-then take the work item in again in Qory Apiary: <refusal>; the code is used`, where
-`<harness>` is the workspace's harness or the checkout's harness. The refusal shows the file
+that does not pass stops the run after the compose, exit 2, with `<harness>: <cause>; the code
+is used`, where `<harness>` is the workspace's harness or the checkout's harness, and the end
+code `harness_invalid`. The cause shows the file
 as `process.yaml in the module <module>`, for a shown harness too. A fetched module that no
 `exports.modules` lists is not checked.
 
@@ -10055,27 +10065,25 @@ above).
 fix it; a failed read through the run API closes with `run_api_failed`, a failed read of
 the launch snapshot with `machine_setup_invalid`, and the others with `no_session`.
 
-- No version qualifies:
-  `Run the workflow <pushed_by> so that it pushes <artifact> for version <n> of <pinned_by.artifact>, then take the work item in again.`
-  with `The workflow <name> runs the steps of that version before its session, and the
-  work item has no such version` on line 2.
+- No version qualifies, `harness_invalid`:
+  `The work item has no <artifact> for version <n> of <pinned_by.artifact>, which the workflow <name> needs before its session`.
 - Several artifacts of the type and none named main:
-  `Have the workflow <pushed_by> push <artifact> under the name main, then take the work item in again.`
+  `The work item has <n> artifacts of <artifact> and none is named main, so qory cannot tell which one has the steps of <name>`.
 - A version of the workflow whose file qory cannot read, `harness_invalid`:
-  `Have the workflow <pushed_by> push a version of <artifact> that has its steps, then take the work item in again.`
-  with `Version <n> of <artifact> <what is wrong>, so the steps of <name> did not run` on line 2.
-- A manifest that breaks a rule of the schema, `harness_invalid`: the rule's fix line, with
-  `The steps are in version <n> of <artifact>, which the workflow <pushed_by> pushed, so none
-  of them ran` on the last line.
+  `Version <n> of <artifact> <what is wrong>, so the steps of <name> did not run`.
+- A manifest that breaks a rule of the schema, `harness_invalid`: the rule's cause, such as
+  `minutes of step build is 45, and the run's time limit is 30.`, with `The steps are in
+  version <n> of <artifact>, which the workflow <pushed_by> pushed, so none of them ran` on
+  the last line.
 - A run that cannot read the work item's artifacts:
-  `Run this workflow from a Qory Apiary that serves the work item's artifacts, then take the work item in again.`
+  `The workflow <name> runs the steps of a version of <artifact> before its session, and this run cannot read the work item's artifacts`.
 - A read of the versions through the run API that fails, `run_api_failed`:
-  `Take the work item in again in Qory Apiary: reading the versions of <artifact> failed, so the steps of <name> did not run.`
+  `Reading the versions of <artifact> failed, so the steps of <name> did not run.`
   with `Cause: ` and the cause on line 2.
 - A run with no repository:
   `Give the work item a repository to work on, then take the work item in again.`
 - A host proxy that does not open:
-  `take the work item in again in Qory Apiary: the run's host proxy, through which qory fetches the run's repositories, did not open: <error>`.
+  `The run's host proxy, through which qory fetches the run's repositories, did not open: <error>`.
 - A private git source that qory cannot make: `Fetch the repository again: the private
   git source of its steps failed.`, with the repository and the failed git step on line 2,
   or a line about the repository's `.git` folder.

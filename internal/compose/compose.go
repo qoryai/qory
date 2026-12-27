@@ -1388,7 +1388,7 @@ func checkResolved(res *Result, requires map[string]map[string][]Need, dropped m
 				cause = fmt.Sprintf("The exclude of module %s in %s leaves out %s.", shown(x.Listed), res.Stack.ConfigFile(), described(kind, to))
 			}
 			if items != "" {
-				cause += "\n  This list adds it:" + items
+				cause += "\n  This list adds " + described(kind, to) + ":" + items
 			}
 			lines = append(lines, fmt.Sprintf("%s%s.\n  %s", lead, remove, cause))
 			continue
@@ -1480,7 +1480,7 @@ func checkResolved(res *Result, requires map[string]map[string][]Need, dropped m
 func noMember(res *Result, e Entry, ref string) string {
 	file := exports.HidePath(e.In[ref])
 	if !baseModule(res, e.Module) || res.Base == nil {
-		return fmt.Sprintf("Fill %s, or remove the reference to it.\n  The group has no member.\n  The reference is in %s of module %s.", shown(ref), file, checkoutName(res, e.Module))
+		return fmt.Sprintf("Fill %s, or remove the reference to it.\n  The group %[1]s has no member.\n  The reference is in %s of module %s.", shown(ref), file, checkoutName(res, e.Module))
 	}
 	fix := fmt.Sprintf("Ask the base stack's maintainer to fill %s.", shownKey(ref))
 	if baseAllowsAgents(res) {
@@ -2011,7 +2011,7 @@ func mergeFile(res *Result, runtime, file, path, modName string, decided map[str
 		src = normalize(src).(map[string]any)
 	default:
 		return exports.Refuse(fmt.Sprintf("Rename the settings fragment of module %s to end in .json or .toml.", shown(modName)),
-			"The file is "+exports.HidePath(path)+".")
+			"A settings fragment ends in .json or .toml.", "The file is "+exports.HidePath(path)+".")
 	}
 	return mergeFragment(res, runtime, file, modName, src, decided, checkout)
 }

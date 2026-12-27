@@ -441,12 +441,15 @@ mark before the `---` of line 1 stays allowed.
 
 In a stack with a `review_group`, a skill, a command or an agent on Claude Code whose
 frontmatter does not pass the checks of this section stops the build. One refusal has every
-such part of a module, with the `exclude` that leaves them out and the edit of each:
+such part of a module, with the `exclude` that leaves them out, then the cause and the edit
+of each:
 
 ```
 Add these parts to the exclude of module acme-notes in qory.yaml.
-  The parts are {commands: [note], skills: [draft]}.
+  Module acme-notes has the parts {commands: [note], skills: [draft]}.
   The stack has a review session, and their frontmatter does not pass its checks.
+    commands/note: allowed-tools is not a list of Read, Grep and Glob, the only tools that a command may allow beside a review session.
+    skills/draft: The frontmatter has the key user-invocable, and beside a review session a skill may set only the keys name, description, argument-hint, paths, notes_for, license, version, compatibility and allowed-tools.
   Or, if you maintain the module, edit them:
     commands/note: Set allowed-tools to Read, Grep or Glob, or remove it.
     skills/draft: Remove the key user-invocable.
@@ -558,11 +561,12 @@ modules in the base stack's order. A harness picks the notes for a file in this 
 These stop the compose with exit 2:
 
 ```
-Write provides.agents.reviewers in module python as a list: it is a group role.
+Write provides.agents.reviewers in module python as a list.
+  provides.agents.reviewers in module python is one name, and reviewers is a group role.
 Declare agents/reviewers as many in module python, or remove it.
-  Module software-factory declares it many.
+  Module software-factory declares agents/reviewers as many.
 Fill agents/reviewers, or remove the reference to it.
-  The group has no member.
+  The group agents/reviewers has no member.
   The reference is in skills/review/SKILL.md of module software-factory.
 ```
 

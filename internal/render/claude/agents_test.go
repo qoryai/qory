@@ -141,36 +141,36 @@ func TestWithoutBashErrorsHideASecretInThePath(t *testing.T) {
 }
 
 // TestWithoutBashNamesTheCauseOfAMergeKeyAndATag checks the cause on line 2 of a merge key
-// and of a tagged key: each stops in a check that runs before the check of a plain word.
+// and of a tagged key, and the file on line 3: each stops in a check that runs before the check of a plain word.
 func TestWithoutBashNamesTheCauseOfAMergeKeyAndATag(t *testing.T) {
 	for name, c := range map[string]struct{ in, line2 string }{
-		"a merge key":  {"---\n<<: {disallowedTools: Bash}\n---\nBody.\n", "  the frontmatter has a merge key <<; write the keys out"},
-		"a tagged key": {"---\n!!str tools: Read\n---\nBody.\n", "  the key \"tools\" has a tag; remove the tag"},
+		"a merge key":  {"---\n<<: {disallowedTools: Bash}\n---\nBody.\n", "  the frontmatter has a merge key <<; write the keys out."},
+		"a tagged key": {"---\n!!str tools: Read\n---\nBody.\n", "  the key \"tools\" has a tag; remove the tag."},
 	} {
 		_, err := claude.WithoutBash([]byte(c.in), "agents/r.md", "r")
 		if err == nil {
 			t.Errorf("%s: no error", name)
 			continue
 		}
-		if lines := strings.Split(err.Error(), "\n"); len(lines) < 2 || lines[1] != c.line2 {
-			t.Errorf("%s: the error is %q, want line 2 %q", name, err, c.line2)
+		if lines := strings.Split(err.Error(), "\n"); len(lines) != 3 || lines[1] != c.line2 || lines[2] != "  The file is the reviewer agent agents/r.md." {
+			t.Errorf("%s: the error is %q, want line 2 %q and the file on line 3", name, err, c.line2)
 		}
 	}
 }
 
 // TestWithoutBashTakesOnlyTheReviewerKeys checks the allow-list of a reviewer: each
-// allowed key keeps its value, and any other key stops with the key on line 1 and the
-// allowed keys on line 2.
+// allowed key keeps its value, and any other key stops with the key on line 1, and the
+// file, the key and the allowed keys on line 2.
 func TestWithoutBashTakesOnlyTheReviewerKeys(t *testing.T) {
 	const in = "---\nname: r\ndescription: d\nmodel: example-model\neffort: high\nmaxTurns: 12\ncolor: blue\ntools: Read\ndisallowedTools: Edit\n---\nBody.\n"
 	const want = "---\nname: r\ndescription: d\ncolor: blue\neffort: high\nmaxTurns: 12\nmodel: example-model\ntools:\n  - Read\ndisallowedTools:\n  - Bash\n  - Agent\n  - Edit\n---\nBody.\n"
 	if got, err := claude.WithoutBash([]byte(in), "agents/r.md", "r"); err != nil || string(got) != want {
 		t.Errorf("the allowed keys: wrote\n%s\n(%v), want\n%s", got, err, want)
 	}
-	const line2 = "  A reviewer takes only the keys name, description, model, effort, maxTurns, color, tools and disallowedTools"
+	const line2 = ", and a reviewer takes only the keys name, description, model, effort, maxTurns, color, tools and disallowedTools"
 	for _, key := range []string{"permissionMode", "hooks", "mcpServers", "skills", "sandbox", "paths", "Tools", "_x"} {
 		_, err := claude.WithoutBash([]byte("---\nname: r\n"+key+": x\n---\nBody.\n"), "agents/r.md", "r")
-		want := "Remove the key " + key + " from the reviewer agent agents/r.md, then run again\n" + line2
+		want := "Remove the key " + key + " from the reviewer agent agents/r.md, then run again\n  The reviewer agent agents/r.md has the key " + key + line2
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: the error is %v, want\n%s", key, err, want)
 		}

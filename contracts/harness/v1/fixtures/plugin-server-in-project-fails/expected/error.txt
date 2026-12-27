@@ -1,4 +1,4 @@
 Add these parts to the exclude of module acme-notes in qory.yaml.
-  The parts are {mcp: [notes], settings: [claude/settings.json]}.
+  Module acme-notes has the parts {mcp: [notes], settings: [claude/settings.json]}.
   Module acme-notes ships mcp/notes, hooks in hooks/hooks.json.
   The base stack base@working-tree lets an extending module ship skills, agents, commands.

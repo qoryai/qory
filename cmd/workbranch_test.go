@@ -508,7 +508,7 @@ func TestARunStopsOnAVersionWithNoStart(t *testing.T) {
 			wants(t, out+err.Error(), line)
 			want := []cmd.StepEvent{
 				{Type: "step_started", Step: 1, Kind: "host", Name: "start session 1"},
-				{Type: "log", Step: 1, Line: "qory run: " + line + "\n"},
+				{Type: "log", Step: 1, Line: "qory run: " + strings.Replace(line, "; the code is used", "", 1) + "\n"},
 				{Type: "step_exited", Step: 1, State: "failed", ExitCode: 1},
 				{Type: "closed"},
 			}

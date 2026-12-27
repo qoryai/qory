@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qoryai/integrations/contracts"
+
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
@@ -50,42 +52,46 @@ type reasonError struct{ code, text string }
 
 func (e *reasonError) Error() string { return e.text }
 
-// textNoHostProxy is the line of a run whose host proxy did not open, with Forager's
-// error after it.
-const textNoHostProxy = "run again: the run's host proxy, through which qory fetches the run's code, did not open: %s"
-
-// textNoHostProxyFromCode is [textNoHostProxy] for a run from a run code. The code is
-// used by then, so the run starts again only from the new run code that taking the work
-// item in again makes, as for [textNoStackProxyFromCode].
-const textNoHostProxyFromCode = "take the work item in again in Qory Apiary: the run's host proxy, through which qory fetches the run's repositories, did not open: %s" + codeUsed
+// textNoHostProxy is the line of a dispatched run whose host proxy did not open, with
+// Forager's error after it; textNoHostProxyPerson is the one of a person's run through via.
+const (
+	textNoHostProxy       = "The run's host proxy, through which qory fetches the run's repositories, did not open: %s"
+	textNoHostProxyPerson = "run again: the run's host proxy, through which qory fetches the run's code, did not open: %s"
+)
 
 // noHostProxy is [textNoHostProxy] for err, HostProxy's error, made printable with every
-// URL's password and every secret hidden; [textNoHostProxyFromCode] for a run from a run
-// code, fromCode.
-func noHostProxy(err error, fromCode bool) error {
+// URL's password and every secret hidden, with the end [codeUsed] for a run from a run
+// code, fromCode; [textNoHostProxyPerson] for a run that is not dispatched.
+func noHostProxy(err error, dispatched, fromCode bool) error {
 	text := textNoHostProxy
-	if fromCode {
-		text = textNoHostProxyFromCode
+	switch {
+	case !dispatched:
+		text = textNoHostProxyPerson
+	case fromCode:
+		text += codeUsed
 	}
 	return fmt.Errorf(text, integration.Printable(exports.HideURLError(err).Error()))
 }
 
-// textNoStackProxy is the line of a run given a run key whose stack proxy did not open,
-// with the harness and Forager's error after it.
-const textNoStackProxy = "run again: the run's stack proxy, through which qory fetches %s, did not open: %s"
-
-// textNoStackProxyFromCode is [textNoStackProxy] for a run from a run code. The code is
-// used by then, so the run starts again only from the new run code that taking the work
-// item in again makes.
-const textNoStackProxyFromCode = "take the work item in again in Qory Apiary: the run's stack proxy, through which qory fetches %s, did not open: %s" + codeUsed
+// textNoStackProxy is the line of a dispatched run whose stack proxy did not open, with the
+// harness and Forager's error after it; textNoStackProxyPerson is the one of a person's run
+// through via.
+const (
+	textNoStackProxy       = "The run's stack proxy, through which qory fetches %s, did not open: %s"
+	textNoStackProxyPerson = "run again: the run's stack proxy, through which qory fetches %s, did not open: %s"
+)
 
 // noStackProxy is [textNoStackProxy] for harness, the harness as a text shows it, and
 // err, StackProxy's error, made printable with every URL's password and every secret
-// hidden; [textNoStackProxyFromCode] for a run from a run code, fromCode.
-func noStackProxy(harness string, err error, fromCode bool) error {
+// hidden, with the end [codeUsed] for a run from a run code, fromCode;
+// [textNoStackProxyPerson] for a run that is not dispatched.
+func noStackProxy(harness string, err error, dispatched, fromCode bool) error {
 	text := textNoStackProxy
-	if fromCode {
-		text = textNoStackProxyFromCode
+	switch {
+	case !dispatched:
+		text = textNoStackProxyPerson
+	case fromCode:
+		text += codeUsed
 	}
 	return fmt.Errorf(text, harness, integration.Printable(exports.HideURLError(err).Error()))
 }
@@ -142,31 +148,132 @@ func namedGit(h hostProxy, stderr io.Writer, n *source.Named) *source.Git {
 	}}
 }
 
-// usedLineError is the line of a stop of a compose in a run from a run code: text, with
-// the end [codeUsed]. It unwraps to the compose's error, so [ExitCode] reads its status.
-type usedLineError struct {
+// composeStop is the line of a stop of a compose in a run from Qory Apiary: text, the
+// cause alone in a dispatched run, since each member reads it on the run page. It unwraps
+// to the compose's error, so [ExitCode] reads its status. code is the end code the run
+// closes with, "" for none.
+type composeStop struct {
 	text string
+	code contracts.EndCode
 	err  error
 }
 
-func (e *usedLineError) Error() string { return e.text }
-func (e *usedLineError) Unwrap() error { return e.err }
+func (e *composeStop) Error() string { return e.text }
+func (e *composeStop) Unwrap() error { return e.err }
 
-// usedLine is the [usedLineError] of err with text as [source.Named.Hide] prints it.
-func usedLine(text string, n *source.Named, err error) error {
-	return &usedLineError{strings.TrimSuffix(n.Hide(text), ".") + codeUsed, err}
+// EndCode is code.
+func (e *composeStop) EndCode() contracts.EndCode { return e.code }
+
+// stopCompose is the [composeStop] of err with text. Its code is the one err has, that of a
+// [*reasonError] or the one [endCodeOf] reads, or else harness_invalid for a mistake in the
+// harness: an input error, a collision, and a fetch that got an answer, see
+// [proxygit.Answered]. A remote that did not answer, a 407 of the run's stack proxy and an
+// error of the machine have no code. When err has a [*runLineError] in it, the stop is one
+// too, so stderr prints text as the step's log does.
+func stopCompose(text string, err error) error {
+	code := endCodeOf(err)
+	var reason *reasonError
+	if errors.As(err, &reason) {
+		code = contracts.EndCode(reason.code)
+	}
+	if code == "" {
+		var fetch *source.FetchError
+		status := ExitCode(err)
+		if errors.As(err, &fetch) && proxygit.Answered(fetch.Output) && !passwordRefused.MatchString(fetch.Output) ||
+			status == ExitInput || status == ExitCollision {
+			code = contracts.EndCodeHarnessInvalid
+		}
+	}
+	stop := &composeStop{text, code, err}
+	if errors.As(err, new(*runLineError)) {
+		return &runLineError{stop}
+	}
+	return stop
 }
 
+// composeCause is the text of err, a compose's error, without the actions in it: a refusal
+// is a fix line and the cause on the indented lines after it, see [exports.Refusal], and
+// the text of an error may contain the one of an error under it. shown is an error's text as
+// the run shows it. An error with no indented line is its cause as it is.
+func composeCause(err error, shown func(error) string) string {
+	text := shown(err)
+	var under []error
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		under = []error{u.Unwrap()}
+	case interface{ Unwrap() []error }:
+		under = u.Unwrap()
+	}
+	fix, _, _ := strings.Cut(text, "\n")
+	hasFix := true
+	for _, e := range under {
+		if e == nil {
+			continue
+		}
+		part := shown(e)
+		at := strings.Index(text, part)
+		if at < 0 || part == "" {
+			continue
+		}
+		// The line of an error that starts with the one under it, or has it after a prefix, is
+		// no fix.
+		if at < len(fix) {
+			hasFix = false
+		}
+		text = text[:at] + composeCause(e, shown) + text[at+len(part):]
+	}
+	if !hasFix {
+		return text
+	}
+	return withoutFixes(text)
+}
+
+// withoutFixes is text, one refusal or several, without each fix line, an unindented line
+// with an indented one after it, and without the indented lines that belong to the fix. The
+// first cause line of each refusal loses its indent.
+func withoutFixes(text string) string {
+	lines := strings.Split(text, "\n")
+	var out []string
+	first, edits := false, false
+	for i, l := range lines {
+		indented := strings.HasPrefix(l, "  ")
+		// The rows of a module's edits are fixes too, see [compose.Refused].
+		edits = edits && strings.HasPrefix(l, "    ")
+		switch {
+		case edits:
+		case strings.HasPrefix(l, "  Or, if you maintain the module, edit them:"):
+			edits = true
+		case !indented && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "  "):
+			first = true
+		case indented && fixDetail.MatchString(l):
+		case indented && first:
+			out, first = append(out, strings.TrimLeft(l, " ")), false
+		default:
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		return text
+	}
+	return strings.Join(out, "\n")
+}
+
+// fixDetail matches an indented line of a refusal that belongs to its fix line: another
+// fix, or the name that [exports.Fit] shortened in the fix line.
+var fixDetail = regexp.MustCompile(`^  (You can also |The full name of \S+ is |The hidden (name|value) is |Use the xn-- form |` +
+	`For a worktree, use another folder name: |If the module is in a folder inside the repository, set path)`)
+
 // namedComposeError is err, a compose's error in a run whose harness addresses no text
-// shows, n, as the line qory run prints. Only a run from a run code has such a harness, so
-// the code is used and the fix of each line is a new take-in: a git source that is
-// not https and a ref a repository does not have, each an input error; a git source that
-// could not be fetched, a failure of the fetch, with its cause and no output of git; an
-// export whose folder its repository does not have and a source.path that is not inside
-// its repository; anything else as [hiddenComposeError] prints it. Every address and
-// every path of a source's folder is replaced by the source's name, as [source.Named.Hide]
-// replaces them. The compose fetched through the run's stack proxy.
+// shows, n, as the line qory run prints, a [composeStop]. Only a run from a run code has
+// such a harness, so each line ends with [codeUsed]: a git source that is not https and a
+// ref a repository does not have, each an input error; a git source that could not be
+// fetched, a failure of the fetch, with its cause and no output of git; an export whose
+// folder its repository does not have and a source.path that is not inside its repository;
+// anything else as [hiddenComposeError] prints it. Every address and every path of a
+// source's folder is replaced by the source's name, as [source.Named.Hide] replaces them.
+// The compose fetched through the run's stack proxy.
 func namedComposeError(err error, n *source.Named) error {
+	used := func(text string) string { return strings.TrimSuffix(n.Hide(text), ".") + codeUsed }
 	var scheme *source.SchemeError
 	var gone *source.GoneError
 	var fetch *source.FetchError
@@ -174,51 +281,69 @@ func namedComposeError(err error, n *source.Named) error {
 	var path *stack.SourcePathError
 	switch {
 	case errors.As(err, &scheme):
-		if scheme.Name == "" {
+		name := scheme.Name
+		if name == "" {
 			// A source the checks of a run given a run key stopped before its resolve, by
 			// its name: the file the error has can show the base by its address.
-			name, ok := n.Of(scheme.URL)
-			if !ok {
+			var ok bool
+			if name, ok = n.Of(scheme.URL); !ok {
 				name = "a source of " + n.Phrase()
 			}
-			scheme = &source.SchemeError{URL: scheme.URL, Name: name}
 		}
-		return &runLineError{input(errors.New(n.Hide(fmt.Sprintf("use an https URL for %s, then take the work item in again.\n  A run from Qory Apiary fetches git sources only over https", scheme.Name)) + codeUsed))}
+		return &runLineError{stopCompose(used(fmt.Sprintf(textNotHTTPS, "The URL of "+name)), input(err))}
 	case errors.As(err, &gone):
-		return &runLineError{input(fmt.Errorf("set the ref of %s to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: %w%s", gone.Name, n.HideError(gone), codeUsed))}
+		return &runLineError{stopCompose(used(upperFirst(gone.Error())), input(err))}
 	case errors.As(err, &fetch):
-		if m := connectStatus.FindStringSubmatch(fetch.Output); m != nil && m[1] == "407" {
-			return &runLineError{fmt.Errorf("take the work item in again in Qory Apiary: the run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of %s failed%s", fetch.Name, codeUsed)}
+		if passwordRefused.MatchString(fetch.Output) {
+			return &runLineError{stopCompose(used(fmt.Sprintf("The run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of %s failed", fetch.Name)), err)}
 		}
-		return &runLineError{fmt.Errorf("add the host of %s to gateway.stack_hosts in the gateway's forager.yaml or to the stack_hosts of the run configuration that Qory Apiary sends, and, for a private repository, a harness credential for %s to that run configuration, then take the work item in again: the fetch of %s through the run's stack proxy failed: %s%s", fetch.Name, fetch.Name, fetch.Name, namedFetchCause(fetch), codeUsed)}
+		return &runLineError{stopCompose(used(fmt.Sprintf(textFetchFailed, fetch.Name, namedFetchCause(fetch))), err)}
 	case errors.As(err, &export):
-		return usedLine(fmt.Sprintf("correct exports.dir in the qory.yaml of %[1]s, or set %[1]s to a ref whose repository has the folder of %[2]s, then take the work item in again in Qory Apiary: %[3]s", export.Where, export.Export, export), n, err)
+		return stopCompose(used(upperFirst(export.Error())), err)
 	case errors.As(err, &path):
 		what := "the base of " + n.Phrase()
 		if path.Module != "" {
 			what = "the module " + path.Module
 		}
-		return usedLine(fmt.Sprintf("set the path of %s to a folder inside its repository, then take the work item in again in Qory Apiary: the path is absolute, the repository's root, or leads out of the repository", what), n, err)
+		return stopCompose(used(fmt.Sprintf("The path of %s is absolute, the repository's root, or leads out of the repository", what)), err)
 	}
 	return hiddenComposeError(err, n)
 }
 
+// The causes of a compose's stop at a git source of the harness: one that is not https, and
+// one whose fetch failed.
+const (
+	textNotHTTPS    = "%s is not an https URL; qory fetches git sources only over https"
+	textFetchFailed = "The fetch of %s through the run's stack proxy failed: %s"
+)
+
 // hiddenComposeError is err, a compose's error in a run from a run code whose harness
-// addresses no text shows, n, with one of two starts and the end of a used code, whatever the
-// text is: the harness to correct for exit 2, and the cause to fix for any other status.
-// A line that has the end already and a collision that [printCollision] printed stay as
-// they are. The exit status does not change.
+// addresses no text shows, n: its cause, see [composeCause], after the harness for exit 2,
+// and the end of a used code. A cause that has the end already stays as it is, and so does a
+// collision that [printCollision] printed. The exit status does not change.
 func hiddenComposeError(err error, n *source.Named) error {
-	hidden := n.HideError(err)
-	text := hidden.Error()
-	switch {
-	case errors.Is(err, ErrReported), strings.HasSuffix(text, codeUsed):
-		return hidden
-	case ExitCode(err) == ExitInput:
-		return usedLine(fmt.Sprintf("correct %s, then take the work item in again in Qory Apiary: %s", n.Phrase(), text), n, err)
+	if errors.Is(err, ErrReported) {
+		return stopCompose(n.HideError(err).Error(), err)
 	}
-	return usedLine("fix the cause, then take the work item in again in Qory Apiary: "+text, n, err)
+	cause := composeCause(err, func(e error) string { return n.HideError(e).Error() })
+	if strings.HasSuffix(cause, codeUsed) {
+		return stopCompose(cause, err)
+	}
+	if ExitCode(err) == ExitInput {
+		return harnessStop(n.Phrase(), cause, err)
+	}
+	return stopCompose(strings.TrimSuffix(cause, ".")+codeUsed, err)
 }
+
+// harnessStop is the [composeStop] of err, an input error in a run from a run code, with
+// cause, for harness, the harness as a text shows it.
+func harnessStop(harness, cause string, err error) error {
+	return stopCompose(harness+": "+strings.TrimSuffix(cause, ".")+codeUsed, err)
+}
+
+// passwordRefused matches the lines of two versions of curl, in git's output, for a proxy
+// that returned 407 to the tunnel's CONNECT.
+var passwordRefused = regexp.MustCompile(`(CONNECT tunnel failed, response|Received HTTP code) 407\b`)
 
 // connectStatus and httpStatus match the status curl writes, in git's output, for a
 // response of the proxy to the tunnel's CONNECT, and for a response of the host;
@@ -300,28 +425,53 @@ func (l *namedLines) flush() {
 }
 
 // proxyComposeError is err, a compose's error in a run from Qory Apiary, as the line
-// qory run prints: a git source that is not https, as [source.HTTPSFix] words it, and a
-// ref the remote does not have, each an input error; a git source that could not be
-// fetched, a failure of the fetch; anything else as it is. p is the run's stack proxy,
-// whose password no line contains.
-func proxyComposeError(err error, p proxygit.Proxy) error {
+// qory run prints, a [composeStop]: a git source that is not https and a ref the remote does
+// not have, each an input error; a git source that could not be fetched, a failure of the
+// fetch; anything else as its cause, see [composeCause]. p is the run's stack proxy, whose
+// password no line contains. A run that is not dispatched, a person's through via, has the
+// fix in each line too, see [personsComposeError].
+func proxyComposeError(err error, p proxygit.Proxy, dispatched bool) error {
+	if !dispatched {
+		return personsComposeError(err, p)
+	}
 	var scheme *source.SchemeError
 	var gone *source.GoneError
 	var fetch *source.FetchError
 	switch {
 	case errors.As(err, &scheme):
-		return &runLineError{input(scheme)}
+		at := exports.URL(scheme.URL)
+		if scheme.File != "" {
+			at += " in " + scheme.File
+		}
+		return &runLineError{stopCompose(fmt.Sprintf(textNotHTTPS, at), input(err))}
+	case errors.As(err, &gone):
+		return &runLineError{stopCompose(fmt.Sprintf("%s has no branch or tag %s", exports.URL(gone.URL), exports.Value(gone.Ref, false)), input(err))}
+	case errors.As(err, &fetch):
+		at := exports.URL(fetch.URL) + " at " + exports.Value(fetch.Ref, false)
+		cause := exports.HideURLError(fetchLine(fetch, p)).Error()
+		return &runLineError{stopCompose(fmt.Sprintf(textFetchFailed, at, integration.Printable(cause)), err)}
+	case errors.Is(err, ErrReported):
+		return stopCompose(err.Error(), err)
+	}
+	return stopCompose(composeCause(err, error.Error), err)
+}
+
+// personsComposeError is [proxyComposeError] for the person who started the run: each line
+// has the fix and the cause, and the end code is the same.
+func personsComposeError(err error, p proxygit.Proxy) error {
+	var scheme *source.SchemeError
+	var gone *source.GoneError
+	var fetch *source.FetchError
+	switch {
+	case errors.As(err, &scheme):
+		return &runLineError{stopCompose(scheme.Error(), input(err))}
 	case errors.As(err, &gone):
 		cause := fmt.Errorf("%s has no branch or tag %s", exports.URL(gone.URL), exports.Value(gone.Ref, false))
-		return &runLineError{input(errors.New(checkSource(gone.URL, gone.Ref, cause)))}
+		return &runLineError{stopCompose(checkSource(gone.URL, gone.Ref, cause), input(err))}
 	case errors.As(err, &fetch):
-		line := firstGitLine(fetch.Output)
-		if line == "" && fetch.Err != nil {
-			line = fetch.Err.Error()
-		}
-		return &runLineError{errors.New(checkSource(fetch.URL, fetch.Ref, errors.New(proxygit.Hide(line, &p))))}
+		return &runLineError{stopCompose(checkSource(fetch.URL, fetch.Ref, fetchLine(fetch, p)), err)}
 	}
-	return err
+	return stopCompose(err.Error(), err)
 }
 
 // checkSource is the line for a git source, src at ref, that the fetch through the run's
@@ -334,6 +484,16 @@ func checkSource(src, ref string, cause error) string {
 	}
 	return fmt.Sprintf("check that %s has the branch, tag or commit %s and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists %s, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: %s",
 		exports.URL(src), exports.Value(ref, false), host, integration.Printable(exports.HideURLError(cause).Error()))
+}
+
+// fetchLine is the first line of git's output of fetch, or its error when git wrote none,
+// with the password of p, the run's stack proxy, hidden.
+func fetchLine(fetch *source.FetchError, p proxygit.Proxy) error {
+	line := firstGitLine(fetch.Output)
+	if line == "" && fetch.Err != nil {
+		line = fetch.Err.Error()
+	}
+	return errors.New(proxygit.Hide(line, &p))
 }
 
 // firstGitLine is the first line of git's output with text in it, trimmed.

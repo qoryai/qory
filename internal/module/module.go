@@ -335,13 +335,14 @@ func readRequirement(item map[string]yaml.Node, i int) (entry string, needs []st
 			}
 			if entry != "" {
 				return "", nil, refuse(fmt.Sprintf("Remove one of the two entries from %s.", at),
-					"An item selects one entry, as skill: <name>, and lists what it needs under "+kinds+".")
+					at+" selects two entries.")
 			}
 			entry = kind + "/" + name
 			continue
 		}
 		if !isKind(k) {
 			return "", nil, refuse(fmt.Sprintf("Remove the key %s from %s.", accesskey.ShownName(k, true), at),
+				fmt.Sprintf("%s has the unknown key %s.", at, accesskey.ShownName(k, true)),
 				"An item selects its entry as skill, agent, command, output-style, hook, mcp, or file, and lists what it needs under "+kinds+".")
 		}
 		var names []string
@@ -359,12 +360,11 @@ func readRequirement(item map[string]yaml.Node, i int) (entry string, needs []st
 	}
 	if entry == "" {
 		return "", nil, refuse(fmt.Sprintf("Select an entry in %s, as skill: <name>.", at),
-			"An item selects one entry, as skill: <name>, and lists what it needs under "+kinds+".")
+			at+" selects no entry.")
 	}
 	if len(needs) == 0 {
 		return "", nil, refuse(fmt.Sprintf("List what the entry needs in %s.", at),
-			"Use "+strings.Replace(kinds, "and files", "or files", 1)+".",
-			fmt.Sprintf("%s lists nothing the entry needs.", at))
+			fmt.Sprintf("%s lists nothing the entry needs. The kinds are %s.", at, kinds))
 	}
 	sort.Strings(needs)
 	return entry, needs, nil
@@ -467,7 +467,7 @@ func readManifest(dir string, read func(name string) ([]byte, error)) (*Manifest
 	switch _, refused := err.(*exports.Refusal); {
 	case !exports.IsModule(func(name string) bool { return !missing[name] }):
 		return nil, exports.Refuse("Add "+ManifestName+" or "+exports.PluginFileName+" to the module's folder.",
-			exports.HidePath(dir)+" has neither, and one of them defines the module's name.",
+			exports.HidePath(dir)+" has no "+ManifestName+" and no "+exports.PluginFileName+", and one of them defines the module's name.",
 			"If the module is in a folder inside the repository, set path of its source to that folder.")
 	case missing[exports.PluginFileName]:
 		return parseManifest(dir, own, ownErr, nil)
@@ -567,13 +567,13 @@ func parseManifest(dir string, data []byte, err error, plugin *Manifest) (*Manif
 	m := &Manifest{APIVersion: current, Name: raw.Name, Description: raw.Description}
 	switch {
 	case plugin != nil && raw.Name != "":
-		return nil, refuse("Remove name from "+ManifestName+".", exports.PluginFileName+" defines the module's name.")
+		return nil, refuse("Remove name from "+ManifestName+".", ManifestName+" has a name, and "+exports.PluginFileName+" defines the module's name.")
 	case plugin != nil && raw.Description != "":
-		return nil, refuse("Remove description from "+ManifestName+".", exports.PluginFileName+" defines the module's description.")
+		return nil, refuse("Remove description from "+ManifestName+".", ManifestName+" has a description, and "+exports.PluginFileName+" defines the module's description.")
 	case plugin != nil:
 		m.Plugin, m.Name, m.Description, m.unread = true, plugin.Name, plugin.Description, plugin.unread
 	case raw.Name == "":
-		return nil, refuse("Add name to "+ManifestName+".", "A manifest defines the module's name.")
+		return nil, refuse("Add name to "+ManifestName+".", "The manifest has no name.")
 	}
 	if current != raw.APIVersion {
 		m.RetiredAPIVersion = raw.APIVersion
@@ -626,7 +626,7 @@ func parseManifest(dir string, data []byte, err error, plugin *Manifest) (*Manif
 		for _, host := range *raw.Egress {
 			if !EgressHost.MatchString(host) {
 				return nil, refuse("Set each egress entry to a lower-case host name or a *. suffix.",
-					fmt.Sprintf("%s is not one, and an entry has no port, path, or scheme.", exports.Value(host, true)))
+					fmt.Sprintf("The egress entry %s is not a lower-case host name or a *. suffix.", exports.Value(host, true)))
 			}
 			if !slices.Contains(m.Egress, host) {
 				m.Egress = append(m.Egress, host)
@@ -645,7 +645,7 @@ func parseManifest(dir string, data []byte, err error, plugin *Manifest) (*Manif
 	}
 	for i, node := range raw.Fetch {
 		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || node.Value == "" {
-			return nil, refuse(fmt.Sprintf("Set fetch[%d] to a command line, quoted when it reads as a number or a boolean.", i), "The item is not a string, or it is empty.")
+			return nil, refuse(fmt.Sprintf("Set fetch[%d] to a command line, quoted when it reads as a number or a boolean.", i), fmt.Sprintf("fetch[%d] is not a string, or it is empty.", i))
 		}
 		m.Fetch = append(m.Fetch, node.Value)
 	}
@@ -658,13 +658,13 @@ func parseManifest(dir string, data []byte, err error, plugin *Manifest) (*Manif
 		}
 		if node.Kind != yaml.SequenceNode || len(words) == 0 || len(words) != len(node.Content) {
 			return nil, refuse(fmt.Sprintf("Set read_denied_commands[%d] to a list of words, such as [git, push].", i),
-				"Each word is a non-empty string, quoted when it reads as a number or a boolean.")
+				fmt.Sprintf("read_denied_commands[%d] is not a list of words, or a word is empty or not a string.", i))
 		}
 		m.ReadDeniedCommands = append(m.ReadDeniedCommands, words)
 	}
 	for i, node := range raw.GeneratedFolders {
 		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || !folderName.MatchString(node.Value) {
-			return nil, refuse(fmt.Sprintf("Set generated_folders[%d] to a folder name of letters, digits, ., _ and -, quoted when it reads as a number or a boolean.", i), "The item is not a string, has another character, or has only dots.")
+			return nil, refuse(fmt.Sprintf("Set generated_folders[%d] to a folder name of letters, digits, ., _ and -, quoted when it reads as a number or a boolean.", i), fmt.Sprintf("generated_folders[%d] is not a string, has a character other than a letter, a digit, ., _ and -, or has only dots.", i))
 		}
 		m.GeneratedFolders = append(m.GeneratedFolders, node.Value)
 	}
@@ -736,23 +736,24 @@ func readPushChecks(path string, items []rawPushCheck) ([]PushCheck, error) {
 			return nil, refuse(fmt.Sprintf("Set push_checks[%d].type to an artifact type.", i), typeRule, "The value is "+exports.Value(item.Type, true)+".")
 		}
 		if seen[item.Type] {
-			return nil, refuse(fmt.Sprintf("Remove one of the two push checks for %s.", item.Type), "A module has one check per type.")
+			return nil, refuse(fmt.Sprintf("Remove one of the two push checks for %s.", item.Type), fmt.Sprintf("push_checks has two checks for %s.", item.Type))
 		}
 		seen[item.Type] = true
 		if len(item.Command) == 0 {
-			return nil, refuse(fmt.Sprintf("Set push_checks[%d].command to the program's path inside the module, then its arguments.", i), "The list is empty.")
+			return nil, refuse(fmt.Sprintf("Set push_checks[%d].command to the program's path inside the module, then its arguments.", i), fmt.Sprintf("push_checks[%d].command is empty.", i))
 		}
 		words := make([]string, len(item.Command))
 		for j, node := range item.Command {
 			if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
-				return nil, refuse(fmt.Sprintf("Set push_checks[%d].command[%d] to a string, quoted when it reads as a number or a boolean.", i, j), "The item is not a string.")
+				return nil, refuse(fmt.Sprintf("Set push_checks[%d].command[%d] to a string, quoted when it reads as a number or a boolean.", i, j), fmt.Sprintf("push_checks[%d].command[%d] is not a string.", i, j))
 			}
 			words[j] = node.Value
 		}
 		// No .. part at all, as the schema has it, though a/../b would stay inside.
 		program, ok := InsideModule(words[0])
 		if !ok || slices.Contains(strings.Split(filepath.ToSlash(words[0]), "/"), "..") {
-			return nil, refuse(fmt.Sprintf("Set the first item of push_checks[%d].command to a path inside the module.", i), exports.Value(words[0], true)+" is not one.")
+			return nil, refuse(fmt.Sprintf("Set the first item of push_checks[%d].command to a path inside the module.", i),
+				fmt.Sprintf("The first item of push_checks[%d].command, %s, is not a path inside the module.", i, exports.Value(words[0], true)))
 		}
 		command := append([]string{program}, words[1:]...)
 		var reads []string
@@ -761,7 +762,7 @@ func readPushChecks(path string, items []rawPushCheck) ([]PushCheck, error) {
 				return nil, refuse(fmt.Sprintf("Set push_checks[%d].reads[%d] to an artifact type.", i, j), typeRule, "The value is "+exports.Value(node.Value, true)+".")
 			}
 			if slices.Contains(reads, node.Value) {
-				return nil, refuse(fmt.Sprintf("Remove one of the two items %s from push_checks[%d].reads.", node.Value, i), "A type is listed once.")
+				return nil, refuse(fmt.Sprintf("Remove one of the two items %s from push_checks[%d].reads.", node.Value, i), fmt.Sprintf("push_checks[%d].reads lists %s twice.", i, node.Value))
 			}
 			reads = append(reads, node.Value)
 		}
@@ -781,18 +782,19 @@ func readSubmitProgram(path string, item *rawSubmitProgram) (*SubmitProgram, err
 		return exports.Refuse(fix, append(lines, "The manifest is "+path+".")...)
 	}
 	if len(item.Command) == 0 {
-		return nil, refuse("Set submit_program.command to the program's path inside the module, then its arguments.", "The list is empty.")
+		return nil, refuse("Set submit_program.command to the program's path inside the module, then its arguments.", "submit_program.command is empty.")
 	}
 	words := make([]string, len(item.Command))
 	for i, node := range item.Command {
 		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
-			return nil, refuse(fmt.Sprintf("Set submit_program.command[%d] to a string, quoted when it reads as a number or a boolean.", i), "The item is not a string.")
+			return nil, refuse(fmt.Sprintf("Set submit_program.command[%d] to a string, quoted when it reads as a number or a boolean.", i), fmt.Sprintf("submit_program.command[%d] is not a string.", i))
 		}
 		words[i] = node.Value
 	}
 	program, ok := InsideModule(words[0])
 	if !ok || slices.Contains(strings.Split(filepath.ToSlash(words[0]), "/"), "..") {
-		return nil, refuse("Set the first item of submit_program.command to a path inside the module.", exports.Value(words[0], true)+" is not one.")
+		return nil, refuse("Set the first item of submit_program.command to a path inside the module.",
+			"The first item of submit_program.command, "+exports.Value(words[0], true)+", is not a path inside the module.")
 	}
 	return &SubmitProgram{Command: append([]string{program}, words[1:]...)}, nil
 }
@@ -811,7 +813,7 @@ func readScopeChecks(path string, node *yaml.Node) (map[string][]string, error) 
 	}
 	const typeRule = "An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes."
 	if node.Kind != yaml.MappingNode {
-		return nil, refuse("Set scope_checks to a map from an artifact type to a command.", "The value is not a map.")
+		return nil, refuse("Set scope_checks to a map from an artifact type to a command.", "scope_checks is not a map.")
 	}
 	out := map[string][]string{}
 	for i := 0; i+1 < len(node.Content); i += 2 {
@@ -821,11 +823,11 @@ func readScopeChecks(path string, node *yaml.Node) (map[string][]string, error) 
 		}
 		typ := key.Value
 		if _, dup := out[typ]; dup {
-			return nil, refuse(fmt.Sprintf("Remove one of the two scope_checks keys for %s.", typ), "A manifest has one command per type.")
+			return nil, refuse(fmt.Sprintf("Remove one of the two scope_checks keys for %s.", typ), fmt.Sprintf("scope_checks has two keys for %s.", typ))
 		}
 		at := "scope_checks." + typ
 		if command.Kind != yaml.SequenceNode || len(command.Content) == 0 {
-			return nil, refuse(fmt.Sprintf("Set %s to the program's path inside the module, then its arguments.", at), "The value is not a list, or the list is empty.")
+			return nil, refuse(fmt.Sprintf("Set %s to the program's path inside the module, then its arguments.", at), at+" is not a list, or it is empty.")
 		}
 		words := make([]string, len(command.Content))
 		for k, word := range command.Content {
@@ -833,14 +835,15 @@ func readScopeChecks(path string, node *yaml.Node) (map[string][]string, error) 
 				return nil, refuse("Give each plan type of scope_checks one command, a list of strings, not a list of lists.", fmt.Sprintf("%s[%d] is a list.", at, k))
 			}
 			if word.Kind != yaml.ScalarNode || word.Tag != "!!str" {
-				return nil, refuse(fmt.Sprintf("Set %s[%d] to a string, quoted when it reads as a number or a boolean.", at, k), "The item is not a string.")
+				return nil, refuse(fmt.Sprintf("Set %s[%d] to a string, quoted when it reads as a number or a boolean.", at, k), fmt.Sprintf("%s[%d] is not a string.", at, k))
 			}
 			words[k] = word.Value
 		}
 		// No .. part at all, as the schema has it, though a/../b would stay inside.
 		program, ok := InsideModule(words[0])
 		if !ok || slices.Contains(strings.Split(filepath.ToSlash(words[0]), "/"), "..") {
-			return nil, refuse(fmt.Sprintf("Set the first item of %s to a path inside the module.", at), exports.Value(words[0], true)+" is not one.")
+			return nil, refuse(fmt.Sprintf("Set the first item of %s to a path inside the module.", at),
+				fmt.Sprintf("The first item of %s, %s, is not a path inside the module.", at, exports.Value(words[0], true)))
 		}
 		out[typ] = append([]string{program}, words[1:]...)
 	}
@@ -971,12 +974,13 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 		for kind, sub := range m.Variants[variant] {
 			if _, ok := dirs[kind]; !ok {
 				return nil, exports.Refuse(fmt.Sprintf("Remove %s from variant %s of module %s.", accesskey.ShownName(kind, true), accesskey.ShownName(variant, false), shown),
+					fmt.Sprintf("Variant %s of module %s sets a directory of %s.", accesskey.ShownName(variant, false), shown, accesskey.ShownName(kind, true)),
 					"A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files.")
 			}
 			clean := filepath.Clean(sub)
 			if sub == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 				return nil, exports.Refuse(fmt.Sprintf("Set the %s directory of variant %s to a directory inside the module.", kind, accesskey.ShownName(variant, false)),
-					fmt.Sprintf("Variant %s of module %s reads %s from %s, which is not one.", accesskey.ShownName(variant, false), shown, kind, exports.Value(sub, true)))
+					fmt.Sprintf("Variant %s of module %s reads %s from %s, which is not a directory inside the module.", accesskey.ShownName(variant, false), shown, kind, exports.Value(sub, true)))
 			}
 			dirs[kind] = clean
 		}
@@ -1463,14 +1467,15 @@ func fits(line string) bool {
 }
 
 // jsonObjectRefusal is the refusal of the MCP server file, a path in the module as a
-// message prints it, whose content is no JSON object. The path moves to the second line
-// when it would push the first past 98 characters.
-func jsonObjectRefusal(file, cause string) error {
+// message prints it, whose content is no JSON object, for the reason why, a phrase that
+// follows the path. The first line leaves the path out when it would push the line past 98
+// characters.
+func jsonObjectRefusal(file, why string) error {
 	fix := fmt.Sprintf("Write %s in %s as one JSON object.", file, exports.ModulePlace)
 	if !fits(fix) {
-		return exports.Refuse("Write the MCP server file in "+exports.ModulePlace+" as one JSON object.", "The file is "+file+".", cause)
+		fix = "Write the MCP server file in " + exports.ModulePlace + " as one JSON object."
 	}
-	return exports.Refuse(fix, cause)
+	return exports.Refuse(fix, file+" in "+exports.ModulePlace+" "+why)
 }
 
 // checkGroup returns the stop for the folder at path, with no SKILL.md, printed as at, when
@@ -1787,10 +1792,10 @@ func readMCP(rel, dir string, readFile func(string) ([]byte, error)) ([]Entry, m
 		file := filepath.ToSlash(filepath.Join(rel, accesskey.ShownName(strings.TrimSuffix(it.Name(), ".json"), false)+".json"))
 		var server map[string]any
 		if err := json.Unmarshal(data, &server); err != nil {
-			return nil, nil, jsonObjectRefusal(file, "The file does not contain a JSON object: "+exports.HideValueError(err, "").Error())
+			return nil, nil, jsonObjectRefusal(file, "does not contain a JSON object: "+exports.HideValueError(err, "").Error())
 		}
 		if server == nil {
-			return nil, nil, jsonObjectRefusal(file, "The file contains null, which is no JSON object.")
+			return nil, nil, jsonObjectRefusal(file, "contains null, which is no JSON object.")
 		}
 		if fix, cause := CheckServer(server); fix != "" {
 			return nil, nil, exports.Refuse(fix, cause, "The file is "+file+" in "+exports.ModulePlace+".")
@@ -1814,20 +1819,20 @@ func readMCP(rel, dir string, readFile func(string) ([]byte, error)) ([]Entry, m
 // [shownJSON] prints it.
 func CheckServer(server map[string]any) (fix, cause string) {
 	if server == nil {
-		return "Set the MCP server to a JSON object.", "The server is another value."
+		return "Set the MCP server to a JSON object.", "The MCP server is not a JSON object."
 	}
 	for k := range server {
 		if !serverKeys[k] {
-			return "Remove the key " + accesskey.ShownName(k, true) + " from the MCP server file.", "An MCP server has only type, command, args, env, url, headers, and description."
+			return "Remove the key " + accesskey.ShownName(k, true) + " from the MCP server file.", "The MCP server has the unknown key " + accesskey.ShownName(k, true) + ". A server has only type, command, args, env, url, headers, and description."
 		}
 	}
 	command, hasCommand := server["command"]
 	url, hasURL := server["url"]
 	switch {
 	case hasCommand && hasURL:
-		return "Remove command or url from the MCP server file.", "A server sets one of them, and the file sets both."
+		return "Remove command or url from the MCP server file.", "The MCP server sets both command and url, and a server sets one of them."
 	case !hasCommand && !hasURL:
-		return "Add command or url to the MCP server file.", "A server sets one of them, and the file sets neither."
+		return "Add command or url to the MCP server file.", "The MCP server sets neither command nor url, and a server sets one of them."
 	case hasCommand && !nonEmptyString(command):
 		return "Set command of the MCP server to a non-empty string.", "command is not a non-empty string."
 	case hasURL && !nonEmptyString(url):

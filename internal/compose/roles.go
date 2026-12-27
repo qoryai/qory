@@ -92,7 +92,7 @@ func setRoles(p *stack.Stack, opened []openedModule, dropped func(o openedModule
 		for _, role := range sortedKeys(p.BaseBind.One[kind]) {
 			key := kind + "/" + role
 			if declared[key] != "" {
-				if err := wrong("Write bind.%s.%s in the base stack as a list.\n  It is a group role.", shown(kind), shown(role)); err != nil {
+				if err := wrong("Write bind.%s.%s in the base stack as a list.\n  bind.%[1]s.%[2]s in the base stack is one name, and %[2]s is a group role.", shown(kind), shown(role)); err != nil {
 					return nil, nil, err
 				}
 				continue
@@ -115,7 +115,7 @@ func setRoles(p *stack.Stack, opened []openedModule, dropped func(o openedModule
 			for _, role := range sortedKeys(o.m.Provides.One[kind]) {
 				key, name := kind+"/"+role, o.m.Provides.One[kind][role]
 				if declared[key] != "" {
-					if err := wrong("Write provides.%s.%s in module %s as a list: it is a group role.", shown(kind), shown(role), shown(o.m.Name)); err != nil {
+					if err := wrong("Write provides.%s.%s in module %s as a list.\n  provides.%[1]s.%[2]s in module %[3]s is one name, and %[2]s is a group role.", shown(kind), shown(role), shown(o.m.Name)); err != nil {
 						return nil, nil, err
 					}
 					continue
@@ -159,7 +159,7 @@ func setRoles(p *stack.Stack, opened []openedModule, dropped func(o openedModule
 		for _, role := range sortedKeys(p.Bind.One[kind]) {
 			key := kind + "/" + role
 			if declared[key] != "" {
-				if err := wrong("Write bind.%s.%s in %s as a list.\n  It is a group role.", shown(kind), shown(role), file); err != nil {
+				if err := wrong("Write bind.%s.%s in %s as a list.\n  bind.%[1]s.%[2]s in %[3]s is one name, and %[2]s is a group role.", shown(kind), shown(role), file); err != nil {
 					return nil, nil, err
 				}
 				continue
@@ -257,7 +257,7 @@ func groupRoles(opened []openedModule) (map[string]string, error) {
 			for _, role := range sortedKeys(o.m.Roles[kind]) {
 				key := kind + "/" + role
 				if by := out[key]; by != "" && o.m.Roles[kind][role] == "one" {
-					return out, exports.Errorf("Declare %s as many in module %s, or remove it.\n  Module %s declares it many.", shown(key), shown(o.m.Name), shown(by))
+					return out, exports.Errorf("Declare %s as many in module %s, or remove it.\n  Module %[3]s declares %[1]s as many.", shown(key), shown(o.m.Name), shown(by))
 				}
 			}
 		}

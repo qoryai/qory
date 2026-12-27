@@ -96,7 +96,7 @@ func LoadBase(p *stack.Stack, pin string, opts Options) (*stack.Stack, *Base, er
 	base, err := stack.Load(file)
 	switch {
 	case errors.Is(err, os.ErrNotExist) && named != nil:
-		return nil, nil, exports.Refuse(fmt.Sprintf("Check the folder of %s.", named.Base()), fmt.Sprintf("Its repository has no %s there.", stack.FileName))
+		return nil, nil, exports.Refuse(fmt.Sprintf("Check the folder of %s.", named.Base()), fmt.Sprintf("The repository of %s has no %s in the folder it is set to.", named.Base(), stack.FileName))
 	case errors.Is(err, os.ErrNotExist):
 		return nil, nil, exports.Refuse("Check the folder in extends.", fmt.Sprintf("%s contains no %s.", exports.Value(src.Dir, false), stack.FileName),
 			"extends is "+p.Extends.Shown()+".")
@@ -129,10 +129,10 @@ func baseInClone(p *stack.Stack, src source.Resolved, file string, named *source
 		return err
 	case out && named != nil:
 		return exports.Refuse(fmt.Sprintf("Make the %s link in the folder of %s point inside its repository.", stack.FileName, named.Base()),
-			fmt.Sprintf("The %s links outside its repository.", stack.FileName))
+			fmt.Sprintf("The %s in the folder of %s links outside its repository.", stack.FileName, named.Base()))
 	case out:
 		return exports.Refuse(fmt.Sprintf("Make the %s link in the base stack point inside the repository.", stack.FileName),
-			fmt.Sprintf("%s links outside the repository.", stack.FileName), "extends is "+p.Extends.Shown()+".")
+			fmt.Sprintf("The %s of the base stack links outside its repository.", stack.FileName), "extends is "+p.Extends.Shown()+".")
 	}
 	config, err := exports.File(src.Clone)
 	if err != nil || config == "" {
@@ -145,10 +145,10 @@ func baseInClone(p *stack.Stack, src source.Resolved, file string, named *source
 		return err
 	case out && named != nil:
 		return exports.Refuse(fmt.Sprintf("Make the %s link at the root of %s point inside its repository.", filepath.Base(config), named.Base()),
-			fmt.Sprintf("The %s of its repository links outside its repository.", filepath.Base(config)))
+			fmt.Sprintf("The %s at the root of %s links outside its repository.", filepath.Base(config), named.Base()))
 	case out:
 		return exports.Refuse(fmt.Sprintf("Make the %s link at the root of the base stack's repository point inside it.", filepath.Base(config)),
-			fmt.Sprintf("%s at the root of its repository links outside the repository.", filepath.Base(config)), "extends is "+p.Extends.Shown()+".")
+			fmt.Sprintf("The %s at the root of the base stack's repository links outside it.", filepath.Base(config)), "extends is "+p.Extends.Shown()+".")
 	}
 	return nil
 }
@@ -263,7 +263,7 @@ func leafKeys(path string) ([]string, error) {
 	case ".toml":
 		err = toml.Unmarshal(data, &doc)
 	default:
-		return nil, exports.Refuse("Rename the settings fragment of "+exports.ModulePlace+" to end in .json or .toml.", "The file is "+exports.HidePath(path)+".")
+		return nil, exports.Refuse("Rename the settings fragment of "+exports.ModulePlace+" to end in .json or .toml.", "A settings fragment ends in .json or .toml.", "The file is "+exports.HidePath(path)+".")
 	}
 	if err != nil {
 		err = exports.HideValueError(err, "")

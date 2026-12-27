@@ -235,30 +235,30 @@ func TestARunWithARunKeyFetchesAStackReferenceThroughTheStackProxy(t *testing.T)
 		"stacks/web/" + stack.FileName: "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: extra\n    source: {git: \"git@github.com:example-org/extra.git\", ref: v1}\n",
 	})
 	out, err, n = h.runRef(t, h.server.URL("example-org/hello")+"#main:stacks/web")
-	if cmd.ExitCode(err) != cmd.ExitInput || !n.stoppedBeforeJoin() {
+	if cmd.ExitCode(err) != cmd.ExitInput || !n.stoppedOnHarness() {
 		t.Errorf("%v (exit %d), want exit 2 before the join\n%s", err, cmd.ExitCode(err), out)
 	}
-	wants(t, out, "qory run: use an https URL for git@github.com:example-org/extra.git.\n  For example: https://github.com/example-org/extra.\n  ")
+	wants(t, out, "qory run: git@github.com:example-org/extra.git is not an https URL; qory fetches git sources only over https\n")
 }
 
 // TestARunKeyStopsAStackReferenceWithAnAddressFault is qory run given a run key, with -f
 // set to a reference whose URL has a user part, an @ before its path, or a host with a
-// character outside ASCII: the run stops with exit 2 and an error that starts with the
-// fix in -f, before anything is fetched, and no line shows the user part.
+// character outside ASCII: the run stops with exit 2 and the cause, which shows -f, before
+// anything is fetched, and no line shows the user part.
 func TestARunKeyStopsAStackReferenceWithAnAddressFault(t *testing.T) {
-	const user = "Remove the user name and password from the URL in -f.\n  The run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none."
+	const user = "The URL in -f has a user name or a password, and it needs none: the run's stack proxy sets the harness credentials."
 	files := helloFiles(t)
 	for _, c := range []struct{ name, url, want string }{
 		{"a user part", "https://reader:s3cret@" + proxygittest.Host + "/example-org/hello.git", user},
 		{"an @ after a port", "https://" + proxygittest.Host + ":443@evil.example/example-org/hello.git", user},
 		{"a fullwidth @ in the host", "https://u＠" + proxygittest.Host + "/example-org/hello.git",
-			"Write the host of the URL in -f in ASCII.\n  Use the xn-- form for an international name.\n  The host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @."},
+			"The host in the URL in -f has a character outside ASCII, which git may map to another, such as a fullwidth @ to @."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHostFetch(t, "", "main")
 			h.server.Repository(t, "example-org/hello", "main", files)
 			out, err, n := h.runRef(t, c.url+"#main:examples/hello")
-			if err == nil || err.Error() != c.want || cmd.ExitCode(err) != cmd.ExitInput || !n.stoppedBeforeJoin() {
+			if err == nil || err.Error() != c.want || cmd.ExitCode(err) != cmd.ExitInput || !n.stoppedOnHarness() {
 				t.Fatalf("%v (exit %d), want %q, exit 2 before the join\n%s", err, cmd.ExitCode(err), c.want, out)
 			}
 			if h.server.StackTunnels() != 0 || h.server.Tunnels() != 0 || strings.Contains(out, "fetched") {

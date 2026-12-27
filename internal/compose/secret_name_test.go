@@ -117,7 +117,7 @@ func TestASecretIsLeftOutOfAModuleSourceRefusal(t *testing.T) {
 	const access = "(a name that contains an access key secret)"
 	listed := map[string]string{stack.FileName: "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: a qak_m\n"}
 	err := composeWritten(t, listed, "modules/a qak_m")
-	if want := "/modules/a " + access + " has neither, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."; err == nil || !strings.HasPrefix(err.Error(), "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  ") || !strings.HasSuffix(err.Error(), want) {
+	if want := "/modules/a " + access + " has no qory-module.yaml and no .claude-plugin/plugin.json, and one of them defines the module's name.\n  If the module is in a folder inside the repository, set path of its source to that folder."; err == nil || !strings.HasPrefix(err.Error(), "Add qory-module.yaml or .claude-plugin/plugin.json to the module's folder.\n  ") || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("no manifest: %v, want the suffix %q", err, want)
 	}
 	noSecretIn(t, err)

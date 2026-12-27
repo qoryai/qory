@@ -348,7 +348,7 @@ func memberHead(res *Result, e Entry, m Module, r Role, contract, file string) (
 		}
 		// A base module is named as the checkout's qory.yaml lists it, for the exclude.
 		cause := fmt.Sprintf("  The contract %s requires these parts, which %s of module %s lacks:", contract, file, checkoutName(res, e.Module))
-		return fix + "\n" + cause, "\n  These lists add it:" + itemLines(listsOf(res, r))
+		return fix + "\n" + cause, "\n  These lists add " + described(e.Kind, e.Name) + ":" + itemLines(listsOf(res, r))
 	}
 	cause := fmt.Sprintf("  The contract %s requires these parts, which %s of module %s lacks:", contract, file, checkoutName(res, e.Module))
 	lead := "Complete agent " + name + ", or "
@@ -356,9 +356,9 @@ func memberHead(res *Result, e Entry, m Module, r Role, contract, file string) (
 	head = lead + remove + "."
 	switch {
 	case many:
-		head += "\n  These lists add it:" + items
+		head += "\n  These lists add " + described(e.Kind, e.Name) + ":" + items
 	case items != "":
-		head += "\n  This list adds it:" + items
+		head += "\n  This list adds " + described(e.Kind, e.Name) + ":" + items
 	}
 	return head + "\n" + cause, ""
 }
@@ -385,7 +385,7 @@ func readContracts(o openedModule) ([]roleContract, error) {
 		path := o.m.Contracts[role]
 		shownPath := exports.Value(filepath.ToSlash(path), false)
 		where := shownPath + " of module " + shown(name)
-		linked := exports.Errorf("Replace %s with a file inside the module.\n  It is an absolute link, or a link that leads out of the module, and qory reads only the module's files.", where)
+		linked := exports.Errorf("Replace %s with a file inside the module.\n  %[1]s is an absolute link, or a link that leads out of the module, and qory reads only the module's files.", where)
 		inner, err := path, error(nil)
 		if o.root != nil {
 			inner, err = module.ResolveIn(o.root, o.realDir, path)
@@ -399,7 +399,7 @@ func readContracts(o openedModule) ([]roleContract, error) {
 			case errors.Is(err, module.ErrLeadsOut):
 				return nil, linked
 			case errors.Is(err, module.ErrTooManyLinks):
-				return nil, exports.Errorf("Replace %s with a file inside the module.\n  The path passes through more than 40 links.", where)
+				return nil, exports.Errorf("Replace %s with a file inside the module.\n  The path of %[1]s passes through more than 40 links.", where)
 			case err != nil:
 				return nil, err
 			}

@@ -43,7 +43,7 @@ func readContracts(path string, roles *yaml.Node) (map[string]string, error) {
 			}
 			at := "roles." + kind + "." + accesskey.ShownName(role, false)
 			if kind != "agents" {
-				return nil, exports.Errorf("Set %s to one.\n  Only an agents role is a map, to give it a contract. The role is in %s.", at, path)
+				return nil, exports.Errorf("Set %s to one.\n  %[1]s is a map, and only an agents role can be one. The role is in %[2]s.", at, path)
 			}
 			var fill, contract *yaml.Node
 			for k := 0; k+1 < len(value.Content); k += 2 {
@@ -53,18 +53,18 @@ func readContracts(path string, roles *yaml.Node) (map[string]string, error) {
 				case "contract":
 					contract = value.Content[k+1]
 				default:
-					return nil, exports.Errorf("Remove key %s from %s.\n  A role's map has fill and contract. The map is in %s.", accesskey.ShownName(key, false), at, path)
+					return nil, exports.Errorf("Remove key %s from %s.\n  %[2]s has the unknown key %[1]s. A role's map has fill and contract. The map is in %[3]s.", accesskey.ShownName(key, false), at, path)
 				}
 			}
 			if fill == nil {
-				return nil, exports.Errorf("Add fill: one or fill: many to %s.\n  A role's map sets fill. The map is in %s.", at, path)
+				return nil, exports.Errorf("Add fill: one or fill: many to %s.\n  %[1]s has no fill. The map is in %[2]s.", at, path)
 			}
 			if contract != nil {
 				clean, ok := contractPath(contract)
 				if !ok {
-					why := "The value is empty or not a path."
+					why := at + ".contract is empty or not a path."
 					if contract.Kind == yaml.ScalarNode && contract.Tag == "!!str" && contract.Value != "" {
-						why = "The value is " + exports.Value(contract.Value, true) + "."
+						why = at + ".contract is " + exports.Value(contract.Value, true) + "."
 					}
 					return nil, exports.Refuse(fmt.Sprintf("Set %s.contract of %s to a path inside the module.", at, exports.ModulePlace), fmt.Sprintf("%s The map is in %s.", why, path))
 				}

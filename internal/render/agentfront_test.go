@@ -56,16 +56,16 @@ func agentFixture(t *testing.T, text string, extra map[string]string, tiers map[
 }
 
 // refusedEdit is the edit that a refusal in a stack with a review session has for the
-// entry key of module core, see [compose.RefuseEntries], and "" when err is not that
+// entry key of module core, after its cause, see [compose.RefuseEntries], and "" when err is not that
 // refusal of the entry alone.
 func refusedEdit(err error, key string) string {
 	kind, name, _ := strings.Cut(key, "/")
 	edit, ok := strings.CutPrefix(err.Error(), "Add these parts to the exclude of module core in qory-stack.yaml.\n"+
-		"  The parts are {"+kind+": ["+name+"]}.\n"+
+		"  Module core has the parts {"+kind+": ["+name+"]}.\n"+
 		"  The stack has a review session, and their frontmatter does not pass its checks.\n"+
-		"  Or, if you maintain the module, edit them:\n"+
 		"    "+key+": ")
-	if !ok || strings.Contains(edit, "\n") {
+	cause, edit, edits := strings.Cut(edit, "\n  Or, if you maintain the module, edit them:\n    "+key+": ")
+	if !ok || !edits || cause == "" || strings.Contains(cause+edit, "\n") {
 		return ""
 	}
 	return edit
@@ -422,6 +422,30 @@ func TestReviewerKeepsItsOtherKeys(t *testing.T) {
 	}
 }
 
+// TestAnEditNamesTheFileBelowItsFix is a refusal of one file, whose line 1 a dispatched run
+// does not show: a line below it has the file, once.
+func TestAnEditNamesTheFileBelowItsFix(t *testing.T) {
+	const front = "---\ndescription: a: b\n---\nBody.\n"
+	_, parse := render.SplitAgent([]byte(front), "agents/a.md", render.AgentFile)
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a spaced fence": {render.CheckFence([]byte("--- \nBody.\n"), "agents/a.md", render.AgentFile),
+			"Line 1 has a space or a tab after ---, and qory reads the frontmatter only when line 1 is exactly ---.\n  The file is the agent agents/a.md."},
+		"a frontmatter that does not parse": {parse,
+			"The frontmatter of the agent agents/a.md does not parse: yaml: mapping values are not allowed in this context"},
+	} {
+		if c.err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		if _, below, _ := strings.Cut(c.err.Error(), "\n  "); below != c.want {
+			t.Errorf("%s: %q below the fix, want %q", name, below, c.want)
+		}
+	}
+}
+
 // TestAgentWithASpacedFenceStopsTheBuild checks that an agent that is no reviewer, with
 // spaces after its opening fence, stops each writer: qory reads no frontmatter in it and
 // would write a second one in front, which Claude Code reads in place of the first.
@@ -640,7 +664,8 @@ func TestAReviewerForARuntimeWithNoGuardStopsTheBuild(t *testing.T) {
 // TestAReviewerGetsItsLineForTheStopsOfEveryAgent checks the line 1 that a reviewer gets
 // for each form that the stops of every agent cover: the checks of a reviewer run first,
 // so a line 1 that is not ---, a --- and a merge key get the line of a reviewer, and the
-// other stops keep their line, with reviewer agent in place of agent.
+// other stops keep their line, with reviewer agent in place of agent. It also checks the
+// cause below line 1 for a name other than the entry's.
 func TestAReviewerGetsItsLineForTheStopsOfEveryAgent(t *testing.T) {
 	res := agentFixture(t, "---\nname: code-reviewer\n---\n"+reviewerBody, nil, nil)
 	var entry compose.Entry
@@ -681,6 +706,16 @@ func TestAReviewerGetsItsLineForTheStopsOfEveryAgent(t *testing.T) {
 		} else if line, _, _ := strings.Cut(err.Error(), "\n"); line != c.line1 {
 			t.Errorf("%s: line 1 is %q, want %q", name, line, c.line1)
 		}
+	}
+
+	_, err := render.AgentFront(lookup(t, "claude"), res, entry, []byte("---\nname: other\n---\n"+reviewerBody))
+	if err == nil {
+		t.Fatal("another name: no error")
+	}
+	want := "  The frontmatter has name: \"other\", and Claude Code registers an agent by that name, not by its file name.\n" +
+		"  The file is the agent " + path + "."
+	if _, cause, _ := strings.Cut(err.Error(), "\n"); cause != want {
+		t.Errorf("another name: below line 1 is %q, want %q", cause, want)
 	}
 }
 

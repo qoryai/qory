@@ -93,10 +93,15 @@ func TestAReviewStackRefusesEveryPartOfAModuleAtOnce(t *testing.T) {
 		dir       = "modules/acme-notes/"
 		parts     = "{agents: [draft, writer], commands: [note], skills: [audit, draft]}"
 		want      = `Add these parts to the exclude of module acme-notes in qory.yaml.
-  The parts are ` + parts + `.
+  Module acme-notes has the parts ` + parts + `.
   The stack has a review session, and their frontmatter does not pass its checks.
+    agents/draft: The frontmatter does not parse: yaml: line 2: mapping values are not allowed in this context.
+    agents/writer: permissionMode is not default, dontAsk or plan, the only modes of an agent that a review session can start.
+    commands/note: allowed-tools is not a list of Read, Grep and Glob, the only tools that a command may allow beside a review session.
+    skills/audit: The frontmatter has the key tools, and beside a review session a skill may set only the keys name, description, argument-hint, paths, notes_for, license, version, compatibility and allowed-tools.
+    skills/draft: The frontmatter has the key user-invocable, and beside a review session a skill may set only the keys name, description, argument-hint, paths, notes_for, license, version, compatibility and allowed-tools.
   Or, if you maintain the module, edit them:
-    agents/draft: Fix the frontmatter: yaml: line 2: mapping values are not allowed in this context.
+    agents/draft: Fix the frontmatter.
     agents/writer: Set permissionMode to default, dontAsk or plan, or remove it.
     commands/note: Set allowed-tools to Read, Grep or Glob, or remove it.
     skills/audit: Remove the key tools.

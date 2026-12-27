@@ -55,7 +55,7 @@ func TestARunRunsTheSessionsHooksBeforeItsVerdictCounts(t *testing.T) {
 // TestARunsComposeNamesTheCommitOfTheHooksPrograms is the run of
 // [TestARunRunsTheSessionsHooksBeforeItsVerdictCounts] with scripts/check.sh written and
 // not committed. Session 1's compose checks the program in the commit that the run's hooks
-// read it from, pinned before the compose, and stops with the fix first and that commit
+// read it from, pinned before the compose, and stops with the cause and that commit
 // named, before the join.
 func TestARunsComposeNamesTheCommitOfTheHooksPrograms(t *testing.T) {
 	t.Cleanup(cmd.SetJoinResult(func(session.SessionSpec) (*session.Result, error) {
@@ -81,8 +81,8 @@ func TestARunsComposeNamesTheCommitOfTheHooksPrograms(t *testing.T) {
 	if r.joined {
 		t.Fatalf("the run joined, want the compose's stop\n%s", r.out)
 	}
-	stop := regexp.MustCompile(`Commit the program of hooks\[0\]\.run: a hook runs the file as committed in git\.\n` +
-		`  hooks\[0\]\.run, scripts/check\.sh, has no file in the commit [0-9a-f]{12}, which the run reads the hooks' programs from; the code is used`)
+	stop := regexp.MustCompile(`^the checkout's harness: ` +
+		`hooks\[0\]\.run, scripts/check\.sh, has no file in the commit [0-9a-f]{12}, which the run reads the hooks' programs from; the code is used`)
 	if r.err == nil || !stop.MatchString(r.err.Error()) {
 		t.Errorf("the run's error is %v, want the stop that names the hooks' commit\n%s", r.err, r.out)
 	}

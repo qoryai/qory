@@ -140,7 +140,7 @@ func ReadRoles(n *yaml.Node, key string, counts bool) (Roles, Groups, error) {
 		return nil, nil, nil
 	}
 	if n.Kind != yaml.MappingNode {
-		return nil, nil, rolesError(key, "Write %s as a map of kinds, then roles: %s is not a map.", key, key)
+		return nil, nil, rolesError(key, "Write %s as a map of kinds, then roles.\n  %s is not a map.", key, key)
 	}
 	// Decoding into a map returns an error for a key written twice, which a node keeps.
 	var kinds map[string]yaml.Node
@@ -161,11 +161,11 @@ func ReadRoles(n *yaml.Node, key string, counts bool) (Roles, Groups, error) {
 				fmt.Sprintf("%s is in %s.", key, exports.FilePlace))
 		}
 		if !isReferable(kind) {
-			return nil, nil, rolesError(key, "Use agents, commands, or skills as a kind under %s: %s is none of them.", key, accesskey.ShownName(kind, true))
+			return nil, nil, rolesError(key, "Use agents, commands, or skills as a kind under %s.\n  %[1]s has the kind %[2]s, which is none of them.", key, accesskey.ShownName(kind, true))
 		}
 		at := key + "." + kind
 		if v.Kind != yaml.MappingNode {
-			return nil, nil, rolesError(key, "Write %s as a map of roles: %s is not a map.", at, at)
+			return nil, nil, rolesError(key, "Write %s as a map of roles.\n  %s is not a map.", at, at)
 		}
 		var roles map[string]yaml.Node
 		if err := v.Decode(&roles); err != nil {
@@ -174,15 +174,15 @@ func ReadRoles(n *yaml.Node, key string, counts bool) (Roles, Groups, error) {
 		for _, role := range sortedNodeKeys(roles) {
 			x := roles[role]
 			if !segment(role) || strings.Contains(role, " ") {
-				return nil, nil, rolesError(key, "Rename role %s of %s to one path segment.\n  A path segment has no space, @, or leading dot.", accesskey.ShownName(role, true), at)
+				return nil, nil, rolesError(key, "Rename role %s of %s to one path segment.\n  The role name %[1]s in %[2]s is not one path segment.\n  A path segment has no space, @, or leading dot.", accesskey.ShownName(role, true), at)
 			}
 			path := at + "." + accesskey.ShownName(role, false)
 			if x.Kind == yaml.SequenceNode {
 				switch {
 				case counts:
-					return nil, nil, rolesError(key, "Set %s to one or many.\n  One entry fills a role and several fill a group, and the value is a list.", path)
+					return nil, nil, rolesError(key, "Set %s to one or many.\n  One entry fills a role and several fill a group, and %[1]s is a list.", path)
 				case kind != "agents":
-					return nil, nil, rolesError(key, "Write one name for %s.\n  Only an agents role can be a group, and the value is a list.", path)
+					return nil, nil, rolesError(key, "Write one name for %s.\n  Only an agents role can be a group, and %[1]s is a list.", path)
 				}
 				names, err := readNames(x, key, path)
 				if err != nil {
@@ -198,7 +198,7 @@ func ReadRoles(n *yaml.Node, key string, counts bool) (Roles, Groups, error) {
 				continue
 			}
 			if x.Kind != yaml.ScalarNode || x.Tag == "!!null" || x.Value == "" {
-				return nil, nil, rolesError(key, "Set %s to the name of one entry: the value is empty or not a name.", path)
+				return nil, nil, rolesError(key, "Set %s to the name of one entry.\n  %[1]s is empty or not a name.", path)
 			}
 			name := x.Value
 			if counts {
@@ -207,7 +207,7 @@ func ReadRoles(n *yaml.Node, key string, counts bool) (Roles, Groups, error) {
 					return nil, nil, exports.Refuse(fmt.Sprintf("Set %s of %s to one.", path, exports.ModulePlace),
 						"Only an agents role can be a group. The map is in "+exports.FilePlace+".")
 				case name != "one" && name != "many":
-					return nil, nil, rolesError(key, "Set %s to one or many.\n  One entry fills a role and several fill a group, and the value is %s.", path, accesskey.ShownName(name, true))
+					return nil, nil, rolesError(key, "Set %s to one or many.\n  One entry fills a role and several fill a group, and %[1]s is %[2]s.", path, accesskey.ShownName(name, true))
 				}
 			} else if !entryName(name) {
 				return nil, nil, rolesError(key, "Set %s to an entry's name.\n  An entry's name is one path segment with no space, @, or leading dot.\n  The value is %s.", path, accesskey.ShownName(name, true))
@@ -229,7 +229,7 @@ func ReadRoles(n *yaml.Node, key string, counts bool) (Roles, Groups, error) {
 // errors.
 func readNames(x yaml.Node, key, path string) ([]string, error) {
 	if len(x.Content) == 0 {
-		return nil, rolesError(key, "Write one name or more in %s.\n  The list is empty.", path)
+		return nil, rolesError(key, "Write one name or more in %s.\n  %[1]s is an empty list.", path)
 	}
 	var names []string
 	for _, item := range x.Content {
@@ -252,12 +252,12 @@ func readNames(x yaml.Node, key, path string) ([]string, error) {
 func CheckRoles(r Roles, key string) error {
 	for _, kind := range sortedRoleKinds(r) {
 		if !isReferable(kind) {
-			return rolesError(key, "Use agents, commands, or skills as a kind under %s: %s is none of them.", key, accesskey.ShownName(kind, true))
+			return rolesError(key, "Use agents, commands, or skills as a kind under %s.\n  %[1]s has the kind %[2]s, which is none of them.", key, accesskey.ShownName(kind, true))
 		}
 		at := key + "." + kind
 		for _, role := range sortedKeys(r[kind]) {
 			if !segment(role) || strings.Contains(role, " ") {
-				return rolesError(key, "Rename role %s of %s to one path segment.\n  A path segment has no space, @, or leading dot.", accesskey.ShownName(role, true), at)
+				return rolesError(key, "Rename role %s of %s to one path segment.\n  The role name %[1]s in %[2]s is not one path segment.\n  A path segment has no space, @, or leading dot.", accesskey.ShownName(role, true), at)
 			}
 			if name := r[kind][role]; !entryName(name) {
 				return rolesError(key, "Set %s.%s to an entry's name.\n  An entry's name is one path segment with no space, @, or leading dot.\n  The value is %s.", at, accesskey.ShownName(role, false), accesskey.ShownName(name, true))
@@ -287,14 +287,14 @@ func CheckFills(f Fills, key string) error {
 		for _, role := range roles {
 			path := key + "." + accesskey.ShownName(kind, false) + "." + accesskey.ShownName(role, false)
 			if kind != "agents" {
-				return rolesError(key, "Write one name for %s.\n  Only an agents role can be a group, and the value is a list.", path)
+				return rolesError(key, "Write one name for %s.\n  Only an agents role can be a group, and %[1]s is a list.", path)
 			}
 			if !segment(role) || strings.Contains(role, " ") {
-				return rolesError(key, "Rename role %s of %s.%s to one path segment.\n  A path segment has no space, @, or leading dot.", accesskey.ShownName(role, true), key, kind)
+				return rolesError(key, "Rename role %s of %s.%s to one path segment.\n  The role name %[1]s in %[2]s.%[3]s is not one path segment.\n  A path segment has no space, @, or leading dot.", accesskey.ShownName(role, true), key, kind)
 			}
 			names := f.Many[kind][role]
 			if len(names) == 0 {
-				return rolesError(key, "Write one name or more in %s.\n  The list is empty.", path)
+				return rolesError(key, "Write one name or more in %s.\n  %[1]s is an empty list.", path)
 			}
 			for _, name := range names {
 				if !entryName(name) {

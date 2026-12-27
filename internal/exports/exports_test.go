@@ -136,13 +136,13 @@ func TestReadRefusesABadModulePath(t *testing.T) {
 		{"exports: {modules: [{name: nextjs, path: a//nextjs}]}\n", bad(`"a//nextjs"`)},
 		{"exports: {modules: [{name: nextjs, path: a/nextjs/}]}\n", bad(`"a/nextjs/"`)},
 		{"exports: {modules: [{name: nextjs, path: 'a\\nextjs'}]}\n", bad(`"a\\nextjs"`)},
-		{"exports: {modules: [{name: nextjs, path: ''}]}\n", "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  A map in exports.modules needs a path."},
-		{"exports: {modules: [{name: nextjs}]}\n", "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  A map in exports.modules needs a path."},
-		{"exports: {modules: [core, {path: a/nextjs}]}\n", "Add a name to each map in exports.modules.\n  A map in exports.modules has the keys name and path."},
-		{"exports: {modules: [{name: nextjs, paths: a/nextjs}]}\n", "Remove the key \"paths\" from exports.modules.\n  A map in exports.modules has the keys name and path."},
-		{"exports: {modules: [[nextjs]]}\n", "Set each entry of exports.modules to a module name, or to a map with the keys name and path.\n  A name is read from the folder of that name in the modules directory, and path sets another folder there."},
+		{"exports: {modules: [{name: nextjs, path: ''}]}\n", "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  nextjs in exports.modules has no path."},
+		{"exports: {modules: [{name: nextjs}]}\n", "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  nextjs in exports.modules has no path."},
+		{"exports: {modules: [core, {path: a/nextjs}]}\n", "Add a name to each map in exports.modules.\n  A map in exports.modules has no name."},
+		{"exports: {modules: [{name: nextjs, paths: a/nextjs}]}\n", "Remove the key \"paths\" from exports.modules.\n  exports.modules has the unknown key \"paths\"."},
+		{"exports: {modules: [[nextjs]]}\n", "Set each entry of exports.modules to a module name, or to a map with the keys name and path.\n  An entry of exports.modules is not a module name or a map."},
 		{"exports: {modules: [{name: a/b, path: a/b}]}\n", "Set each name in exports.modules to one path segment.\n  exports.modules lists \"a/b\"."},
-		{"exports: {modules: [nextjs, {name: nextjs, path: a/nextjs}]}\n", "List nextjs once in exports.modules.\n  exports.modules lists it twice."},
+		{"exports: {modules: [nextjs, {name: nextjs, path: a/nextjs}]}\n", "List nextjs once in exports.modules.\n  exports.modules lists nextjs twice."},
 	} {
 		root := write(t, c.body)
 		_, err := exports.Read(root)
@@ -161,13 +161,13 @@ func TestReadRefuses(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
 		{"exports: {}\n", "List stacks or modules under exports, or set exports.dir.\n  exports lists no stacks and no modules."},
 		{"exports: {stacks: [a/b]}\n", "Set each name in exports.stacks to one path segment.\n  exports.stacks lists \"a/b\"."},
-		{"exports: {modules: [core, core]}\n", "List core once in exports.modules.\n  exports.modules lists it twice."},
+		{"exports: {modules: [core, core]}\n", "List core once in exports.modules.\n  exports.modules lists core twice."},
 		{"exports: {dir: ../shared, modules: [core]}\n", "Set the stacks directory of exports.dir to a path inside the repository.\n  exports.dir stacks is \"../shared/stacks\", which is not a directory inside the repository."},
 		{"exports: {dir: /srv/harness, modules: [core]}\n", "Set the stacks directory of exports.dir to a path inside the repository.\n  exports.dir stacks is \"/srv/harness/stacks\", which is not a directory inside the repository."},
 		{"exports: {dir: {stacks: ./s}, modules: [core]}\n", "Set the modules directory of exports.dir.\n  exports.dir sets no modules directory, and the map form sets both."},
-		{"exports: {dir: {stacks: ./s, module: ./m}}\n", "Remove the key \"module\" from exports.dir.\n  A dir map has the keys stacks and modules."},
+		{"exports: {dir: {stacks: ./s, module: ./m}}\n", "Remove the key \"module\" from exports.dir.\n  exports.dir has the unknown key \"module\"."},
 		{"exports: {dir: \"\", modules: [core]}\n", "Set exports.dir to a directory relative to the repository root.\n  exports.dir is empty."},
-		{"exports: {dir: [a, b], modules: [core]}\n", "Set exports.dir to one directory, or to a map of the stacks and modules directories.\n  A directory contains stacks/ and modules/, and a map sets each directory."},
+		{"exports: {dir: [a, b], modules: [core]}\n", "Set exports.dir to one directory, or to a map of the stacks and modules directories.\n  exports.dir is not one directory or a map of directories."},
 		{"exports: {stack: [nextjs]}\n", "Key \"stack\" is not one qory.yaml reads."},
 	} {
 		root := write(t, c.body)

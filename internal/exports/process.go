@@ -134,7 +134,7 @@ func (e *Exports) readProcess(dir string) ([]byte, string, error) {
 		data, err = root.ReadFile(ProcessFileName)
 	}
 	if escapes(root, err) {
-		return nil, path, processRefusal(HidePath(path), "Replace "+ProcessFileName+" with a file inside the module.", "It is a link to a place outside the module.")
+		return nil, path, processRefusal(HidePath(path), "Replace "+ProcessFileName+" with a file inside the module.", ProcessFileName+" is a link to a place outside the module.")
 	}
 	if err != nil {
 		return nil, path, HideError(err)

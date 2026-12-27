@@ -1159,7 +1159,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return false, namedComposeError(err, composing.git.Named)
 				}
 				if err != nil && composing.git != nil {
-					return false, proxyComposeError(err, composing.git.Proxy)
+					return false, proxyComposeError(err, composing.git.Proxy, dispatched)
 				}
 				if err != nil {
 					return false, err
@@ -1186,7 +1186,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// A shown harness's line starts and ends as a hidden one's does, see
 					// [hiddenComposeError].
 					if err != nil {
-						return false, input(fmt.Errorf("correct %s, then take the work item in again in Qory Apiary: %s%s", fromCode.phrase(), strings.TrimSuffix(err.Error(), "."), codeUsed))
+						return false, harnessStop(fromCode.phrase(), composeCause(err, error.Error), input(err))
 					}
 				}
 				// types are the artifact types of the composed process.yaml, which outputs.json
@@ -1899,7 +1899,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					err := inStep(run, streams.errOut, event.StepFetch, stepName, fetchStopped, func(w io.Writer) error {
 						h, err := run.HostProxy()
 						if err != nil {
-							line := noHostProxy(err, code != nil)
+							line := noHostProxy(err, dispatched, code != nil)
 							// A run that builds its image fetches for the build through the host proxy.
 							if building != nil {
 								return &runLineError{&reasonError{code: string(contracts.EndCodeTargetFetchFailed), text: line.Error()}}
@@ -1964,7 +1964,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							}
 							s, err := run.StackProxy()
 							if err != nil {
-								return &runLineError{noStackProxy(harness, err, code != nil)}
+								return &runLineError{noStackProxy(harness, err, dispatched, code != nil)}
 							}
 							secretmask.Default().AddURLPassword(s.proxy.URL)
 							defer s.close()

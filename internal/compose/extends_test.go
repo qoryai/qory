@@ -57,8 +57,8 @@ func TestExtendKeepsTheDocumentsTarget(t *testing.T) {
 // address, since the harness is shown.
 func TestLoadBaseStopsABaseLinkedOutOfItsClone(t *testing.T) {
 	for _, c := range []struct{ link, want string }{
-		{"stacks/web/" + stack.FileName, "Make the qory-stack.yaml link in the base stack point inside the repository.\n  qory-stack.yaml links outside the repository.\n  extends is {extends}."},
-		{config.FileName, "Make the qory.yaml link at the root of the base stack's repository point inside it.\n  qory.yaml at the root of its repository links outside the repository.\n  extends is {extends}."},
+		{"stacks/web/" + stack.FileName, "Make the qory-stack.yaml link in the base stack point inside the repository.\n  The qory-stack.yaml of the base stack links outside its repository.\n  extends is {extends}."},
+		{config.FileName, "Make the qory.yaml link at the root of the base stack's repository point inside it.\n  The qory.yaml at the root of the base stack's repository links outside it.\n  extends is {extends}."},
 	} {
 		t.Run(c.link, func(t *testing.T) {
 			isolateAll(t)

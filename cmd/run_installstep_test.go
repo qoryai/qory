@@ -90,7 +90,7 @@ func TestARefusedInstallEndsTheComposeStepWithTheGatewaysLine(t *testing.T) {
 			t.Fatalf("%v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 		}
 		line := "qory run: shared/runtimes/claude:newest returned 403; the code is used\n" + rt.GatewayRefusal
-		composeStepEnds(t, record.shown(), line)
+		composeStepEnds(t, record.shown(), strings.Replace(line, "; the code is used", "", 1))
 		onceIn(t, out, line)
 		onceIn(t, out, rt.GatewayRefusal)
 	})
@@ -172,7 +172,7 @@ func TestARefusedInstallBeforeSession2EndsItsComposeStep(t *testing.T) {
 	}
 	line := "qory run: the dist-tags of @openai/codex returned 403; the code is used\n" + rt.GatewayRefusal
 	steps := record.shown()
-	composeStepEnds(t, steps, line)
+	composeStepEnds(t, steps, strings.Replace(line, "; the code is used", "", 1))
 	composes := 0
 	for _, s := range steps {
 		if strings.Contains(s, " started compose: ") {

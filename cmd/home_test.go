@@ -494,7 +494,7 @@ harness:
 	for _, c := range []struct{ file, want string }{
 		{"harness: {launch: {claude: {command: \"\"}}}\n", "Set harness.launch.claude.command to the program, or remove it."},
 		{"harness: {launch: {claude: {args: [[]]}}}\n", "Set harness.launch.claude.args[0] to a word or a list of words."},
-		{"harness: {launch: {codex: {env: {1BAD: x}}}}\n", "Rename each variable in harness.launch.codex.env to an environment variable name.\n  1BAD is not one."},
+		{"harness: {launch: {codex: {env: {1BAD: x}}}}\n", "Rename each variable in harness.launch.codex.env to an environment variable name.\n  1BAD is not an environment variable name."},
 		{"harness: {launch: {codex: {env: {QORY_HARNESS_HOME: x}}}}\n", "Remove QORY_HARNESS_HOME from harness.launch.codex.env."},
 	} {
 		writeFile(t, user, "apiVersion: qory.dev/v1alpha1\n"+c.file)
