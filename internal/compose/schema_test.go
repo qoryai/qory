@@ -1299,6 +1299,9 @@ func TestReviewCommentsSchema(t *testing.T) {
 		}
 		return strings.Replace(reviewCommentsDocument, from, to, 1)
 	}
+	element := func(words, selector string) string {
+		return `"version": 2, "screen": "cart", "element": {"words": "` + words + `", "selector": "` + selector + `"}}`
+	}
 	memberReply := `"by": {"name": "Kim Example"}, "at": "2026-11-04T10:05:00Z"`
 	runReply := `"by": {"run": 3}, "at": "2026-11-04T10:30:00Z", "outcome": "changed"`
 	for _, c := range []struct {
@@ -1364,6 +1367,50 @@ func TestReviewCommentsSchema(t *testing.T) {
 		{replace(`"version": 2}`, `"version": 2, "screen": ["cart"]}`), false},
 		{replace(`"version": 2}`, `"version": 2, "screen": "a\nb"}`), false},
 		{replace(`"version": 2}`, `"version": 2, "screen": "a\u202eb"}`), false},
+		// on.name is the artifact's name, with any spot or none.
+		{replace(`"version": 2}`, `"version": 2, "name": "demo"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "demo", "screen": "cart"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "demo", "screen": "cart", "element": {"words": "Export", "selector": "main"}}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "demo", "quote": "One month."}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "demo", "criterion": "ac-4"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "`+strings.Repeat("a", 64)+`"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "name": "`+strings.Repeat("a", 65)+`"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "name": ""}`), false},
+		{replace(`"version": 2}`, `"version": 2, "name": "Demo"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "name": "1demo"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "name": "demo--two"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "name": 1}`), false},
+		// on has at most one spot: screen, with or without element, quote or criterion.
+		{replace(`"version": 2}`, `"version": 2, "screen": "cart", "element": {"words": "Export", "selector": "main > button"}}`), true},
+		{replace(`"version": 2}`, `"version": 2, "quote": "A person can export one month."}`), true},
+		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-4"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "element": {"words": "Export", "selector": "main > button"}}`), false},
+		{replace(`"version": 2}`, `"version": 2, "screen": "cart", "quote": "One month."}`), false},
+		{replace(`"version": 2}`, `"version": 2, "screen": "cart", "criterion": "ac-4"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "quote": "One month.", "criterion": "ac-4"}`), false},
+		// element has exactly words and selector, each on one line.
+		{replace(`"version": 2}`, element(strings.Repeat("a", 200), strings.Repeat("a", 1000))), true},
+		{replace(`"version": 2}`, element(strings.Repeat("a", 201), "main")), false},
+		{replace(`"version": 2}`, element("Export", strings.Repeat("a", 1001))), false},
+		{replace(`"version": 2}`, element("", "main")), false},
+		{replace(`"version": 2}`, element("Export", "")), false},
+		{replace(`"version": 2}`, element(`a\nb`, "main")), false},
+		{replace(`"version": 2}`, element("Export", `a\nb`)), false},
+		{replace(`"version": 2}`, `"version": 2, "screen": "cart", "element": {"words": "Export"}}`), false},
+		{replace(`"version": 2}`, `"version": 2, "screen": "cart", "element": {"selector": "main"}}`), false},
+		{replace(`"version": 2}`, `"version": 2, "screen": "cart", "element": {"words": "Export", "selector": "main", "kind": "button"}}`), false},
+		// quote may span lines; criterion is ac- and a number from 1 to 9999.
+		{replace(`"version": 2}`, `"version": 2, "quote": "`+strings.Repeat("a", 2000)+`"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "quote": "`+strings.Repeat("a", 2001)+`"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "quote": ""}`), false},
+		{replace(`"version": 2}`, `"version": 2, "quote": "One\nmonth."}`), true},
+		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-9999"}`), true},
+		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-0"}`), false},
+		{replace(`"version": 2}`, `"version": 2, "criterion": "ac-10000"}`), false},
+		// a round has no name and no spot.
+		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "name": "demo"}`), false},
+		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "quote": "One month."}`), false},
+		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3, "criterion": "ac-4"}`), false},
 		// on a round: on has only run, the run's number from 1, and no screen.
 		{replace(`{"artifact": "reply-draft", "version": 1}`, `{"run": 3}`), true},
 		{replace(`{"artifact": "proposal", "version": 2}`, `{"run": 1}`), true},
@@ -1380,8 +1427,8 @@ func TestReviewCommentsSchema(t *testing.T) {
 		{replace(`{"artifact": "reply-draft", "version": 1}`, `null`), false},
 		{replace(`"by": {"run": 3}`, `"by": 3`), false},
 		// text
-		{replace(`"Why two steps?"`, `"`+strings.Repeat("a", 2000)+`"`), true},
-		{replace(`"Why two steps?"`, `"`+strings.Repeat("a", 2001)+`"`), false},
+		{replace(`"Why two steps?"`, `"`+strings.Repeat("a", 4000)+`"`), true},
+		{replace(`"Why two steps?"`, `"`+strings.Repeat("a", 4001)+`"`), false},
 		{replace(`"Why two steps?"`, `""`), false},
 		{replace(`"Why two steps?"`, `"Why \u202etwo steps?"`), false},
 		{replace(`"Why two steps?"`, `"Why \udb40\udc41two steps?"`), false},

@@ -16,7 +16,7 @@ What `qory harness compose` reads and what it writes.
 | an acceptance criteria document | the file of a version of a structured artifact type for a work item's acceptance criteria | a summary of what the work item must achieve and the criteria that say when it is achieved, each with its check (§The acceptance criteria format). No compose reads it |
 | a verification document | the file of a version of a structured artifact type for a work item's verification | the result of checking the criteria against one version of the work (§The verification format). No compose reads it |
 | a questions document | the file of a version of the artifact type `questions` | a work item's questions, their answers and the decisions of its runs (§The questions format). No compose reads it |
-| a review comments document | the file of a version of the artifact type `review-comments` | a work item's review comments on its artifact versions and the replies to them (§The review comments format). No compose reads it |
+| a review comments document | the file of a version of the artifact type `review-comments` | a work item's review comments on its artifact versions, or one spot in a version, and the replies to them (§The review comments format). No compose reads it |
 | a proposal sources document | the file `sources.json` of a version of the artifact type `proposal` | every source a run used to write the proposal, with the reason for each (§The proposal sources format). No compose reads it |
 | a verdict document | the file of a version of the artifact type `verdict`, which `qory run verdict` stores | a run's verdict, and its points: for `escalate` the points a person acts on, and for `changes-requested` what the next round fixes (§The verdict format). No compose reads it |
 | a review report | `report.json`, which one reviewer of a review round writes | the reviewer's findings on the reviewed commit, each blocking or non-blocking (§The review report format). No qory command reads it, and no compose reads it |
@@ -1154,19 +1154,38 @@ review comment has at least one reply by a run. A run's reply has an `outcome`:
 | `declined` | the review comment is a request for a change that the agent did not make, and the reply contains the reason |
 | `asked` | the agent could not settle the review comment and added a question for a person to the `questions` artifact; the reply's `question` is the id of that question in the newest `questions` version, so the agent pushes the questions before the review comments |
 
-A member's reply has no `outcome` and no `question`.
+A member's reply has no `outcome` and no `question`. A review comment's `text` has 1 to
+4000 characters, and a reply's `text` 1 to 2000.
 
 A review comment's `on` has one of two forms:
 
 - On an output, `on` has the artifact type's name in `artifact` and the version's number
-  in `version`: the review comment is about that artifact version. For a review comment
-  on one screen of a mockup, `on` also has `screen`: the id of a screen in that artifact
-  version, 1 to 32 characters on one line.
+  in `version`: the review comment is about that artifact version, or about one spot in
+  it. When the artifact's name is not `main`, `on` also has `name`: lower-case letters and
+  digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.
 - On a round, `on` has only `run`, the number of a run, from 1: the review comment is
   about everything that run produced and the round as a whole. `run` is the number of the
   run whose round the member commented on.
 
 A version that a run pushes keeps `on` unchanged.
+
+For a spot in an output, `on` also has at most one of `screen`, `quote` and `criterion`,
+and `element` only beside `screen`:
+
+| Member | The spot |
+|---|---|
+| `screen` | one screen of a mockup: the id of a screen in that artifact version, 1 to 32 characters on one line |
+| `element` | one element of that screen, as the member saw it: an object with exactly `words`, the words on the element or its kind, such as `Image`, when it has none, 1 to 200 characters on one line, and `selector`, its CSS selector in the screen's page, 1 to 1000 characters on one line |
+| `quote` | one sentence of the output, as the member read it: 1 to 2000 characters, which may span lines |
+| `criterion` | one acceptance criterion: its id, `ac-` and a number from 1 to 9999 |
+
+```json
+{"artifact": "mockup", "version": 2, "screen": "bookings", "element": {"words": "Export", "selector": "main > button:nth-of-type(2)"}}
+{"artifact": "spec", "version": 3, "quote": "A person can export the bookings of one month."}
+{"artifact": "demo-video", "name": "demo", "version": 1}
+```
+
+A JSON Schema cannot check that the version has that screen, element or criterion.
 
 This is version 1 of the format ([review-comments.schema.json](review-comments.schema.json)).
 
