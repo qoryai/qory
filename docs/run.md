@@ -5925,6 +5925,10 @@ works in a run and on a laptop. A wall mounts `qory` at `/qory/qory` and does no
 | `qory artifact push <type> [<file>...] [--name <name>] [--note <text>] [--decision <note id>] [--withdraw]` | Stores the files as one new version, keeps a copy in the store, and prints the version. With `--withdraw` and no files, stores a version with no files that withdraws the name. | Keeps the files, or the record of a withdrawal, in `.qory/artifacts`, and sends nothing. |
 | `qory run verdict passed\|changes-requested\|escalate [--points <file>] [--track <id> --track-reason <text>] [--stage <id> --stage-reason <text>]` | Stores the verdict. Qory Apiary acts on it when the run ends. | Prints the verdict and keeps it in `.qory/artifacts/verdict/`. Nothing acts on it. |
 
+`index.json` lists every version of each artifact. It has one line for each artifact, up to
+its first version, and one line for each version, so an agent can search the file and read a
+part of it.
+
 In a run, the types `questions` and `review-comments` take only the name `main`.
 
 `qory artifact push --withdraw` exits 4 with a fix line, and sends nothing, for a name with no
@@ -6117,6 +6121,9 @@ A read, such as `qory artifact pull` or `qory work-item show`, is sent again in 
 
 For any other answer, qory sends the read once. While the gateway or Qory Apiary is
 unavailable, or still answers 429, a read fails after at most 150 seconds.
+
+The gateway takes 10 requests of a run at once and 10 a second, and answers 429 past that.
+A command sends its first 5 requests with no wait, and then at most 10 a second.
 
 ### Hidden characters
 
@@ -7727,6 +7734,13 @@ qory then makes `/tmp/qory-agent-home/projects` a symbolic link to it: Claude Co
 its transcripts into that folder of the run directory, Forager sends them to Qory
 Apiary, and a continuation of a run that ended `paused` resumes from them. Without the
 bind, qory makes no link, and the transcripts stay in the container.
+
+With the link, Claude Code would refuse the agent the files it saves long tool results in,
+which are beside the transcripts. So qory makes the folder of this session's results before
+Claude Code starts, and starts it with `--add-dir` for that folder, and with `--session-id`
+and a new id unless the launch has `--resume` or `--session-id`. The agent and its subagents
+read the results there. In a session that asks for no approvals, such as one that only reads
+the checkout, the transcripts and the results of other sessions stay refused.
 
 The empty folder holds no login, so keep the model key outside: see [The model
 key](#the-model-key). `HOME` stays the image's, and Claude Code reads nothing from
@@ -9597,12 +9611,13 @@ failure stops the push, and the commits stay local.
 The launch snapshot is what the session's agent read at its start: the newest version of
 the plan type that is neither cancelled nor a withdrawal, when the work item's stage writes
 that type, and the approved version of each other artifact type, with an `index.json` that
-lists only those versions. A session whose workflow has a `review_group` has the newest
-version, on the same terms, of every plan type that any workflow of the stack declares in
-`plan` and that its stage writes, and the approved version of each other type. qory fetches it
-into the run directory before the session starts, and copies it to `start-artifacts/` of
-the read-only inputs folder; `inputs.json` has its path in `qory.start_artifacts`, and the
-session's start in `qory.start_commits`.
+lists only those versions, with the lines of the one that `qory artifact pull` writes. A
+session whose workflow has a `review_group` has the newest version, on the same terms, of
+every plan type that any workflow of the stack declares in `plan` and that its stage
+writes, and the approved version of each other type. qory fetches it into the run directory
+before the session starts, and copies it to `start-artifacts/` of the read-only inputs
+folder; `inputs.json` has its path in `qory.start_artifacts`, and the session's start in
+`qory.start_commits`.
 A plan version that the agent pushes during the session is not in it.
 
 Each failure ends the run failed, with its end code:

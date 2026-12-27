@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -598,5 +599,78 @@ func TestLinkTranscriptsNeedsTheAgentHome(t *testing.T) {
 	}
 	if err := LinkTranscripts(getenv, "../x", "/y", claudeRuntime); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestOpenSavedResultsMakesTheFolderThroughTheLinkAlone is the folder of the agent's long
+// tool results: made with mode 0700 where the link of the transcripts leads, beside a
+// transcript that Forager restored there. With no link of the transcripts, or with a link
+// on the way that the image or a program in the container put there, the launch is as given
+// and nothing is made.
+func TestOpenSavedResultsMakesTheFolderThroughTheLinkAlone(t *testing.T) {
+	const id = "019b5f00-0000-7000-8000-000000000001"
+	args := []string{"-p", "go"}
+	open := func(agentHome, home string) []string {
+		return openSavedResults(agentHome, home, "projects", "transcripts", "/workspace", id, args, claudeRuntime)
+	}
+	setUp := func(t *testing.T) (agentHome, home, target string) {
+		agentHome, home = realTemp(t), realTemp(t)
+		target = filepath.Join(home, "transcripts")
+		if err := os.MkdirAll(filepath.Join(target, "-workspace"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return agentHome, home, target
+	}
+
+	t.Run("no link", func(t *testing.T) {
+		agentHome, home, target := setUp(t)
+		if launch := open(agentHome, home); !slices.Equal(launch, args) {
+			t.Errorf("the launch is %q", launch)
+		}
+		if made, _ := os.ReadDir(filepath.Join(target, "-workspace")); len(made) != 0 {
+			t.Errorf("made %v", made)
+		}
+	})
+	t.Run("a link", func(t *testing.T) {
+		agentHome, home, target := setUp(t)
+		if err := os.Symlink(target, filepath.Join(agentHome, "projects")); err != nil {
+			t.Fatal(err)
+		}
+		if launch := open(agentHome, home); len(launch) != 4 || !slices.Equal(launch[2:], args) {
+			t.Errorf("the launch is %q", launch)
+		}
+		for _, dir := range []string{id, id + "/tool-results"} {
+			wantMode(t, filepath.Join(target, "-workspace", dir), os.ModeDir|0o700)
+		}
+	})
+	t.Run("a link on the way", func(t *testing.T) {
+		agentHome, home, target := setUp(t)
+		if err := os.Symlink(target, filepath.Join(agentHome, "projects")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(target, "elsewhere"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../elsewhere", filepath.Join(target, "-workspace", id)); err != nil {
+			t.Fatal(err)
+		}
+		if launch := open(agentHome, home); !slices.Equal(launch, args) {
+			t.Errorf("the launch is %q", launch)
+		}
+		if made, _ := os.ReadDir(filepath.Join(target, "elsewhere")); len(made) != 0 {
+			t.Errorf("made %v through the link", made)
+		}
+	})
+}
+
+// wantMode fails the test unless path itself has mode, its type included.
+func wantMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode() != mode {
+		t.Errorf("%s has mode %v, want %v", path, fi.Mode(), mode)
 	}
 }

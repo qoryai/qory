@@ -219,9 +219,10 @@ func writeKept(file string, k preparation.Kept) error {
 // runtime reads there at its start, [preparation.PrepareHome]; it then reads the kept
 // names from the file its first argument names, removes from its environment every
 // [preparation.Dropped] name the file does not keep, but a prefixed name holding the
-// gateway's placeholder, and executes the launch after -- with its arguments unchanged.
-// It parses no flag. It prints nothing; on a failure it prints the fix first, then any
-// cause on the next line, naming no value, and the agent does not start.
+// gateway's placeholder, and executes the launch after -- with its arguments as given,
+// after the ones of [agentEnvResults]. It parses no flag. It prints nothing; on a failure
+// it prints the fix first, then any cause on the next line, naming no value, and the agent
+// does not start.
 func newAgentEnv() *cobra.Command {
 	return &cobra.Command{
 		Use:                "agent-env file [folder place] -- command [argument...]",
@@ -231,7 +232,8 @@ func newAgentEnv() *cobra.Command {
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Last before the agent: its home, made fresh, then the link of its
-			// transcripts, made after the check that the home is empty.
+			// transcripts, made after the check that the home is empty, and the folder of
+			// its long tool results, made through that link.
 			kept, err := agentEnvKept(args)
 			if err == nil {
 				err = preparation.FreshHome(os.Getenv, !checkoutWritable("."), kept.Runtime)
@@ -246,6 +248,9 @@ func newAgentEnv() *cobra.Command {
 			}
 			if err == nil {
 				path, argv, env, err = agentEnvLaunch(args, kept, os.Environ())
+			}
+			if err == nil {
+				argv, err = agentEnvResults(args, argv, kept.Runtime)
 			}
 			if err == nil {
 				err = syscall.Exec(path, argv, env)
@@ -280,6 +285,26 @@ func agentEnvLink(args []string, rt preparation.Runtime) error {
 		return err
 	}
 	return preparation.LinkTranscripts(os.Getenv, link.folder, link.under, rt)
+}
+
+// agentEnvResults is argv, the launch of a session of rt, with the arguments that let the
+// agent read its long tool results through the link of the transcripts, see
+// [preparation.OpenSavedResults], and argv for the verb's arguments args with no link.
+func agentEnvResults(args, argv []string, rt preparation.Runtime) ([]string, error) {
+	_, link, _, err := agentEnvParts(args)
+	if err != nil || link.folder == "" {
+		return argv, err
+	}
+	// The program reads its working folder with each link resolved.
+	cwd, err := os.Getwd()
+	if err == nil {
+		cwd, err = filepath.EvalSymlinks(cwd)
+	}
+	if err != nil {
+		return nil, err
+	}
+	launch := preparation.OpenSavedResults(os.Getenv, link.folder, link.under, cwd, newUUID(), argv[1:], rt)
+	return append(argv[:1:1], launch...), nil
 }
 
 // agentEnvKept reads the file of the agent-env verb's arguments, see [preparation.Kept].

@@ -415,7 +415,7 @@ func TestAPullInAReadRunPrintsTheTemporaryStore(t *testing.T) {
 	}
 
 	wantFile(t, filepath.Join(dir, "demo", "main", "v2", "demo.md"), "new demo")
-	wantFile(t, filepath.Join(dir, "index.json"), server.index)
+	wantIndex(t, filepath.Join(dir, "index.json"), server.index)
 
 	if _, err := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(err) {
 		t.Errorf("the store's .gitignore: %v", err)
@@ -471,7 +471,7 @@ func TestAPushAfterAPullInAReadRun(t *testing.T) {
 
 	_, err = run(t, "artifact", "pull", "demo", "--version", "9")
 	wantExit(t, err, cmd.ExitInput, "Choose a version that "+filepath.Join(dir, "index.json")+" lists. demo has no version 9.")
-	wantFile(t, filepath.Join(dir, "index.json"), server.index)
+	wantIndex(t, filepath.Join(dir, "index.json"), server.index)
 }
 
 // TestAWriteRunKeepsTheStoreInTheCheckout is a run whose checkout it can write: the store

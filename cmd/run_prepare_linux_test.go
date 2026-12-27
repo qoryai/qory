@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -135,6 +136,77 @@ func TestAgentEnvLinksTheTranscriptsAfterTheHome(t *testing.T) {
 	}
 	if fi, err := os.Lstat(preparation.AgentHome); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 		t.Errorf("the agent's home is %v (%v), want a folder of mode 0700", fi, err)
+	}
+}
+
+// TestAgentEnvOpensTheSavedResultsOfTheSession is a walled session of Claude Code whose
+// transcripts are linked to the mount below HOME, with settings as a read run has them:
+// the launch opens one folder of the agent's home, the one where Claude Code saves this
+// session's long tool results, and the folder is there when the program starts. Through
+// the link, Claude Code 2.1.358 refuses the agent a Read of those files, and it leaves out
+// an added folder that does not exist at its start. /dev/shm, a mount that a test can
+// write, stands in for the place where Forager binds the run's transcript folder.
+func TestAgentEnvOpensTheSavedResultsOfTheSession(t *testing.T) {
+	const conversation = "11111111-2222-4333-8444-555555555555"
+	info, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil || !preparation.Mounted(info, "/dev/shm") {
+		t.Skipf("no mount at /dev/shm: %v", err)
+	}
+	for name, resume := range map[string][]string{
+		"a new conversation":       nil,
+		"a continued conversation": {"--resume", conversation},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agentHomeFree(t)
+			work := t.TempDir()
+			slug := regexp.MustCompile("[^A-Za-z0-9]").ReplaceAllString(work, "-")
+			t.Cleanup(func() { _ = os.RemoveAll(filepath.Join("/dev/shm", slug)) })
+			file := filepath.Join(t.TempDir(), "kept")
+			if err := os.WriteFile(file, preparation.Kept{Always: []string{"CLAUDE_CONFIG_DIR"}, Runtime: preparation.Runtime{Name: "claude"}}.File(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			settings := `{"permissions":{"defaultMode":"dontAsk","blockReadsOutsideWorkingDirectories":true,"additionalDirectories":["/tmp/qory-artifacts"]}}`
+			program := filepath.Join(t.TempDir(), "agent")
+			if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			args := slices.Concat([]string{"-test.run=^$", "--", file, "projects", "dev/shm", "--", program, "--settings", settings, "-p", "go"}, resume)
+			c := exec.Command(os.Args[0], args...)
+			c.Dir = work
+			c.Env = []string{"QORY_TEST_AGENT_ENV=1", "PATH=" + os.Getenv("PATH"), "HOME=/", "CLAUDE_CONFIG_DIR=" + preparation.AgentHome}
+			out, err := c.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			launch := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+			var opened []string
+			id := conversation
+			for _, a := range launch {
+				if folder, ok := strings.CutPrefix(a, "--add-dir="); ok {
+					opened = append(opened, folder)
+				}
+				if given, ok := strings.CutPrefix(a, "--session-id="); ok && resume == nil {
+					id = given
+				} else if ok {
+					t.Errorf("the launch %q sets a session id beside --resume, which Claude Code refuses", launch)
+				}
+			}
+			if len(opened) != 1 {
+				t.Fatalf("the launch %q opens the folders %q, want the one of the session's saved results", launch, opened)
+			}
+			if resume == nil && id == conversation {
+				t.Fatalf("the launch %q sets no session id", launch)
+			}
+			if want := filepath.Join(preparation.AgentHome, "projects", slug, id, "tool-results"); opened[0] != want {
+				t.Errorf("the launch opens %s, want %s", opened[0], want)
+			}
+			if fi, err := os.Stat(opened[0]); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+				t.Errorf("the folder of the saved results at the start is %v (%v), want a folder of mode 0700", fi, err)
+			}
+			if given := slices.Concat([]string{"--settings", settings, "-p", "go"}, resume); len(launch) < len(given) || !slices.Equal(launch[len(launch)-len(given):], given) {
+				t.Errorf("the launch %q changes the arguments it was given", launch)
+			}
+		})
 	}
 }
 

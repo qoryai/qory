@@ -101,7 +101,8 @@ func launchSnapshot(ctx context.Context, run openedRun, in string, plans, writte
 }
 
 // fetchStartArtifacts writes the launch snapshot of [startArtifacts] into dir, an empty
-// folder, through client; with client nil, an index.json with no artifact alone.
+// folder, through client; with client nil, an index.json with no artifact alone. The agent
+// reads a copy of the folder, so index.json has the lines of [indexLines].
 func fetchStartArtifacts(ctx context.Context, client *runapi.Client, dir string, plans, written []string) error {
 	store := &artifactStore{root: filepath.Dir(dir), dir: dir, fresh: true}
 	empty := []byte(`{"artifacts":[]}` + "\n")
@@ -129,7 +130,7 @@ func fetchStartArtifacts(ctx context.Context, client *runapi.Client, dir string,
 	if err != nil {
 		return err
 	}
-	return store.writeIndex(raw)
+	return store.writeIndex(indexLines(raw))
 }
 
 // snapshotPlanTypes are the plan types of the launch snapshot of a session of the workflow
