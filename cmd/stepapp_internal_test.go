@@ -250,7 +250,7 @@ func TestAFailedLockedCheckRunsOnceMoreOnItsApp(t *testing.T) {
 			if log, _ := os.ReadFile(filepath.Join(dir, "log")); string(log) != "run 2\n" {
 				t.Errorf("log %q, want the second run's", log)
 			}
-			if notMet := notMetCriteria(folder, c.s.manifest); len(notMet) != wantNotMet {
+			if notMet, _ := notMetCriteria(folder, c.s.manifest); len(notMet) != wantNotMet {
 				t.Errorf("not met %q, want %d", notMet, wantNotMet)
 			}
 		})
@@ -345,7 +345,7 @@ func TestAFailedLockedCheckOfThePutBackCopyRunsOnceMore(t *testing.T) {
 	if !slices.Equal(c.run.calls, want) {
 		t.Errorf("calls %q, want %q", c.run.calls, want)
 	}
-	if notMet := notMetCriteria(folder, m); len(notMet) != 0 {
+	if notMet, _ := notMetCriteria(folder, m); len(notMet) != 0 {
 		t.Errorf("not met %q, want none", notMet)
 	}
 }
@@ -414,7 +414,7 @@ func TestALockedCheckPassesOnAnAppWhoseFirstAnswerIsLate(t *testing.T) {
 	if rec, raw := record(t, folder, passFirst, "ac-1-1"); rec.Exit == nil || *rec.Exit != 0 || requests.Load() != 2 {
 		t.Errorf("result.json %s after %d requests, want exit 0 after 2", raw, requests.Load())
 	}
-	if notMet := notMetCriteria(folder, c.s.manifest); len(notMet) != 0 {
+	if notMet, _ := notMetCriteria(folder, c.s.manifest); len(notMet) != 0 {
 		t.Errorf("not met %q, want none", notMet)
 	}
 }
@@ -923,7 +923,8 @@ func TestTheReviewSendsAnAppThatEndedToBuild(t *testing.T) {
 	}
 	w := where{stage: "verify"}
 	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"not_met","evidence":"The app stopped during the checks."}`, "")
-	events := w.verificationEvents(&refs{}, contracts.Findings{}, data, verifiedCommit, runCriteria3, nil, notMetCriteria(folder, m), criterionCauses(folder, m))
+	notMet, _ := notMetCriteria(folder, m)
+	events := w.verificationEvents(&refs{}, contracts.Findings{}, data, verifiedCommit, runCriteria3, nil, notMet, criterionCauses(folder, m))
 	events = append(events, w.stepEvents(&refs{}, contracts.Findings{}, folder, []string{"ac-1-1"})...)
 	if got, want := shownEvents(events), []string{"raise locked-checks criterion/ac-1", "raise locked-checks check/locked-check-ac-1-1"}; !slices.Equal(got, want) {
 		t.Fatalf("events %q, want %q", got, want)

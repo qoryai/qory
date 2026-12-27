@@ -152,7 +152,7 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 	one := findings[0]
 	wantOne := `{"id":"f1","stage":"st_8w3k0q9t2v","source":{"kind":"reviewer","name":"code-reviewer"},"severity":"blocking","state":"open",` +
 		`"quote":"quote f1","file":"a.go","line":3,"point":"point f1","problem":"problem f1","fix":"fix f1","proof":"proof f1",` +
-		`"disputed":true,"replies":[{"kind":"fixed","reason":"Fixed in a1b2c3.","round":2},{"kind":"disputed","reason":"The input is checked.","round":3}]}`
+		`"disputed":true,"answered":true,"replies":[{"kind":"fixed","reason":"Fixed in a1b2c3.","round":2},{"kind":"disputed","reason":"The input is checked.","round":3}]}`
 	gotOne, _ := json.Marshal(one)
 	var a, b any
 	if err := json.Unmarshal(gotOne, &a); err != nil {
@@ -205,6 +205,9 @@ func TestReviewLedgerBuilderFindings(t *testing.T) {
 	round, findings := decodedFile(t, data)
 	if round != 2 || !slices.Equal(ids(findings), []string{"f1", "f3", "f4", "f5"}) {
 		t.Errorf("the round is %d and the findings are %v, want round 2 and the open and accepted findings of every stage and source", round, ids(findings))
+	}
+	if answered, has := findings[0]["answered"]; !has || answered != false {
+		t.Errorf("a finding with no reply has answered %v, want false", answered)
 	}
 	if findings[2]["state"] != "accepted" {
 		t.Errorf("the accepted finding has the state %v, want accepted", findings[2]["state"])

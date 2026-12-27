@@ -158,8 +158,7 @@ func failedScenarioIDs(data []byte) []string {
 // criteria's number; and criteria that qory cannot read. Such a verification counts as
 // none. With criteria.none, a verification needs no criterion and no criteria_version,
 // and qory does not use the one it has. titles is the titles of the failed scenarios by id,
-// see [reviewJoinPlan.scenarioTitles]. A member knows a scenario by its title, so the point
-// and the fix have the title, and never the id.
+// see [reviewJoinPlan.scenarioTitles].
 func readVerification(data []byte, commit string, criteria criteriaVersion, titles map[string]string) (failures []verificationFailure, judged map[string]string, point, cause string) {
 	var v verificationFile
 	unread := func(cause string) ([]verificationFailure, map[string]string, string, string) {
@@ -226,26 +225,44 @@ func readVerification(data []byte, commit string, criteria criteriaVersion, titl
 		if !scenarioForm.MatchString(f.Scenario) {
 			return unread(otherID("scenario", f.Scenario))
 		}
-		point, demo := "A demo failed.", "the demo"
-		if title := titles[f.Scenario]; title != "" {
-			demo = `"` + title + `"`
-			point = fmt.Sprintf("Demo %s failed.", demo)
-		}
-		failures = append(failures, verificationFailure{sourceScenario, f.Scenario, checkText{
-			point:   point,
-			problem: f.Cause,
-			fix:     fmt.Sprintf("Fix the cause, then push the change so that %s runs on the new commit.", demo),
-		}})
+		failures = append(failures, scenarioFailure(f.Scenario, titles[f.Scenario], f.Cause))
 	}
 	return failures, judged, "", ""
+}
+
+// scenarioFailure is the failure of the demo scenario id because of cause. A member knows a
+// scenario by its title, so the point and the fix have the title, and never the id.
+func scenarioFailure(id, title, cause string) verificationFailure {
+	point, demo := "A demo failed.", "the demo"
+	if title != "" {
+		demo = `"` + title + `"`
+		point = fmt.Sprintf("Demo %s failed.", demo)
+	}
+	return verificationFailure{sourceScenario, id, checkText{
+		point:   point,
+		problem: cause,
+		fix:     fmt.Sprintf("Fix the cause, then push the change so that %s runs on the new commit.", demo),
+	}}
+}
+
+// notMetFailure is the failure of the criterion id, which the step results have as not met,
+// see [notMetCriteria], with cause, its cause of [criterionCauses], as the proof.
+func notMetFailure(id, problem, cause string) verificationFailure {
+	shown := strings.ToUpper(id)
+	return verificationFailure{sourceCriterion, id, checkText{
+		point:   fmt.Sprintf("%s is not met.", shown),
+		problem: problem,
+		fix:     fmt.Sprintf("Make the locked checks of %s pass.", shown),
+		proof:   cause,
+	}}
 }
 
 // sourceFailed is the events for the source kind and name whose check failed: a raise of a
 // blocking finding by by when none is open for the stage, and a repeat of each open one
 // otherwise. The texts are masked and cut to the limits of a finding; an empty problem is
-// the point, and an empty proof the problem. An open finding of a criterion whose proof is
-// not the new one closes as dismissed with [textCauseChanged], since Build reads the cause
-// in the proof; when no open one is left, the new finding is raised.
+// the point, and an empty proof the problem. An open finding of a criterion or a scenario
+// whose proof is not the new one closes as dismissed with [textCauseChanged], since Build
+// reads the cause in the proof; when no open one is left, the new finding is raised.
 func (w where) sourceFailed(r *refs, found contracts.Findings, by, kind, name string, t checkText) []contracts.FindingsPostEvent {
 	point := oneLine(maskText(t.point), maxPoint)
 	problem := cut(maskText(t.problem), maxProof)
@@ -262,7 +279,7 @@ func (w where) sourceFailed(r *refs, found contracts.Findings, by, kind, name st
 		if f.Stage != w.stage || f.State != stateOpen || f.Source.Kind != kind || f.Source.Name != name {
 			continue
 		}
-		if kind == sourceCriterion && f.Proof != proof {
+		if (kind == sourceCriterion || kind == sourceScenario) && f.Proof != proof {
 			events = append(events, contracts.FindingsPostEvent{Kind: eventCloseDismiss, By: by, ID: f.ID, Reason: textCauseChanged})
 			continue
 		}
@@ -276,9 +293,14 @@ func (w where) sourceFailed(r *refs, found contracts.Findings, by, kind, name st
 		contracts.FindingPlace{Quote: point}, point, problem, t.fix, proof))
 }
 
-// textCauseChanged is the reason of the close of an open finding of a criterion whose cause
-// changed, see [where.sourceFailed].
+// textCauseChanged is the reason of the close of an open finding of a criterion or a
+// scenario whose cause changed, see [where.sourceFailed].
 const textCauseChanged = "The cause changed."
+
+// failureEvents is [where.sourceFailed]'s events for f.
+func (w where) failureEvents(r *refs, found contracts.Findings, f verificationFailure) []contracts.FindingsPostEvent {
+	return w.sourceFailed(r, found, bySource(f.kind), f.kind, f.name, f.text)
+}
 
 // bySource is the by of the events of a finding of the source kind from the verification:
 // [byLockedChecks] for a criterion, [byDemoEvidence] for a scenario.
@@ -348,18 +370,12 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 		if slices.ContainsFunc(failures, func(f verificationFailure) bool { return f.kind == sourceCriterion && f.name == id }) {
 			continue
 		}
-		shown := strings.ToUpper(id)
-		f := verificationFailure{sourceCriterion, id, checkText{
-			point:   fmt.Sprintf("%s is not met.", shown),
-			problem: notMet[id],
-			fix:     fmt.Sprintf("Make the locked checks of %s pass.", shown),
-			proof:   causes[id],
-		}}
+		f := notMetFailure(id, notMet[id], causes[id])
 		if cause == "" {
 			failures = append(failures, f)
 			continue
 		}
-		fromSteps = append(fromSteps, w.sourceFailed(r, found, bySource(f.kind), f.kind, f.name, f.text)...)
+		fromSteps = append(fromSteps, w.failureEvents(r, found, f)...)
 	}
 	if cause != "" {
 		fix := "Start the stage again from the work item so that Verify runs on this commit. If the finding comes back, read the cause in the log of Verify's session."
@@ -384,7 +400,7 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 			continue
 		}
 		failed[f.kind+" "+f.name] = true
-		events = append(events, w.sourceFailed(r, found, bySource(f.kind), f.kind, f.name, f.text)...)
+		events = append(events, w.failureEvents(r, found, f)...)
 	}
 	events = append(events, w.sourcePassed(found, byLockedChecks, sourceCriterion, func(name string) bool {
 		return judged[name] == "met" && !failed[sourceCriterion+" "+name]
@@ -439,13 +455,37 @@ func stepSignal(n int) string {
 // maxStepRecord is the most bytes of a step's result.json that qory reads.
 const maxStepRecord = 1 << 20
 
-// lockedCheckFailure is the point and the problem of the finding of the step id of pass,
-// passFirst or passSecond, from its result.json in results, the folder of the step results;
-// ok is false for a step whose command ran and exited with 0. One step has one finding, of the first cause
+// stepEnd is what the result of a step says about the change.
+type stepEnd int
+
+const (
+	// stepPassed is a step whose command ran and exited with 0.
+	stepPassed stepEnd = iota
+	// stepFailed is a step whose command failed.
+	stepFailed
+	// stepAppStopped is a step of a pass whose app did not start or had ended.
+	stepAppStopped
+	// stepNotJudged is a step that says nothing about the change: it has no result that qory
+	// can read, an install before it failed, or it was stopped for another cause than the app.
+	stepNotJudged
+)
+
+// lockedCheckFailure is [readStepEnd]'s text of the step id of pass; ok is false for a step
+// that passed.
+func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
+	t, end := readStepEnd(results, pass, id)
+	return t, end != stepPassed
+}
+
+// readStepEnd is how the step id of pass, passFirst or passSecond, ended, from its
+// result.json in results, the folder of the step results, and the point and the problem of
+// its finding, none for a step that passed. One step has one finding, of the first cause
 // in this order: no result that qory can read, a step that did not run, that qory stopped,
 // or that failed when the app of its pass had ended, a failed install, the
-// step's time limit, out of memory, a signal, and an exit status other than 0.
-func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
+// step's time limit, out of memory, a signal, and an exit status other than 0. A step that
+// names no criterion, such as the one that films the demos, exits with 0 also when the app
+// ended before all of its work: with an app that ended, it counts as stopped by it.
+func readStepEnd(results, pass, id string) (t checkText, end stepEnd) {
 	fix := fmt.Sprintf("Fix the cause, then push the change so that locked check %s runs on the new commit.", id)
 	const again = "Start the stage again from the work item so that qory runs the locked checks again."
 	// why is the cause of a result that qory cannot read, with no path of the machine.
@@ -480,34 +520,42 @@ func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 		if errors.Is(err, fs.ErrNotExist) {
 			problem = "qory found no result.json for this step."
 		}
-		return checkText{point: fmt.Sprintf("Locked check %s has no result.", id), problem: problem, fix: again}, true
+		return checkText{point: fmt.Sprintf("Locked check %s has no result.", id), problem: problem, fix: again}, stepNotJudged
 	case rec.State == "stopped":
 		if rec.Stop == nil || strings.TrimSpace(*rec.Stop) == "" {
-			return checkText{point: fmt.Sprintf("Locked check %s did not run to its end.", id), fix: again}, true
+			return checkText{point: fmt.Sprintf("Locked check %s did not run to its end.", id), fix: again}, stepNotJudged
 		}
-		then := "start the stage again from the work item."
 		if stoppedByApp(results, pass, *rec.Stop) {
 			// The work item goes back to Build.
-			then = "push the change."
+			return stoppedText(id, *rec.Stop, "push the change."), stepAppStopped
 		}
-		return checkText{point: fmt.Sprintf("Locked check %s did not run to its end.", id), problem: *rec.Stop,
-			fix: "Follow the first sentence of the problem, then " + then}, true
+		return stoppedText(id, *rec.Stop, "start the stage again from the work item."), stepNotJudged
 	case failedInstall:
-		return checkText{point: fmt.Sprintf("An install before locked check %s failed, so the check did not run.", id), fix: fix}, true
+		return checkText{point: fmt.Sprintf("An install before locked check %s failed, so the check did not run.", id), fix: fix}, stepNotJudged
 	case rec.TimedOut != nil && *rec.TimedOut:
-		return checkText{point: fmt.Sprintf("Locked check %s was stopped at its time limit.", id), fix: fix}, true
+		return checkText{point: fmt.Sprintf("Locked check %s was stopped at its time limit.", id), fix: fix}, stepFailed
 	case rec.OOMKilled:
-		return checkText{point: fmt.Sprintf("Locked check %s was stopped because it used more memory than the run allows.", id), fix: fix}, true
+		return checkText{point: fmt.Sprintf("Locked check %s was stopped because it used more memory than the run allows.", id), fix: fix}, stepFailed
 	case rec.Signal != nil:
-		return checkText{point: fmt.Sprintf("Locked check %s was stopped by signal %s.", id, stepSignal(*rec.Signal)), fix: fix}, true
+		return checkText{point: fmt.Sprintf("Locked check %s was stopped by signal %s.", id, stepSignal(*rec.Signal)), fix: fix}, stepFailed
 	case rec.Exit == nil || *rec.Exit != 0:
 		status := "no exit status"
 		if rec.Exit != nil {
 			status = "exit status " + strconv.Itoa(*rec.Exit)
 		}
-		return checkText{point: fmt.Sprintf("Locked check %s failed with %s.", id, status), fix: fix}, true
+		return checkText{point: fmt.Sprintf("Locked check %s failed with %s.", id, status), fix: fix}, stepFailed
 	}
-	return checkText{}, false
+	if start, _ := readStartRecord(results, pass); start.Ended != nil && !stepOfCriterion.MatchString(id) {
+		return stoppedText(id, start.Ended.Cause, "push the change."), stepAppStopped
+	}
+	return checkText{}, stepPassed
+}
+
+// stoppedText is the text of the step id that stop, its stop line, stopped; then is what a
+// person does after the first sentence of stop.
+func stoppedText(id, stop, then string) checkText {
+	return checkText{point: fmt.Sprintf("Locked check %s did not run to its end.", id), problem: stop,
+		fix: "Follow the first sentence of the problem, then " + then}
 }
 
 // shownCheckPoint is point, a point of [lockedCheckFailure] for the step id, as a member

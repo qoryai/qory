@@ -975,8 +975,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var steps *stepsPlan
 			var stepResults string
 			// notMet is qory's judgement of the criteria from the steps' results, nil before
-			// stepsWork made it, see [notMetCriteria].
-			var notMet map[string]string
+			// stepsWork made it, and shownNotMet the same with the points as a member reads
+			// them, see [notMetCriteria].
+			var notMet, shownNotMet map[string]string
 			var stepsTook time.Duration
 			var unlocked *criteriaVersion
 			// laterSteps is whether the session that starts is a later session whose
@@ -2240,7 +2241,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// qory judges the criteria from both passes here, outside every session, and
 				// keeps the judgement in this process for the check of each verification and
 				// for the review after Verify.
-				notMet = notMetCriteria(folder, steps.manifest)
+				notMet, shownNotMet = notMetCriteria(folder, steps.manifest)
 				checks.setNotMet(notMet)
 				inputsPending.StepResults = folder
 				m := stepsMount(folder)
@@ -2746,6 +2747,60 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				answeredFirst = true
 				return prepareLater(1)
 			}
+			// draftFacts is the draft's facts of the request after a session: none for a target
+			// that is not a repository the run pushes.
+			draftFacts := func() provisioner.DraftFacts {
+				switch {
+				case merges != nil:
+					return merges.facts()
+				case draftsRepository(fromCode, level, branch):
+					return provisioner.DraftFacts{DraftVersion: branch.Repositories[0].Commit, ChangeRequests: folderFacts(branch, nil, true)}
+				}
+				return provisioner.DraftFacts{}
+			}
+			// failedChecksWork ends a run whose steps before session 1 failed on the change, see
+			// [failedOnTheChange], with [errNoSession]: it posts the findings and the verdict, and
+			// sends the request after session 1, which returns the work item. As after a session,
+			// the setup container is removed before the request. An answer that starts a session
+			// ends the run failed, with [textNoReturn]. When the work item cannot return, it
+			// does nothing: the sessions start.
+			failedChecksWork := func() error {
+				if !fromCode.shared || !findings.active() {
+					return nil
+				}
+				scenarios, failed := failedOnTheChange(stepResults, steps.manifest, notMet)
+				if !failed {
+					return nil
+				}
+				stage, err := findings.stageToReturn(ctx)
+				if err != nil {
+					return &runLineError{err}
+				}
+				if !stage.canReturn {
+					return nil
+				}
+				said(textChecksFailed)
+				if err := removeSetupWork(); err != nil {
+					return err
+				}
+				if err := findings.returnFailed(ctx, stage, steps, stepResults, shownNotMet, scenarios); err != nil {
+					return &runLineError{err}
+				}
+				if merges != nil {
+					// The request before the first session had the merge.
+					merges.result, merges.results = preparation.MergeResult{}, nil
+				}
+				a, endLine, err := askNextSession(ctx, run.NextSession, 1, session.Outcome{State: event.StateSucceeded}, draftFacts())
+				switch {
+				case err != nil:
+					return &runLineError{err}
+				case endLine != "":
+					fmt.Fprintln(streams.errOut, endLine)
+				case a.Next != contracts.NextSessionKindEnd:
+					return &runLineError{reviewStop(textNoReturn, "")}
+				}
+				return errNoSession
+			}
 			// reviewWork prepares the review that the run starts at as a later session, see
 			// atReview, after the setup and the steps before session 1. The run pushed the
 			// commit of each folder before it paused, and its suite ran then: the review reads
@@ -2761,9 +2816,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				firstHooks, err = hooksOf(1)
 				return err
 			}
-			// noSession closes a run whose request before the first session got the end of the
-			// run: succeeded, with no session, exit 0; failed, exit 1, when the abort at the close
-			// failed.
+			// noSession closes a run whose request before the first session, or whose failed
+			// checks, see failedChecksWork, got the end of the run: succeeded, with no session,
+			// exit 0; failed, exit 1, when the abort at the close failed.
 			noSession := func() error {
 				_, closedAs := closeRun(session.Outcome{State: event.StateSucceeded})
 				lines.done(nil)
@@ -2830,6 +2885,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				if prepErr == nil && steps != nil {
 					prepErr = stepsWork()
+				}
+				if prepErr == nil && steps != nil && !atReview {
+					prepErr = failedChecksWork()
 				}
 				if prepErr == nil && (readOnly || reading) && stepsBefore == nil {
 					prepErr = removeSetupWork()
@@ -3283,14 +3341,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				// The draft's facts: none for a target that is not a repository the run pushes.
-				var facts provisioner.DraftFacts
-				switch {
-				case merges != nil:
-					facts = merges.facts()
-				case draftsRepository(fromCode, level, branch):
-					facts = provisioner.DraftFacts{DraftVersion: branch.Repositories[0].Commit, ChangeRequests: folderFacts(branch, nil, true)}
-				}
 				// No process of the session may push once Qory Apiary hears that it ended: before
 				// the request, the stop of a walled agent is proven, and a write run's setup
 				// container is removed. The push step did both for a session that keeps work.
@@ -3319,7 +3369,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if nextKey {
 					said(fmt.Sprintf(textNextKey, res.Session, outcomeOf(asked.State, asked.Reason).reason, number))
 				} else {
-					a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, facts)
+					a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, draftFacts())
 					switch {
 					case nextErr != nil:
 						laterErr = &runLineError{nextErr}

@@ -3872,9 +3872,12 @@ checkout and its branch, until Qory Apiary ends it. After each session, once the
 result is posted and the push step passed, qory sends the next-session request over the
 gateway's link: the session's number, the state the session ended in, and its reason. qory
 sends no request after a session that ended `paused`, that a stop ended, that did not join,
-or whose push step failed or found the run ended; the run closes as that session ended. A
-new session can follow a Codex session that ended `paused`, see [A Codex session that stops
-for its model key](#a-codex-session-that-stops-for-its-model-key).
+or whose push step failed or found the run ended; the run closes as that session ended. When
+qory returns the work item for a check or a demo that failed before session 1, it sends the
+request for session 1 with no session (see [The steps before the
+session](#the-steps-before-the-session)). A new session can follow a Codex session that
+ended `paused`, see [A Codex session that stops for its model
+key](#a-codex-session-that-stops-for-its-model-key).
 
 An agent hook at a session's end runs as a session too, and takes the next number (see
 [Agent hooks](#agent-hooks)). qory sends no next-session request for it. So with one agent
@@ -8839,8 +8842,11 @@ prints the line `qory run: a download failed; trying again for up to 2 minutes`.
 
 - A session that writes starts with `open-findings.json` in its inputs folder, read-only:
   each open finding of the work item and each finding that a person accepted, each with
-  its replies. Each has the `state` `open` or `accepted`. The session gets no file when
-  the work item has no such finding, and qory removes the file of the session before.
+  its replies. Each has the `state` `open` or `accepted`. On an open finding,
+  `answered` is true when it has a reply after it was last raised, repeated or reopened:
+  Build has done its part, and the next review closes or repeats it. `previous_findings`
+  has `answered` too. The session gets no file when the work item has no such finding, and
+  qory removes the file of the session before.
 - When a session that writes starts, qory reads the highest pass of each `fix:f<n>` row in
   the newest `build-ledger` version of the stage, from any writer. The ledger is
   cumulative, so a row of a pass (1 for the first run of a step, one more for each later
@@ -9137,6 +9143,10 @@ the two base commits of the review.` on line 1. A second run helps when the read
 a passing reason, such as the network. When the forge no longer has the stored base, taking
 the work item in again stores a new base.
 
+When a check or a demo scenario fails before session 1 and the workflow's entry in the
+process has a `return`, the work item returns with no session and no review, see **A failed
+check or scenario** in [The steps before the session](#the-steps-before-the-session).
+
 After the review session, qory posts the round as for a review join, with no base, and
 adds findings for Verify's result. Each is blocking, so the verdict `passed` needs none of
 them open:
@@ -9197,15 +9207,17 @@ criterion that `matrix` leaves out gets `<ID> was not verified.` instead. Either
 proof has the step's cause, for Build, see
 [The cause of a criterion that is not met](#the-cause-of-a-criterion-that-is-not-met). While a later verification leaves
 another criterion out, qory repeats its finding. A finding of a scenario closes when
-`failed_scenarios` no longer has the scenario.
+`failed_scenarios` no longer has the scenario. When the scenario fails again with another
+cause, qory closes it as dismissed with `The cause changed.` and raises a new finding.
 
 A locked check of the first pass gets one finding, for the first cause in this order:
 
 1. `A check of <ID> has no result.`: qory found no `result.json` of the step, or could
    not read it.
 2. `A check of <ID> did not run to its end.`: the step did not run, qory stopped it, or it
-   failed and the app of its pass had ended. The problem of the finding is the step's stop
-   line, and the first sentence of that line is the fix.
+   failed and the app of its pass had ended. For a step that names no criterion, the end of
+   the app is enough. The problem of the finding is the step's stop line, and the first
+   sentence of that line is the fix.
 3. `An install before a check of <ID> failed, so the check did not run.`
 4. `A check of <ID> was stopped at its time limit.`
 5. `A check of <ID> was stopped because it used more memory than the run allows.`
@@ -9326,7 +9338,9 @@ before the review does not have the file. When qory cannot make the list or writ
 file, the review does not start and the run closes `failed`: `Start the stage again from
 the work item in Qory Apiary.` on line 1 and `qory could not list the changed check files
 for the reviewers, so the review did not start: <cause>` on line 2, where the cause is
-what failed, such as `Repository <name>: git diff failed: ...`. A review that reads
+what failed, such as `Repository <name>: git diff failed: ...`. Before the return for a
+failed check, line 2 is `qory could not list the changed check files, so the work item was
+not returned: <cause>`. A review that reads
 another commit than the steps ran on stops with the same line 1 and `The steps before
 session 1 ran on commit <id>, and the review reads <id>, so the review did not start`. A
 copy of a further repository that fails stops the review as the copy of the run's
@@ -9961,8 +9975,9 @@ its port opened, when the app container ran; and `resolve.log`, when the image r
 (see [The app start of the step
 manifest](../contracts/harness/v1/README.md#the-app-start-of-the-step-manifest)). Each log
 has at most 1 MiB, with the run's secret values masked. The app's variables are in no file
-of the results. Before a review after Verify, qory adds `second/put-back.json`, see [The
-list of changed check files](#the-list-of-changed-check-files).
+of the results. Before a review after Verify, and before it returns the work item for a
+failed check, qory adds `second/put-back.json`, see [The list of changed check
+files](#the-list-of-changed-check-files).
 
 **The judgement of the criteria.** Once the steps end, qory judges each acceptance
 criterion from their results, outside every session, and keeps the judgement in the
@@ -9988,6 +10003,40 @@ also reads the judgement, see [A review after Verify](#a-review-after-verify). A
 a row of `matrix`, that has a member twice or a member name in another case is refused as
 a push that cannot be read: `Send each member of the push once, in lower case`.
 
+**A failed check or scenario.** In a run whose documents set `shared_run`, and whose
+workflow's entry in the process has a `return`, qory returns the work item right after the
+steps, and no session starts, when one of these holds:
+
+- A check of a criterion, such as `ac-3-1`, exited with a status other than 0, ended on a
+  signal, or was stopped at its time limit or because it used too much memory, in either
+  pass.
+- The app did not start, or it ended and so stopped a step. A step that names no criterion,
+  such as one that films the demos, counts as stopped by an app that ended, also when it
+  exited with 0.
+- The result file of a step with `harness: true` has an entry in `failed_scenarios`.
+
+qory prints `qory run: A check or a demo failed before session 1, so no session starts.` It
+raises the findings that [A review after Verify](#a-review-after-verify) raises for the same
+failures, one for each criterion, scenario and locked check, and closes the findings of the
+locked checks that passed. The problem of a criterion's finding is the line of its first
+failed check, such as `A check of AC-2 failed with exit status 1.` When the app ended in the
+first pass, the finding of a scenario also has the app's stop line. The findings of criteria
+and scenarios close only in the review after Verify. qory then sends the verdict
+`changes-requested` and the next-session request for session 1, `succeeded`, and the run
+closes `succeeded`.
+
+With no `return` in the entry, or with the entry in a loop, the sessions start, and the
+review after them returns the work item. qory reads which holds from `run.can_return` of the
+work item, after a failure alone and before it posts anything; a missing `can_return` counts
+as false. When Qory Apiary answers the request with a session all the same, the run closes
+`failed` with `Qory Apiary started a session after the failed check, although the work item
+can return`.
+
+The sessions start all the same when a step has no result that qory can read, had a failed
+install, or was stopped for another cause than the app, also beside a failed check. They
+start too when only a step that names no criterion failed, and in a run that continues at a
+review.
+
 **A step that stops.** A step that qory did not run, or stopped, or that failed when the
 app of its pass had ended, gets its stop line in its `result.json`; the run goes on, and
 qory prints:
@@ -9997,8 +10046,9 @@ qory run: <the stop line>
   Step <pass>/<id> stopped, and its result has this line. The session starts with the results of every step.
 ```
 
-A step that the run's time limit stopped ends the run instead, and its line leaves out the
-last sentence (see the shared time limit above).
+The line of a step that the app stopped leaves out the last sentence, and so does the line
+of a step that the run's time limit stopped, which ends the run (see the shared time limit
+above).
 
 **What stops the run.** Each stop comes before the session joins and closes the run
 `failed`. A stop marked `harness_invalid` closes with that end code, since the harness can

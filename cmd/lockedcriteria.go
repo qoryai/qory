@@ -24,9 +24,10 @@ var stepOfCriterion = regexp.MustCompile(`^(ac-[1-9][0-9]{0,3})-[1-9][0-9]*$`)
 // first such step; [criterionCauses] has the causes in full. A step counts for the
 // criterion that its id names, see [stepOfCriterion]; a step with another id counts for
 // none. A criterion with no step, such as one that a demo checks, is not in it, and neither
-// is one whose steps all succeeded.
-func notMetCriteria(results string, m *stepmanifest.Manifest) map[string]string {
-	notMet := map[string]string{}
+// is one whose steps all succeeded. shown is the points as a member reads them, see
+// [shownCheckPoint].
+func notMetCriteria(results string, m *stepmanifest.Manifest) (notMet, shown map[string]string) {
+	notMet, shown = map[string]string{}, map[string]string{}
 	judge := func(pass, id string) {
 		c := stepOfCriterion.FindStringSubmatch(id)
 		if c == nil || notMet[c[1]] != "" {
@@ -36,10 +37,11 @@ func notMetCriteria(results string, m *stepmanifest.Manifest) map[string]string 
 		if !failed {
 			return
 		}
-		notMet[c[1]] = t.point
+		point := t.point
 		if pass == passSecond {
-			notMet[c[1]] = strings.TrimSuffix(t.point, ".") + " in the put-back copy."
+			point = strings.TrimSuffix(t.point, ".") + " in the put-back copy."
 		}
+		notMet[c[1]], shown[c[1]] = point, shownCheckPoint(point, id)
 	}
 	for _, s := range m.Steps {
 		judge(passFirst, s.ID)
@@ -49,7 +51,7 @@ func notMetCriteria(results string, m *stepmanifest.Manifest) map[string]string 
 			judge(passSecond, id)
 		}
 	}
-	return notMet
+	return notMet, shown
 }
 
 // The bounds of a list of files in a cause of [criterionCauses]: at most [maxListed] paths,

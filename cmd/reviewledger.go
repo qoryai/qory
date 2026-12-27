@@ -144,7 +144,10 @@ type fileFinding struct {
 	Fix      string                  `json:"fix"`
 	Proof    string                  `json:"proof"`
 	Disputed bool                    `json:"disputed"`
-	Replies  []fileReply             `json:"replies"`
+	// Answered is [repliedSinceOpened]: the builder has done its part, and the next review
+	// closes or repeats the finding.
+	Answered bool        `json:"answered"`
+	Replies  []fileReply `json:"replies"`
 	// ClosedBy is "person" for a finding that a person closed, and absent otherwise.
 	ClosedBy string `json:"closed_by,omitempty"`
 }
@@ -206,7 +209,7 @@ func personClosed(f contracts.Finding) bool {
 func fileOf(f contracts.Finding) fileFinding {
 	out := fileFinding{ID: f.ID, Stage: f.Stage, Source: f.Source, Severity: f.Severity, State: f.State,
 		Quote: f.Place.Quote, File: f.Place.File, Line: f.Place.Line, Point: f.Point, Problem: f.Problem,
-		Fix: f.Fix, Proof: f.Proof, Disputed: f.Disputed, Replies: []fileReply{}}
+		Fix: f.Fix, Proof: f.Proof, Disputed: f.Disputed, Answered: repliedSinceOpened(f), Replies: []fileReply{}}
 	for _, e := range f.Events {
 		switch e.Kind {
 		case storedRepliedFixed:
@@ -754,7 +757,8 @@ func replyEvents(data []byte, by string, found contracts.Findings, since map[str
 	return events, hidden, nil
 }
 
-// repliedSinceOpened reports whether f has a reply after its last raise or repeat.
+// repliedSinceOpened reports whether f has a reply after it was last raised, repeated or
+// reopened.
 func repliedSinceOpened(f contracts.Finding) bool {
 	for _, e := range slices.Backward(f.Events) {
 		switch e.Kind {
