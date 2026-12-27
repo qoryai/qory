@@ -1306,9 +1306,10 @@ release may change what an existing document does, and states it under Upgrading
   round of a run (`run`, the run's number). The artifact version form takes an optional
   `name`, the artifact's name when it is not `main`, and at most one spot: `screen`, a
   screen of a mockup, with an optional `element` of it (`words` and `selector`); `quote`,
-  a sentence of the output; or `criterion`, an acceptance criterion such as `ac-4`. A
-  review comment's text has 1 to 4000 characters, a reply's 1 to 2000. See The review
-  comments format in `contracts/harness/v1/README.md`.
+  a sentence of the output; `criterion`, an acceptance criterion such as `ac-4`; or
+  `file`, the name of a file in that artifact version. A review comment's text has 1 to
+  4000 characters, a reply's 1 to 2000. See The review comments format in
+  `contracts/harness/v1/README.md`.
 - Version 1 of the proposal sources format,
   `contracts/harness/v1/proposal-sources.schema.json`: the file `sources.json` of a
   version of the artifact type `proposal`, with every source the run used to write the
