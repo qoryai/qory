@@ -36,8 +36,7 @@ var FixedEnvironment = []string{
 	// skips.
 	"QORY_TEST_HARNESS",
 	// QORY_TEST_AGENT_IMAGE is a local image of images/agent, which
-	// TestBuildGivesEachStepTheRunsAuthorityWithDocker builds from. Without it that test
-	// skips.
+	// TestTrustBaseReadsTheAuthoritiesOfARealImage builds from. Without it that test skips.
 	"QORY_TEST_AGENT_IMAGE",
 	// QORY_TEST_NETWORK=1 switches on
 	// TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy, which fetches from

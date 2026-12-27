@@ -54,6 +54,23 @@ go vet ./...
 go run github.com/mgechev/revive@v1.16.0 -config revive.toml ./...
 ```
 
+Most tests that start containers skip unless `QORY_TEST_DOCKER=1` is set and the `docker`
+command is on the `PATH`. `TestRunBehindARealWall` needs `QORY_WALL_HELPER` instead, the
+path of a Linux build of qory. The Docker tests job in `.github/workflows/ci.yml` runs
+these tests on each pull request, by the names in `DOCKER_TESTS` at the top of that file.
+When you add such a test, skip it with the text `QORY_TEST_DOCKER=1 runs it` and add its
+name there. To run one on your machine:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH="$(docker version --format '{{.Server.Arch}}')" go build -o /tmp/qory-linux .
+QORY_TEST_DOCKER=1 QORY_WALL_HELPER=/tmp/qory-linux go test -count=1 -v ./cmd -run '^TestRunBehindARealWall$'
+```
+
+Some tests also need an image, another variable or the `devcontainer` command, and print
+what is missing when they skip; the job's steps make each of them. On Linux, run the tests
+as uid 1000, the wall's user that they set: under another uid, most real-wall tests fail
+with `Permission denied`.
+
 A change to the compose format starts with a fixture. Each fixture directory contains a
 `qory-stack.yaml`, its modules under `modules/`, and under `expected/` either `error.txt`
 (the exact error text) or `entries.txt` (one `kind/name module` line per composed entry).

@@ -1661,11 +1661,12 @@ func TestRunBehindARealWall(t *testing.T) {
 		t.Fatalf("the origin: %v: %s", err, out)
 	}
 	t.Cleanup(func() { exec.Command("docker", "rm", "--force", name).Run() })
-	ip, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name).Output()
+	inspected, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := "http://" + strings.TrimSpace(string(ip)) + ":8080/"
+	ip := strings.TrimSpace(string(inspected))
+	origin := "http://" + ip + ":8080/"
 	root := newCheckout(t)
 	sibling := t.TempDir()
 	writeFile(t, filepath.Join(sibling, "note"), "from beside the checkout\n")
@@ -1681,7 +1682,7 @@ harness:
             echo "proxied: $(wget -q -T 5 -O - `+origin+`)"
             echo "this machine: $(NO_PROXY= no_proxy= wget -q -T 5 -O - `+here.URL+` 2>&1)"
             nc -w 3 1.1.1.1 80 </dev/null && echo "direct: connected" || echo "direct: nowhere"
-            echo '{"hook_event_name":"SessionEnd"}' | /qory/qory run forward; echo "forwarder: $?"
+            echo '{"hook_event_name":"SessionEnd","session_id":"s1","reason":"other"}' | /qory/qory run forward; echo "forwarder: $?"
             test -r "$1" && echo "settings: readable"
             echo "sibling: $(cat `+sibling+`/note)"
             touch `+sibling+`/mine 2>/dev/null && echo "sibling: written" || echo "sibling: read-only"
@@ -1692,7 +1693,10 @@ harness:
 	if out, err := run(t, "harness", "compose", "--runtime", "claude", "--no-links"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: ghcr.io/qoryai/ci-images:busybox-stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\n  helper: "+helper+"\n")
+	// The origin's address on Docker's bridge is a private one, and Forager refuses a host in
+	// the private ranges unless the node's policy lists the host itself: see
+	// contracts/forager/v1/README.md in forager.
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: ghcr.io/qoryai/ci-images:busybox-stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\n  helper: "+helper+"\ngateway:\n  egress:\n    mode: observe\n    allow: [\""+ip+"\"]\n")
 	out, err := run(t, "run", "claude", "--mount", sibling+":ro", "--shm-size", "256m", "--pids-limit", "512", "--memory", "512m")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -1701,7 +1705,7 @@ harness:
 		"sibling: from beside the checkout", "sibling: read-only", "shm: 262144 pids: 512")
 	lacks(t, out, "direct: connected", "this machine: this machine", "sibling: written")
 	_, evs := events(t, root)
-	if egress := evs["dev.qory.run.egress"]; len(egress) != 2 || egress[0]["decision"] != "allowed" || egress[1]["decision"] != "denied" || egress[1]["rule"] != "wall:own-address" {
+	if egress := evs["dev.qory.run.egress"]; len(egress) != 2 || egress[0]["decision"] != "allowed" || egress[0]["rule"] != ip || egress[1]["decision"] != "denied" || egress[1]["rule"] != "wall:own-address" {
 		t.Errorf("run.egress %v", egress)
 	}
 	if runtime.GOOS == "linux" && len(evs["dev.qory.runtime.ended"]) != 1 {

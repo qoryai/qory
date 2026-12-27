@@ -1176,7 +1176,7 @@ func TestARealCheckRunsInTheEngine(t *testing.T) {
 	if r := check(c); r == nil || r.Message != "Make the check for spec finish within 30 s, and push again.\n  It ran longer and was stopped." {
 		t.Errorf("the slow check got %+v", r)
 	}
-	out, err := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "name=qory-push-check-").Output()
+	out, err := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "label=dev.qory.run=run-push-check-test").Output()
 	if err != nil || len(bytes.TrimSpace(out)) != 0 {
 		t.Errorf("containers of checks are left: %q, %v", out, err)
 	}
