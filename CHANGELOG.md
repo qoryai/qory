@@ -3385,6 +3385,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- `index.json` of `qory artifact pull` and of a session's start artifacts has one line for each
+  artifact and one for each version, so an agent can search it and read a part of it. Before,
+  it was one line.
+- A `qory` command with many requests to a run's gateway, such as `qory artifact pull` of a
+  work item with many files, now waits between them and stays below the gateway's limit.
+  Before, the gateway refused some of them, and the run's record had each refusal.
+- An agent of a walled Claude Code session that only reads the checkout can read the long tool
+  results that Claude Code saves as files. Before, Claude Code refused them, and the agent
+  had to run the command again in parts.
 - `qory run --run-code-file` now goes on when Qory Apiary is away for a moment, as in an
   update: it sends the run code again for up to 15 minutes, and one line says so. Before, one
   504 of the gateway ended the run. Each request now has a newer timestamp: before, the one

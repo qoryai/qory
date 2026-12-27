@@ -112,7 +112,7 @@ func serve(t *testing.T, handler http.HandlerFunc) *runapi.Client {
 }
 
 func TestMain(m *testing.M) {
-	runapi.RetryInterval, runapi.RetryBound = 0, 0
+	runapi.RetryInterval, runapi.RetryBound, runapi.PaceInterval = 0, 0, 0
 	os.Exit(m.Run())
 }
 

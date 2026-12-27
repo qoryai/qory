@@ -90,13 +90,7 @@ func TestAPushCheckReadsTheNewestAndApprovedVersionsInThePullLayout(t *testing.T
 	if _, err := run(t, "artifact", "pull"); err != nil {
 		t.Fatal(err)
 	}
-	pulled, err := os.ReadFile(filepath.Join(root, ".qory", "artifacts", "index.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(pulled) != got["index.json"] {
-		t.Errorf("qory artifact pull writes index.json\n%s\nthe check's folder has\n%s", pulled, got["index.json"])
-	}
+	wantIndex(t, filepath.Join(root, ".qory", "artifacts", "index.json"), got["index.json"])
 }
 
 // TestAPushCheckReadsTheApprovedVersionOnlyWhenItCounts is the working folder of a push

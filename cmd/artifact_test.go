@@ -19,9 +19,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/runapi"
 )
 
 // runAPIServer stands in for the gateway's route to the run API: it serves the snapshot,
@@ -354,7 +357,7 @@ func TestArtifactPullFetchesTheChosenVersions(t *testing.T) {
 	wantFile(t, filepath.Join(store, "brief", "main", "v1", "brief.md"), "approved brief")
 	wantFile(t, filepath.Join(store, "demo", "main", "v2", "demo.md"), "new demo")
 	wantFile(t, filepath.Join(store, "notes", "main", "v1", "notes.md"), "the notes")
-	wantFile(t, filepath.Join(store, "index.json"), server.index)
+	wantIndex(t, filepath.Join(store, "index.json"), server.index)
 
 	for _, absent := range []string{"brief/main/v2", "demo/main/v1"} {
 		if _, err := os.Stat(filepath.Join(store, absent)); !os.IsNotExist(err) {
@@ -386,6 +389,156 @@ func TestArtifactPullKeepsAFileThatMatchesTheIndex(t *testing.T) {
 
 	if server.downloads != 3 {
 		t.Errorf("downloads = %d", server.downloads)
+	}
+}
+
+// limitedRunAPI puts the gateway's limit in front of server, with a second of 50 ms: at most
+// 10 requests at once and 10 in 50 ms, and 429 with Retry-After: 1 over it. The client's
+// pace has the same short second. It returns the counts of the requests and of the refused
+// ones.
+func limitedRunAPI(t *testing.T, server *runAPIServer) (sent, refused *atomic.Int64) {
+	t.Helper()
+
+	const (
+		rate   = 10
+		second = 50 * time.Millisecond
+	)
+
+	runapi.PaceInterval = second / rate
+
+	t.Cleanup(func() { runapi.PaceInterval = 0 })
+
+	sent, refused = new(atomic.Int64), new(atomic.Int64)
+
+	var (
+		mu     sync.Mutex
+		tokens = float64(rate)
+		at     = time.Now()
+	)
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		mu.Lock()
+		now := time.Now()
+		tokens = min(tokens+float64(now.Sub(at))/float64(second)*rate, rate)
+		at = now
+		admitted := tokens >= 1
+
+		if admitted {
+			tokens--
+		}
+		mu.Unlock()
+
+		if !admitted {
+			refused.Add(1)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":"rate_limited"}`)
+
+			return
+		}
+
+		server.handle(w, r)
+	}))
+	t.Cleanup(gateway.Close)
+	t.Setenv("QORY_RUN_API", gateway.URL+"/v1/runs/run-1")
+
+	return sent, refused
+}
+
+// TestArtifactPullStaysBelowTheGatewaysLimit is a pull of a work item with 12 artifacts of
+// 2 files and 8 versions each: qory sends one request for the work item, one for the index
+// and one for each file of the newest versions, and the gateway refuses none.
+func TestArtifactPullStaysBelowTheGatewaysLimit(t *testing.T) {
+	const artifacts, versions = 12, 8
+
+	inCheckout(t)
+	server := startRunAPI(t)
+
+	var entries []string
+
+	for a := range artifacts {
+		var all []string
+
+		for n := versions; n > 0; n-- {
+			id := fmt.Sprintf("av_%d_%d", a, n)
+			all = append(all, versionEntry(id, n, fileEntry("a.md", id), fileEntry("b.md", id)))
+			server.files["/artifacts/"+id+"/files/a.md"] = id
+			server.files["/artifacts/"+id+"/files/b.md"] = id
+		}
+
+		entries = append(entries, artifactEntry(fmt.Sprintf("type-%d", a), "main", "", versions, all...))
+	}
+
+	server.index = indexOf(entries...)
+	sent, refused := limitedRunAPI(t, server)
+
+	if _, err := run(t, "artifact", "pull"); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := int64(2 + 2*artifacts); sent.Load()-refused.Load() != want {
+		t.Errorf("the gateway took %d requests, want %d", sent.Load()-refused.Load(), want)
+	}
+
+	if refused.Load() != 0 {
+		t.Errorf("the gateway refused %d of %d requests, want 0", refused.Load(), sent.Load())
+	}
+}
+
+// TestArtifactPullWritesEachVersionOnALine is the index of a pull: each artifact's head is
+// on one line and each version on a line, so that an agent can search the file and read a
+// part of it.
+func TestArtifactPullWritesEachVersionOnALine(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	pullFixture(server)
+
+	if _, err := run(t, "artifact", "pull"); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(root, ".qory", "artifacts", "index.json")
+	wantIndex(t, path, server.index)
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	heads, versions := 0, 0
+
+	for line := range strings.Lines(string(got)) {
+		if strings.HasPrefix(line, `{"type":`) {
+			heads++
+		}
+
+		if strings.HasPrefix(line, `{"id":`) {
+			versions++
+		}
+
+		if strings.Count(line, `"number":`) > 1 || strings.Contains(line, `"newest_version":`) && strings.Contains(line, `"number":`) {
+			t.Errorf("a line has more than a head or a version: %s", line)
+		}
+	}
+
+	if heads != 3 || versions != 5 {
+		t.Errorf("index.json has %d lines of a head and %d of a version, want 3 and 5:\n%s", heads, versions, got)
+	}
+}
+
+// wantIndex checks that the file at path is index, an index with no line break, once the
+// line breaks of a pull are taken out.
+func wantIndex(t *testing.T, path, index string) {
+	t.Helper()
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.ReplaceAll(string(got), "\n", "") != index {
+		t.Errorf("%s = %s\nwant, with line breaks, %s", path, got, index)
 	}
 }
 

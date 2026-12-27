@@ -470,9 +470,11 @@ func settleMarker(dir foragerdir.Dir, key *accesskey.Key, secrets bool) error {
 	return nil
 }
 
-// newRunID returns a new run id, a UUID version 7 in the canonical lower-case form, so
-// the run's lock file is named before Forager starts.
-func newRunID() string {
+// newRunID returns a new run id, so the run's lock file is named before Forager starts.
+func newRunID() string { return newUUID() }
+
+// newUUID returns a new UUID version 7 in the canonical lower-case form.
+func newUUID() string {
 	var b [16]byte
 	binary.BigEndian.PutUint64(b[:8], uint64(time.Now().UnixMilli())<<16)
 	if _, err := rand.Read(b[6:]); err != nil {

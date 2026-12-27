@@ -107,6 +107,9 @@ func TestALaunchSnapshotHoldsThePlanAndTheApprovedVersions(t *testing.T) {
 		if err := json.Unmarshal(data, &index); err != nil {
 			t.Fatal(err)
 		}
+		if heads, versions := strings.Count(string(data), "\n{\"approved_version\":"), strings.Count(string(data), "\n{\"id\":"); heads != 2 || versions != 2 {
+			t.Errorf("index.json in %s has %d lines of a head and %d of a version, want 2 and 2:\n%s", dir, heads, versions, data)
+		}
 		if len(index.Artifacts) != 2 || index.Artifacts[0].Type != "build-plan" || index.Artifacts[0].Newest != 2 ||
 			index.Artifacts[0].Approved != nil || len(index.Artifacts[0].Versions) != 1 || !strings.Contains(string(index.Artifacts[0].Versions[0]), `"bp2"`) ||
 			index.Artifacts[1].Type != "proposal" || index.Artifacts[1].Newest != 1 || index.Artifacts[1].Approved == nil ||

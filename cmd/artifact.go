@@ -307,8 +307,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 
 // pullArtifacts fetches what [chosenVersion] chooses into the store, then writes the
 // index and prints the directory. The agent reads the store, so the index and the files
-// have each hidden character written as `<U+XXXX>`; the push check's store keeps the
-// run API's bytes.
+// have each hidden character written as `<U+XXXX>`, and the index has the lines of
+// [indexLines]; the push check's store keeps the run API's bytes.
 func pullArtifacts(c *cobra.Command, client *runapi.Client, artifactType string, version int) error {
 	var snapshot *runapi.Snapshot
 
@@ -354,7 +354,7 @@ func pullArtifacts(c *cobra.Command, client *runapi.Client, artifactType string,
 		return fmt.Errorf("The run API sent an artifact index that is not valid JSON text.\n  %w", err)
 	}
 
-	if err := store.writeIndex(shown); err != nil {
+	if err := store.writeIndex(indexLines(shown)); err != nil {
 		return err
 	}
 
@@ -1564,6 +1564,54 @@ func sameFile(path string, file runapi.File) bool {
 	size, err := io.Copy(digest, content)
 
 	return err == nil && size == file.Size && strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), file.SHA256)
+}
+
+// indexLines returns index, an artifact index as JSON, with a line break before each
+// artifact and each of its versions, and every other byte as it is. Without the breaks the
+// index is one line, which an agent can neither search nor read in part.
+func indexLines(index []byte) []byte {
+	var out bytes.Buffer
+
+	depth, inString := 0, false
+
+	// before is the last byte outside a string that is no white space: a { after : is a
+	// member's value, and any other is an element of an array.
+	var before byte
+
+	for i := 0; i < len(index); i++ {
+		c := index[i]
+
+		switch {
+		case inString && c == '\\':
+			out.WriteByte(c)
+
+			if i++; i == len(index) {
+				return out.Bytes()
+			}
+
+			c = index[i]
+		case c == '"':
+			inString = !inString
+		case inString:
+		case c == '{' || c == '[':
+			// The artifacts are at depth 2, in the index and its array, and the versions at 4.
+			if c == '{' && before != ':' && (depth == 2 || depth == 4) {
+				out.WriteByte('\n')
+			}
+
+			depth++
+		case c == '}' || c == ']':
+			depth--
+		}
+
+		if !inString && !strings.ContainsRune(" \t\r\n", rune(c)) {
+			before = c
+		}
+
+		out.WriteByte(c)
+	}
+
+	return out.Bytes()
 }
 
 // writeIndex writes raw, the index's bytes, as the caller made them.

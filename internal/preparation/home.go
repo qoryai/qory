@@ -279,6 +279,67 @@ func linkTranscripts(agentHome, home, folder, under string) error {
 	return nil
 }
 
+// OpenSavedResults returns args, the arguments of the launch, with the ones that let the
+// session of rt read the long tool results that its program saves in the transcript
+// folder, see [render.TranscriptLinker.SavedResults], and makes the folder of those files:
+// Claude Code leaves out an added folder that does not exist when it starts. folder and
+// under are those of [LinkTranscripts], cwd is the program's working folder, and id is the
+// id of a session that args give none. It returns args when LinkTranscripts made no link,
+// since the program then reads those files with no change, and when the folder cannot be
+// made: the program then refuses them, and the run goes on.
+func OpenSavedResults(getenv func(string) string, folder, under, cwd, id string, args []string, rt Runtime) []string {
+	if !homeIsAt(getenv, rt, AgentHome) {
+		return args
+	}
+	return openSavedResults(AgentHome, getenv("HOME"), folder, under, cwd, id, args, rt)
+}
+
+// openSavedResults is [OpenSavedResults] with the agent's home at agentHome and HOME at
+// home.
+func openSavedResults(agentHome, home, folder, under, cwd, id string, args []string, rt Runtime) []string {
+	target := filepath.Join(home, under)
+	if to, err := os.Readlink(filepath.Join(agentHome, folder)); folder == "" || err != nil || to != target {
+		return args
+	}
+	r, err := render.Lookup(rt.Name)
+	if err != nil {
+		return args
+	}
+	l, ok := r.(render.TranscriptLinker)
+	if !ok {
+		return args
+	}
+	launch, results := l.SavedResults(args, agentHome, cwd, id)
+	if results == "" || makeBelow(target, results) != nil {
+		return args
+	}
+	return launch
+}
+
+// makeBelow makes the folder below, a clean relative path, and each missing folder above
+// it, in dir, with mode 0700. Anything on the way that is no folder, a symbolic link too,
+// is an error.
+func makeBelow(dir, below string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	at := ""
+	for _, name := range strings.Split(below, "/") {
+		at = filepath.Join(at, name)
+		if err := root.Mkdir(at, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if fi, err := root.Lstat(at); err != nil {
+			return err
+		} else if !fi.IsDir() {
+			return fmt.Errorf("%s is no folder", at)
+		}
+	}
+	return nil
+}
+
 // Relative reports whether p is a clean relative path that is not . and has no .. name,
 // as Forager checks the place where it binds a run's transcript folder.
 func Relative(p string) bool {

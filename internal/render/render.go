@@ -649,6 +649,14 @@ type TranscriptLinker interface {
 	// TranscriptFolder is the folder, relative to the configuration directory and with
 	// no .. name, such as projects.
 	TranscriptFolder() string
+	// SavedResults lets the session read the files that the program saves its long tool
+	// results in, inside the transcript folder: through the link, the program refuses
+	// them. folder is where the program saves those of this session, relative to
+	// [TranscriptLinker.TranscriptFolder], and launch is args, the launch's arguments,
+	// with the ones that open it, for a program that starts in the folder cwd with its
+	// configuration directory at home. id becomes the session's id when args give none.
+	// launch is args and folder "" when folder is not known before the start.
+	SavedResults(args []string, home, cwd, id string) (launch []string, folder string)
 }
 
 // HarnessHomeFile is the name of the file that has the path of the harness home, for a

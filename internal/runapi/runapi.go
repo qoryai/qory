@@ -17,6 +17,12 @@
 // start to the head of an answer, across every send; the body of a file is read past it.
 // The client sends a POST once. A POST whose response was lost may have stored its version,
 // so a caller reads [Client.Artifacts] before it sends the POST again.
+//
+// A client sends at most 5 requests at once and then one every [PaceInterval], and waits
+// before a request that would be faster. The gateway takes 10 requests of a run at once
+// and 10 a second, and answers 429 past that, so one client with many requests, as in a
+// pull, stays below the limit. The wait counts toward no other time limit of a request,
+// and ends when the caller's context does. A resend waits for its reason above alone.
 package runapi
 
 import (
@@ -31,6 +37,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -83,10 +90,21 @@ var (
 	ReadDeadline  = 150 * time.Second
 )
 
+// paceBurst is the most requests that a client sends with no wait between them.
+const paceBurst = 5
+
+// PaceInterval is the time that a client leaves for each request past the first
+// [paceBurst]. A test sets it, so that it does not wait.
+var PaceInterval = 100 * time.Millisecond
+
 // Client sends a run's requests to the run API.
 type Client struct {
 	base string
 	http *http.Client
+
+	paceMu sync.Mutex
+	// paced is when the requests so far have used up their time, [PaceInterval] each.
+	paced time.Time
 }
 
 // New returns a client for baseURL, http://run-api.qory.invalid/v1/runs/<run id>, that
@@ -116,8 +134,26 @@ func New(baseURL string, client *http.Client) (*Client, error) {
 	return &Client{base: strings.TrimRight(baseURL, "/"), http: client}, nil
 }
 
-// waitToRetry waits for d, and returns false when ctx ends first.
-func waitToRetry(ctx context.Context, d time.Duration) bool {
+// pace waits until the client may send its next request, or until ctx ends.
+func (c *Client) pace(ctx context.Context) {
+	c.paceMu.Lock()
+
+	now := time.Now()
+	if c.paced.Before(now) {
+		c.paced = now
+	}
+
+	wait := c.paced.Sub(now) - (paceBurst-1)*PaceInterval
+	c.paced = c.paced.Add(PaceInterval)
+	c.paceMu.Unlock()
+
+	if wait > 0 {
+		waitFor(ctx, wait)
+	}
+}
+
+// waitFor waits for d, and returns false when ctx ends first.
+func waitFor(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 
@@ -738,13 +774,16 @@ func (c *Client) exchange(
 	return raw, nil
 }
 
-// send sends a request, with a JSON body when body is not nil. It sends a GET again as the
-// package comment says, and returns the last response or error; when ctx ends during a
-// wait, or [ReadDeadline] ends or is too short for the wait, the one before. A GET whose
-// first send has no answer by [ReadDeadline] fails as a gateway that cannot be reached.
-// Only the caller's context stops a POST; the *http.Client sets any other time limit. A
-// request with no response is a [*CallError]; a request that could not be made is not.
+// send sends a request, with a JSON body when body is not nil, after the wait of
+// [Client.pace]. It sends a GET again as the package comment says, and returns the last
+// response or error; when ctx ends during a wait, or [ReadDeadline] ends or is too short
+// for the wait, the one before. A GET whose first send has no answer by [ReadDeadline]
+// fails as a gateway that cannot be reached. Only the caller's context stops a POST; the
+// *http.Client sets any other time limit. A request with no response is a [*CallError]; a
+// request that could not be made is not.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	c.pace(ctx)
+
 	if method != http.MethodGet {
 		return c.sendOnce(ctx, method, path, body)
 	}
@@ -787,7 +826,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte) (*h
 			return response, err
 		}
 
-		if time.Until(deadline) <= wait || !waitToRetry(ctx, wait) {
+		if time.Until(deadline) <= wait || !waitFor(ctx, wait) {
 			return response, err
 		}
 	}

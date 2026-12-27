@@ -1,6 +1,9 @@
 package claude
 
 import (
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/qoryai/qory/internal/render"
@@ -134,3 +137,57 @@ func (claude) AgentHomeVariable() string { return "CLAUDE_CONFIG_DIR" }
 // projects/<slug of the working folder>/<session id>.jsonl in its configuration
 // directory.
 func (claude) TranscriptFolder() string { return "projects" }
+
+// sessionID is the shape of a session id of Claude Code, a UUID. --resume takes other
+// words too, such as a session's name.
+var sessionID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+// maxSlug is the length up to which Claude Code names the folder of a working folder with
+// its slug alone.
+const maxSlug = 200
+
+// notSlug is a character that Claude Code replaces with - in a slug.
+var notSlug = regexp.MustCompile("[^a-zA-Z0-9]")
+
+// SavedResults is projects/<slug of the working folder>/<session id>/tool-results, where
+// Claude Code saves each long tool result as a file, opened with --add-dir by its path in
+// the configuration directory, the one that Claude Code gives the agent. The session's
+// transcript and those of other sessions stay outside that folder, so Claude Code still
+// refuses them. The session id is the one of --resume or --session-id, or id, set with
+// --session-id. A launch that continues or picks a conversation in another way has an id
+// that only Claude Code knows, so it is as given.
+//
+// shortcut: no folder for a working folder whose slug is over [maxSlug], when a run's
+// working folder has such a path; Claude Code adds a hash to that slug.
+func (claude) SavedResults(args []string, home, cwd, id string) ([]string, string) {
+	given := ""
+	for i := 0; i < len(args) && args[i] != "--"; i = flags.After(args, i) {
+		name, value, inWord := strings.Cut(args[i], "=")
+		switch name {
+		case "--resume", "-r", "--session-id":
+			if !inWord && flags.After(args, i) > i+1 {
+				value = args[i+1]
+			}
+			if !sessionID.MatchString(value) {
+				return args, ""
+			}
+			given = value
+		case "--continue", "-c", "--fork-session", "--from-pr", "--teleport":
+			return args, ""
+		}
+	}
+	slug := notSlug.ReplaceAllString(cwd, "-")
+	if len(slug) > maxSlug {
+		return args, ""
+	}
+	// Each flag has its value in the word: --add-dir takes several words, and would take
+	// the prompt after it.
+	var added []string
+	if given == "" {
+		given = id
+		added = []string{"--session-id=" + id}
+	}
+	folder := filepath.Join(slug, given, "tool-results")
+	added = append(added, "--add-dir="+filepath.Join(home, claude{}.TranscriptFolder(), folder))
+	return slices.Concat(added, args), folder
+}
