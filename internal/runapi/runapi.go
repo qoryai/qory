@@ -212,8 +212,9 @@ type Snapshot struct {
 	} `json:"stage,case:strict"`
 	Inputs  []Input  `json:"inputs,case:strict"`
 	Outputs []Output `json:"outputs,case:strict"`
-	// Verdict is the work item's newest verdict, nil for none.
-	Verdict *GivenVerdict `json:"verdict,case:strict"`
+	// Verdicts is the newest verdict of each workflow, the newest first, nil when the
+	// server sends none.
+	Verdicts []GivenVerdict `json:"verdicts,case:strict"`
 	// PushedCommits is every commit that an earlier run of the work item pushed, ordered by
 	// run number and then push order, without the commits of the requesting run; nil for none.
 	PushedCommits []PushedEntry `json:"pushed_commits,case:strict"`
@@ -262,14 +263,13 @@ type Output struct {
 	Check    string      `json:"check,case:strict"`
 }
 
-// GivenVerdict is a verdict that the work item has. DraftVersion is the draft version, a
-// full commit id, of the session that recorded the verdict, Workflow that session's
-// workflow, and Stage the id of the stage that the verdict's version belongs to, each as
-// the run API sent it, nil when it sent none: a reader that needs one decodes it, so a
-// value of another type fails that reader only.
+// GivenVerdict is a verdict that the work item has. Verdict is its kind, DraftVersion the
+// draft version, a full commit id, of the session that recorded the verdict, Workflow that
+// session's workflow, and Stage the id of the stage that the verdict's version belongs to,
+// each as the run API sent it, nil when it sent none: a reader that needs one decodes it,
+// so a value of another type fails that reader only.
 type GivenVerdict struct {
-	Verdict      string          `json:"verdict,case:strict"`
-	Version      *VersionRef     `json:"version,case:strict"`
+	Verdict      json.RawMessage `json:"verdict,case:strict"`
 	DraftVersion json.RawMessage `json:"draft_version,case:strict"`
 	Workflow     json.RawMessage `json:"workflow,case:strict"`
 	Stage        json.RawMessage `json:"stage,case:strict"`

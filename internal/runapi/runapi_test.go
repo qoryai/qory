@@ -37,6 +37,7 @@ const (
     {"type": "demo-video", "required": true, "version": null, "check": "missing"}
   ],
   "verdict": {"verdict": "escalate", "points": [{"text": "The checks failed on the cart page.", "action": "run_again"}], "version": {"id": "av_2", "number": 1}},
+  "verdicts": [{"verdict": "escalate", "workflow": "capture-demo", "version": {"id": "av_2", "number": 1}}],
   "points": [{"text": "The ticket does not say which cart is empty.", "action": "answer", "question": "q1"}],
   "ticket": {"external_ref": "T-1", "url": "https://example.test/T-1", "title": "A title", "body": "A body",
              "filed_by": {"name": "Dana", "kind": "person"}, "filed_at": "2026-10-31T09:00:00Z", "collection": "c"},
@@ -223,8 +224,8 @@ func TestWorkItemReadsTheSnapshot(t *testing.T) {
 		t.Errorf("inputs = %+v, outputs = %+v", snapshot.Inputs, snapshot.Outputs)
 	}
 
-	if snapshot.Verdict.Verdict != runapi.VerdictEscalate || snapshot.Verdict.Version.ID != "av_2" {
-		t.Errorf("verdict = %+v", snapshot.Verdict)
+	if len(snapshot.Verdicts) != 1 || string(snapshot.Verdicts[0].Verdict) != `"escalate"` {
+		t.Errorf("verdicts = %+v", snapshot.Verdicts)
 	}
 
 	// A caller prints the whole work item, ticket and notes included, from Raw.
@@ -253,49 +254,48 @@ func TestWorkItemReadsAnyShapeOfPoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if snapshot.Verdict.Verdict != runapi.VerdictEscalate {
-		t.Errorf("verdict = %+v", snapshot.Verdict)
+	if snapshot.WorkItem.ID != "wi_1" {
+		t.Errorf("work item = %+v", snapshot.WorkItem)
 	}
 }
 
-// TestWorkItemReadsTheDraftVersionAndWorkflowOfTheVerdict keeps the verdict's
-// draft_version, workflow and stage as the run API sends them, nil when it sends none. A
-// value of another type, such as 7, is kept too, and the rest of the work item is read.
-func TestWorkItemReadsTheDraftVersionAndWorkflowOfTheVerdict(t *testing.T) {
+// TestWorkItemReadsTheVerdicts keeps each member of an entry of verdicts as the run API
+// sends it, nil when it sends none, in the order of the response. A value of another type,
+// such as 7, is kept too, and the rest of the work item is read.
+func TestWorkItemReadsTheVerdicts(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	old := `"verdict": {"verdict": "escalate",`
+	old := `"verdicts": [`
 	if strings.Count(snapshotExample, old) != 1 {
 		t.Fatalf("the example has %d of %s, want 1", strings.Count(snapshotExample, old), old)
 	}
 	for _, c := range []struct {
-		name, members          string
-		draft, workflow, stage string
+		name, entry                     string
+		verdict, draft, workflow, stage string
 	}{
-		{name: "all three", members: `"draft_version": "` + sha + `", "workflow": "review-a-small-change", "stage": "st_1", `, draft: `"` + sha + `"`, workflow: `"review-a-small-change"`, stage: `"st_1"`},
-		{name: "draft_version alone", members: `"draft_version": "` + sha + `", `, draft: `"` + sha + `"`},
-		{name: "workflow alone", members: `"workflow": "review-a-small-change", `, workflow: `"review-a-small-change"`},
-		{name: "stage alone", members: `"stage": "st_1", `, stage: `"st_1"`},
-		{name: "none"},
-		{name: "null", members: `"draft_version": null, "workflow": null, "stage": null, `, draft: "null", workflow: "null", stage: "null"},
-		{name: "another type", members: `"draft_version": 7, "workflow": {"name": 7}, "stage": [7], `, draft: "7", workflow: `{"name": 7}`, stage: "[7]"},
+		{name: "all members", entry: `{"verdict": "passed", "draft_version": "` + sha + `", "workflow": "review-a-small-change", "stage": "st_1"}`,
+			verdict: `"passed"`, draft: `"` + sha + `"`, workflow: `"review-a-small-change"`, stage: `"st_1"`},
+		{name: "no draft_version and no stage", entry: `{"verdict": "passed", "workflow": "review-a-small-change"}`, verdict: `"passed"`, workflow: `"review-a-small-change"`},
+		{name: "null", entry: `{"verdict": null, "draft_version": null, "workflow": null, "stage": null}`, verdict: "null", draft: "null", workflow: "null", stage: "null"},
+		{name: "another type", entry: `{"verdict": 7, "version": "av_3", "draft_version": 7, "workflow": {"name": 7}, "stage": [7]}`,
+			verdict: "7", draft: "7", workflow: `{"name": 7}`, stage: "[7]"},
 	} {
-		other := strings.Replace(snapshotExample, old, `"verdict": {`+c.members+`"verdict": "escalate",`, 1)
+		other := strings.Replace(snapshotExample, old, old+c.entry+", ", 1)
 		snapshot, err := serve(t, respond(http.StatusOK, other)).WorkItem(context.Background())
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		v := snapshot.Verdict
-		if v == nil || v.Verdict != runapi.VerdictEscalate || v.Version == nil || v.Version.ID != "av_2" {
-			t.Fatalf("%s: verdict = %+v", c.name, v)
-		}
 		if snapshot.WorkItem.ID == "" || snapshot.Run.ID == "" {
 			t.Errorf("%s: the work item %+v and the run %+v were not read", c.name, snapshot.WorkItem, snapshot.Run)
 		}
+		if len(snapshot.Verdicts) != 2 || string(snapshot.Verdicts[1].Verdict) != `"escalate"` {
+			t.Fatalf("%s: verdicts = %+v", c.name, snapshot.Verdicts)
+		}
+		v := snapshot.Verdicts[0]
 		for _, m := range []struct {
 			member string
 			got    []byte
 			want   string
-		}{{"draft_version", v.DraftVersion, c.draft}, {"workflow", v.Workflow, c.workflow}, {"stage", v.Stage, c.stage}} {
+		}{{"verdict", v.Verdict, c.verdict}, {"draft_version", v.DraftVersion, c.draft}, {"workflow", v.Workflow, c.workflow}, {"stage", v.Stage, c.stage}} {
 			if string(m.got) != m.want || (m.want == "") != (m.got == nil) {
 				t.Errorf("%s: %s = %q, want %q", c.name, m.member, m.got, m.want)
 			}
@@ -351,7 +351,7 @@ func TestWorkItemReadsAWorkItemInNoStage(t *testing.T) {
 	}
 
 	if snapshot.Stage.ID != nil || snapshot.Stage.Name != nil || snapshot.Stage.Slug != nil || snapshot.Run.Workflow != nil ||
-		snapshot.Verdict != nil {
+		snapshot.Verdicts != nil {
 		t.Errorf("snapshot = %+v", snapshot)
 	}
 }
@@ -984,7 +984,7 @@ func TestAnAnswerMemberInAnotherCaseIsNotRead(t *testing.T) {
 		{"work item", snapshot, `"version": {"id": "av_1", "number": 2}`, `, "Required": false`},
 		{"work item", snapshot, `{"id": "av_1", "number": 2`, `, "ID": "av_9"`},
 		{"work item", snapshot, `"check": "missing"`, `, "Check": "passed"`},
-		{"work item", snapshot, `"version": {"id": "av_2", "number": 1}`, `, "Verdict": "passed"`},
+		{"work item", snapshot, `"verdict": "escalate", "workflow": "capture-demo"`, `, "Verdict": "passed"`},
 		{"work item", snapshot, `"at": "2026-10-30T09:00:00Z"`, `, "Commit": "def"`},
 		{"work item", snapshot, `"comments_omitted": 0,`, ` "Inputs": [], "Notes": [], "Run": {"number": 1},`},
 		{"index", indexExample, `"version": 1,`, `"Version": 2,`},

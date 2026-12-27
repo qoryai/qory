@@ -8816,12 +8816,13 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   The commits that the sessions before it pushed stay on the branch. A run that merges the
   base merges it after the session, see [The merge of the base](#the-merge-of-the-base).
 - A review session that records `changes-requested` or `escalate` keeps its verdict.
-  `passed` is accepted only when the work item's last verdict is `passed`, from the same
-  workflow, in the current stage, on the commit that the session reviews. A verdict with a
-  `stage` gets 422 `push_check_failed`: line 1 is `Record the verdict with no stage: qory
-  sends the verdict after the round.` and line 2 is `The session sent a stage.` After the
-  session, qory reads the reports and sends the verdict of the round, see [The findings of
-  a run](#the-findings-of-a-run).
+  `passed` is accepted only when the last verdict of the same workflow on the work item is
+  `passed`, in the current stage, on the commit that the session reviews. A later verdict
+  of another workflow does not change that. A verdict with a `stage` gets 422
+  `push_check_failed`: line 1 is `Record the verdict with no stage: qory sends the verdict
+  after the round.` and line 2 is `The session sent a stage.` After the session, qory
+  reads the reports and sends the verdict of the round, see [The findings of a
+  run](#the-findings-of-a-run).
 - A read-write mount other than the checkout, a checkout that overlaps qory's cache folder
   or the harness report, a run with `wall.setup: inside` and a runtime other than Claude
   Code stop the run before the join. A review join gets no Docker daemon. A read-write mount and an

@@ -136,11 +136,11 @@ type pushAPI struct {
 	rows     []recordedRow
 	// pushedCommits is the work item's list of pushed commits, as JSON, "[]" with none, and
 	// verdict the newest verdict the work item has, "" for none: a verdict that this run
-	// wrote, as a version of the artifact verdict. verdictExtra is more members of that
-	// verdict, as JSON that starts with a comma, such as `,"workflow":"build"`.
+	// wrote, as a version of the artifact verdict. verdictList is the newest verdict of each
+	// workflow, as a JSON list, left out when "".
 	pushedCommits string
 	verdict       string
-	verdictExtra  string
+	verdictList   string
 	record        func(n int, w http.ResponseWriter) bool
 	index         func(n int, w http.ResponseWriter) bool
 	// workItemFails has each GET of the work item end with a 500.
@@ -186,7 +186,10 @@ func (a *pushAPI) serve(w http.ResponseWriter, r *http.Request) {
 		a.workItems++
 		verdict := "null"
 		if a.verdict != "" {
-			verdict = fmt.Sprintf(`{"verdict":%q,"version":{"id":"vd_1","number":1}%s}`, a.verdict, a.verdictExtra)
+			verdict = fmt.Sprintf(`{"verdict":%q,"version":{"id":"vd_1","number":1}}`, a.verdict)
+		}
+		if a.verdictList != "" {
+			verdict += `,"verdicts":` + a.verdictList
 		}
 		pushed := cmp.Or(a.pushedCommits, a.pushedRows())
 		outputs := cmp.Or(a.outputs, pullRequestOutputs)
