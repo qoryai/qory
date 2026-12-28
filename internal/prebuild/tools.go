@@ -69,17 +69,17 @@ const (
 
 // The Docker engine and the Compose plugin the step adds, at the versions of
 // images/agent-docker/Dockerfile, which holds the same values in its ARGs; a test fails
-// when the two differ. download.docker.com publishes no checksums for the static
-// archives, so those sums are of the archives as downloaded on 2026-09-29. The Compose
-// sums are the ones in the release's docker-compose-linux-<arch>.sha256 files, confirmed
-// with shasum -a 256 on the downloaded binaries on 2026-11-27.
+// when the two differ. The Docker sums are the docker-<version>.tgz.sha256 files beside
+// the archives on download.docker.com, and the Compose sums the ones in the release's
+// docker-compose-linux-<arch>.sha256 files, all confirmed with shasum -a 256 on the
+// downloads on 2026-12-28.
 const (
-	dockerVersion     = "29.8.1"
-	dockerAMD64Sum    = "d8db66739d2e28d4933786d73e918d9be643a67fbd835db1bf740d650a259e70"
-	dockerARM64Sum    = "667395fbffab52901b80181dfbb39ea76da2fbd7642c4fbddd24e42146b07b48"
-	composeVersion    = "5.8.0"
-	composeAMD64Sum   = "b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6"
-	composeARM64Sum   = "1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3"
+	dockerVersion     = "29.10.2"
+	dockerAMD64Sum    = "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9"
+	dockerARM64Sum    = "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f"
+	composeVersion    = "5.8.1"
+	composeAMD64Sum   = "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+	composeARM64Sum   = "e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
 	dockerSiteURL     = "https://download.docker.com/linux/static/stable/"
 	composeSiteURL    = "https://github.com/docker/compose/releases/download/v" + composeVersion + "/"
 	composePluginPath = "/usr/local/lib/docker/cli-plugins/docker-compose"

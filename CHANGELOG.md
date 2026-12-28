@@ -169,11 +169,11 @@ release may change what an existing document does, and states it under Upgrading
   registry.example/org/, runtime: sysbox-runc, docker: true}. An image by reference under
   it starts under that runtime, with nested Docker when docker is true. A plain prefix
   works as before.
-- The target step of a prebuild adds Docker 29.8.1 and the Compose plugin 5.8.0 to the
+- The target step of a prebuild adds Docker 29.10.2 and the Compose plugin 5.8.1 to the
   image, with `iptables`, so a session under the nested Docker daemon can run `docker
   compose up`. It downloads them from `download.docker.com`, `github.com` and
   `release-assets.githubusercontent.com`.
-- The `agent-docker` image has the Docker Compose plugin 5.8.0, so `docker compose up`
+- The `agent-docker` image has the Docker Compose plugin 5.8.1, so `docker compose up`
   works in a session under the nested Docker daemon. The Dockerfile checks the plugin's
   sha256 sum for each architecture and installs it at
   `/usr/local/lib/docker/cli-plugins/docker-compose`.
@@ -1760,6 +1760,7 @@ release may change what an existing document does, and states it under Upgrading
 - The images `agent`, `agent-docker` and `prebuild` have Debian's packages of 2026-12-28
   instead of 2026-09-18, and so do the packages of the Node image they start from. Chromium
   goes from 153.0.8010.47 to 156.0.8078.159.
+- The `agent-docker` image has Docker 29.10.2 instead of 29.8.1.
 - A run whose runtime's program, such as Claude Code or Codex, cannot be installed closes
   `failed` with `runtime_install_failed`, also when the pinned version does not exist.
   Before, it closed with `no_session`. The printed lines and the exit status are the same.
