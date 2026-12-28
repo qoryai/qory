@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // TestRunAgentProgramEndsWhatAWrapperStarted runs a wrapper script whose program hangs past
@@ -41,7 +42,7 @@ func TestRunAgentProgramEndsWhatAWrapperStarted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for deadline := time.Now().Add(5 * time.Second); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); time.Sleep(10 * time.Millisecond) {
+			for deadline := time.Now().Add(5 * time.Second); !testenv.Ended(pid); time.Sleep(10 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					_ = syscall.Kill(pid, syscall.SIGKILL)
 					t.Fatal("the program still runs")
