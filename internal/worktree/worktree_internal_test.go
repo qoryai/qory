@@ -3,6 +3,7 @@ package worktree
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,134 @@ func TestOnlyOnJoinsTheClauses(t *testing.T) {
 	} {
 		if got := onlyOn(c.head, c.base); got != c.want {
 			t.Errorf("onlyOn(%q, %q) = %q, want %q", c.head, c.base, got, c.want)
+		}
+	}
+}
+
+// TestAddWritesItsEntriesInsideTheWorktree links and copies entries under links that the
+// branch has, and under those that an entry before brought. An entry under a link that
+// leads out of the worktree is in Outside, and nothing is written there. One under a link
+// that leads into the worktree is brought.
+func TestAddWritesItsEntriesInsideTheWorktree(t *testing.T) {
+	hermetic(t)
+	main := repository(t)
+	base := filepath.Dir(main)
+	wt, elsewhere := filepath.Join(base, "wt-feature"), filepath.Join(base, "elsewhere")
+	write := func(path, text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, main, "checkout", "-q", "-b", "feature")
+	write(filepath.Join(main, "real", "kept"), "committed\n", 0o644)
+	write(filepath.Join(main, "other", "kept"), "committed\n", 0o644)
+	link(elsewhere, filepath.Join(main, "absolute"))
+	link("../elsewhere", filepath.Join(main, "relative"))
+	link("../elsewhere/none", filepath.Join(main, "dangling"))
+	link("real", filepath.Join(main, "inside"))
+	link(filepath.Join(wt, "other"), filepath.Join(main, "inside-absolute"))
+	gitIn(t, main, "add", "-A")
+	gitIn(t, main, "-c", "user.name=Tester", "-c", "user.email=tester@example.com", "commit", "-q", "-m", "links")
+	gitIn(t, main, "checkout", "-q", "main")
+	if err := os.Mkdir(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(main, "file"), "text\n", 0o600)
+	write(filepath.Join(main, "tools", "bin", "run"), "run\n", 0o755)
+	link(elsewhere, filepath.Join(main, "tools", "out"))
+	write(filepath.Join(main, "shared", "one"), "one\n", 0o644)
+
+	to := func(from string, tos ...string) (paths []Path) {
+		for _, p := range tos {
+			paths = append(paths, Path{From: from, To: p})
+		}
+		return paths
+	}
+	out := []string{"absolute", "absolute/new", "relative", "relative/new", "dangling", "dangling/new"}
+	var links, files, folders []string
+	for _, folder := range out {
+		links = append(links, folder+"/link")
+		files = append(files, folder+"/file")
+		folders = append(folders, folder+"/tools")
+	}
+	inLinks := to("file", "inside/link", "inside/new/link", "inside-absolute/link", "inside-absolute/deep/new/link")
+	inFiles := to("file", "inside/file", "inside/new/file", "inside-absolute/file", "inside-absolute/deep/new/file")
+	inFolders := to("tools", "tools", "inside/tools")
+	existing := to("file", "inside/kept")
+	// shared is a link to the main checkout, and tools/out one that the copy of tools has.
+	through := to("file", "shared/file", "tools/out/file")
+
+	o := Options{Offline: true}
+	o.Link = append(append(to("shared", "shared"), to("file", links...)...), inLinks...)
+	o.Copy = append(append(append(append(to("file", files...), to("tools", folders...)...), inFiles...), inFolders...), append(existing, through...)...)
+	a, err := Add(main, "feature", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name      string
+		got, want []Path
+	}{
+		{"Linked", a.Linked, append(to("shared", "shared"), inLinks...)},
+		{"Copied", a.Copied, append(inFiles, inFolders...)},
+		{"Kept", a.Kept, existing},
+		{"Outside", a.Outside, append(append(append(to("file", links...), to("file", files...)...), to("tools", folders...)...), through...)},
+		{"Missing", a.Missing, nil},
+		{"Through", a.Through, nil},
+	} {
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("%s %v, want %v", c.name, c.got, c.want)
+		}
+	}
+	if items, err := os.ReadDir(elsewhere); err != nil || len(items) != 0 {
+		t.Errorf("elsewhere has %v, %v", items, err)
+	}
+	if items, err := os.ReadDir(filepath.Join(main, "shared")); err != nil || len(items) != 1 {
+		t.Errorf("shared in the main checkout has %v, %v", items, err)
+	}
+	for _, p := range inLinks {
+		want, err := filepath.Rel(filepath.Dir(filepath.Join(wt, p.To)), filepath.Join(main, "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.Readlink(filepath.Join(wt, p.To)); err != nil || got != want {
+			t.Errorf("%s links to %q, %v, want %q", p.To, got, err, want)
+		}
+	}
+	for path, want := range map[string]struct {
+		text string
+		mode os.FileMode
+	}{
+		"real/kept":           {"committed\n", 0o644},
+		"real/file":           {"text\n", 0o600},
+		"real/new/file":       {"text\n", 0o600},
+		"other/file":          {"text\n", 0o600},
+		"other/deep/new/file": {"text\n", 0o600},
+		"tools/bin/run":       {"run\n", 0o755},
+		"real/tools/bin/run":  {"run\n", 0o755},
+	} {
+		data, err := os.ReadFile(filepath.Join(wt, path))
+		if err != nil || string(data) != want.text {
+			t.Errorf("%s: %q, %v", path, data, err)
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(wt, path)); err != nil || info.Mode() != want.mode {
+			t.Errorf("%s is %v, %v, want %v", path, info.Mode(), err, want.mode)
+		}
+	}
+	for _, path := range []string{"tools/out", "real/tools/out"} {
+		if got, err := os.Readlink(filepath.Join(wt, path)); err != nil || got != elsewhere {
+			t.Errorf("%s links to %q, %v, want %q", path, got, err, elsewhere)
 		}
 	}
 }

@@ -3414,6 +3414,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- `qory worktree add` writes the entries of `worktree.link` and `worktree.copy` inside the
+  worktree only. An entry under a link that leads out of it has the row `refused`.
 - When the app runs out of memory during the checks before Verify, the line now says
   `Make the app use less memory, or give the run more: it ran out during the checks.` Before,
   it could say `Fix the app: signal KILL stopped it during the checks.`
