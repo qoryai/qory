@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/qoryai/forager/session"
@@ -144,7 +145,7 @@ func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord)
 	if app.address == "" || ctx.Err() != nil {
 		return
 	}
-	end, err := s.run.AppEnded(ctx)
+	end, err := s.appEnd(ctx)
 	if err != nil && ctx.Err() == nil {
 		s.said(fmt.Sprintf(textAppUnread, rec.Pass, stepText(rec.ID), strings.ReplaceAll(err.Error(), "\n", "\n  ")))
 	}
@@ -165,6 +166,33 @@ func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord)
 	if rec.State == "ran" && rec.TimedOut != nil && (*rec.TimedOut || rec.OOMKilled || rec.Exit == nil || *rec.Exit != 0) {
 		*rec = stoppedRecord(rec.ID, rec.Pass, app.cause)
 	}
+}
+
+// appMemoryPoll is how long [stepsRun.appEnd] waits before each of its appMemoryReads.
+var appMemoryPoll = 250 * time.Millisecond
+
+const appMemoryReads = 4
+
+// appEnd is AppEnded of s.run. Docker can report a memory kill as a plain SIGKILL for a
+// moment, so appEnd reads such an end again, up to appMemoryReads times or until ctx ends,
+// and returns the memory kill once a read has it. Otherwise the SIGKILL stands: a repeated
+// read that fails changes nothing.
+func (s stepsRun) appEnd(ctx context.Context) (*session.AppEnd, error) {
+	end, err := s.run.AppEnded(ctx)
+	if err != nil || end == nil || end.OOMKilled || end.Signal != int(syscall.SIGKILL) {
+		return end, err
+	}
+	for range appMemoryReads {
+		select {
+		case <-ctx.Done():
+			return end, nil
+		case <-time.After(appMemoryPoll):
+		}
+		if again, err := s.run.AppEnded(ctx); err == nil && again != nil && again.OOMKilled {
+			return again, nil
+		}
+	}
+	return end, nil
 }
 
 // startApp starts the app of s.manifest's start for pass, whose steps are ids, and writes
