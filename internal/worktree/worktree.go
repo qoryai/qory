@@ -1145,7 +1145,9 @@ func bring(main, wt string, p Path, link bool) bringState {
 	if !p.Outside() {
 		src = filepath.Join(main, p.From)
 	}
-	dst := filepath.Join(wt, p.To)
+	// An entry can end in a slash, of which filepath.Dir and filepath.Base make two folders.
+	to := filepath.Clean(p.To)
+	dst := filepath.Join(wt, to)
 	if _, err := os.Lstat(dst); err == nil {
 		return kept
 	}
@@ -1160,7 +1162,7 @@ func bring(main, wt string, p Path, link bool) bringState {
 		return bringState{err: err}
 	}
 	defer root.Close()
-	parent := withoutLinks(wt, filepath.Dir(p.To))
+	parent := withoutLinks(wt, filepath.Dir(to))
 	if err := root.MkdirAll(parent, 0o755); err != nil {
 		// The os package exports no error for a path that leaves the root.
 		if strings.Contains(err.Error(), "escapes from parent") {
@@ -1168,7 +1170,7 @@ func bring(main, wt string, p Path, link bool) bringState {
 		}
 		return bringState{err: err}
 	}
-	name := filepath.Join(parent, filepath.Base(p.To))
+	name := filepath.Join(parent, filepath.Base(to))
 	if link {
 		target := src
 		if !p.Outside() {

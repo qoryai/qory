@@ -193,3 +193,41 @@ func TestAddWritesItsEntriesInsideTheWorktree(t *testing.T) {
 		}
 	}
 }
+
+// TestAddTakesAFolderWithATrailingSlash links deps/, nested/deps/ and tools/., and copies
+// conf/ and more/.: each lands at its path without the end, and is listed as the entry
+// has it.
+func TestAddTakesAFolderWithATrailingSlash(t *testing.T) {
+	hermetic(t)
+	main := repository(t, "feature")
+	wt := filepath.Join(filepath.Dir(main), "wt-feature")
+	for _, folder := range []string{"deps", "nested/deps", "tools", "conf", "more"} {
+		if err := os.MkdirAll(filepath.Join(main, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(main, folder, "b"), []byte(folder), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links, copies := []Path{{"deps/", "deps/"}, {"nested/deps/", "nested/deps/"}, {"tools/.", "tools/."}}, []Path{{"conf/", "conf/"}, {"more/.", "more/."}}
+	a, err := Add(main, "feature", Options{Offline: true, Link: links, Copy: copies})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.Linked, links) || !slices.Equal(a.Copied, copies) {
+		t.Errorf("linked %v and copied %v, want %v and %v", a.Linked, a.Copied, links, copies)
+	}
+	for path, want := range map[string]string{"deps": "../repo/deps", "nested/deps": "../../repo/nested/deps", "tools": "../repo/tools"} {
+		if got, err := os.Readlink(filepath.Join(wt, path)); err != nil || got != want {
+			t.Errorf("%s links to %q, %v, want %q", path, got, err, want)
+		}
+	}
+	for _, folder := range []string{"conf", "more"} {
+		if data, err := os.ReadFile(filepath.Join(wt, folder, "b")); err != nil || string(data) != folder {
+			t.Errorf("%s/b: %q, %v", folder, data, err)
+		}
+		if items, err := os.ReadDir(filepath.Join(wt, folder)); err != nil || len(items) != 1 {
+			t.Errorf("%s has %v, %v", folder, items, err)
+		}
+	}
+}
