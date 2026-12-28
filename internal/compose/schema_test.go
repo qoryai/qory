@@ -1825,6 +1825,17 @@ func TestVerificationSchema(t *testing.T) {
 		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": 72.5}, {"type": "demo-video", "file": "demo.mp4", "at": 90}]`), true},
 		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": -1}]`), false},
 		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": "42"}]`), false},
+		// stand_ins, optional: 1 to 5 names of 1 to 60 characters on one line
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": ["payment service"]`), true},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": ["a", "b", "c", "d", "e"]`), true},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": ["a", "b", "c", "d", "e", "f"]`), false},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": ["`+strings.Repeat("a", 60)+`"]`), true},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": ["`+strings.Repeat("a", 61)+`"]`), false},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": []`), false},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": [""]`), false},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": ["payment\nservice"]`), false},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": "payment service"`), false},
+		{replace(`"state": "met"`, `"state": "met", "stand_ins": [1]`), false},
 		// a criterion id in a row: ac- and a number from 1 to 9999
 		{replace(`"ac-1"`, `"ac-0"`), false},
 		{replace(`"ac-1"`, `"ac-01"`), false},
