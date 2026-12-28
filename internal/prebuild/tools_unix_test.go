@@ -279,9 +279,9 @@ func TestBuildAddsChromiumToUbuntuFromTheDownload(t *testing.T) {
 				t.Fatalf("the Dockerfiles are\n%s", got)
 			}
 			for _, want := range []string{lib, " ffmpeg ", " fonts-noto-cjk ", " unzip ", "--no-install-recommends",
-				"amd64) archive=linux64/chrome-linux64.zip; sum=370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596 ;;",
-				"arm64) archive=linux-arm64/chrome-linux-arm64.zip; sum=4a9ea5f9422e268fff9df19908365b6d1e92da154607d0f90c7138cf6c42ce38 ;;",
-				"https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/$archive", "sha256sum -c -",
+				"amd64) archive=linux64/chrome-linux64.zip; sum=bab3d35844e4db61a3393fef2347fb6c8f41d2e8a5eaafb2aa87e4696684d859 ;;",
+				"arm64) archive=linux-arm64/chrome-linux-arm64.zip; sum=bf01cb7c4e50570e919d53017cd5f546c65879fe7c68ff84698ef836b2944174 ;;",
+				"https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/$archive", "sha256sum -c -",
 				"--proto '=https' --proto-redir '=https' --max-redirs 0", "--write-out '%{http_code}'", `test "$status" = 200`, "ln -s /opt/qory/chromium/chrome /usr/bin/chromium",
 				"apt-get clean", "rm -rf /var/lib/apt/lists/*"} {
 				if !strings.Contains(got, want) {
@@ -451,7 +451,7 @@ func checkDownloadErrors(t *testing.T, dockerfile string) {
 		if first != "Check that the build can reach storage.googleapis.com." || len(first) > 100 {
 			t.Errorf("status %s: line 1 of stderr is %q (%d characters)", status, first, len(first))
 		}
-		want := "the download of https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/linux64/chrome-linux64.zip returned status " + status + ", not 200"
+		want := "the download of https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/linux64/chrome-linux64.zip returned status " + status + ", not 200"
 		if rest != want {
 			t.Errorf("status %s: line 2 of stderr is %q, want %q", status, rest, want)
 		}

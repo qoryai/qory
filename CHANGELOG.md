@@ -1078,8 +1078,8 @@ release may change what an existing document does, and states it under Upgrading
   starts from a prebuilt development container image, such as
   `mcr.microsoft.com/devcontainers/base`, or from one the configuration builds. On a
   Debian base, `apt-get` installs Chromium. On Ubuntu 22.04 and 24.04, `amd64` and
-  `arm64`, qory downloads Chrome for Testing 159.0.8154.6, the Chromium of Playwright
-  1.65.1, from `storage.googleapis.com`, checks its sha256 sum and extracts it to
+  `arm64`, qory downloads Chrome for Testing 161.0.8219.4, the Chromium of Playwright
+  1.66.1, from `storage.googleapis.com`, checks its sha256 sum and extracts it to
   `/opt/qory/chromium`, because Ubuntu's package is a snap. qory copies the parsers from the `prebuild` image, and `node` from it
   when the base image has none. It prints `build: added the Docker engine, Chromium,
   ffmpeg and the parsers in <time>`. See `docs/run.md`.
@@ -1755,8 +1755,11 @@ release may change what an existing document does, and states it under Upgrading
 ### Changed
 
 - After an update of qory, Qory Apiary builds a project's image again only when something
-  in it changed. The first update of a month always builds it again, for its security
-  updates.
+  in it changed. The first update of a month always builds it again, with the newest
+  versions of the packages that Qory adds, such as ffmpeg.
+- The images `agent`, `agent-docker` and `prebuild` have Debian's packages of 2026-12-28
+  instead of 2026-09-18, and so do the packages of the Node image they start from. Chromium
+  goes from 153.0.8010.47 to 156.0.8078.159.
 - A run whose runtime's program, such as Claude Code or Codex, cannot be installed closes
   `failed` with `runtime_install_failed`, also when the pinned version does not exist.
   Before, it closed with `no_session`. The printed lines and the exit status are the same.

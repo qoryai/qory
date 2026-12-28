@@ -8,8 +8,9 @@
 # the files that git has at the commit under the paths below, without the Go tests, and the
 # values of the build arguments. The commit and the version are not in it. The month is in
 # the tag, so the first publish of a month builds the images again, and each project's image
-# after them, which then gets the security updates of its packages. A path that the commit
-# does not have is an error: without it, a change there would not change the id.
+# after them, which then gets the newest versions of the packages that Qory adds, such as
+# ffmpeg. A path that the commit does not have is an error: without it, a change there would
+# not change the id.
 set -eu
 
 commit=${1:?usage: image-inputs.sh <commit>}

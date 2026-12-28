@@ -31,11 +31,11 @@ ARG NODE_IMAGE=public.ecr.aws/docker/library/node:24.21.0-trixie-slim@sha256:8ec
 # The Debian the downloads are checked on, on the machine that builds, never under
 # emulation.
 ARG FETCH_IMAGE=public.ecr.aws/docker/library/debian:trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
-# The Debian snapshot the packages come from: the one the base's Debian was built from,
-# named in its /etc/apt/sources.list.d/debian.sources. Change it with the base, and in
-# images/agent-docker/Dockerfile, which has a copy of it; a test in internal/image fails
-# when the two differ.
-ARG DEBIAN_SNAPSHOT=20260918T000000Z
+# The Debian snapshot the packages come from: those the build installs, and the newer
+# versions of the ones that the base has. The snapshot may be newer than the base's
+# Debian, never older. Change it here and in images/agent-docker/Dockerfile, which has a
+# copy of it; a test in internal/image fails when the two differ.
+ARG DEBIAN_SNAPSHOT=20261228T000000Z
 # The version of Debian's git package: the one in the snapshot's
 # dists/trixie/main Packages.xz for amd64 and arm64, since trixie-updates and trixie-security
 # there have no git. qory image check needs git 2.32 or later. Change it with the
@@ -130,6 +130,9 @@ ARG GIT_VERSION
 # download until the kernel kills it: at 11 GB with no limit, and in 4 of 4 runs under a
 # limit of 3 GiB.
 #
+# The upgrade comes first: Node's image has Debian's packages of the day it was built, such
+# as OpenSSL and the C library, and its node program is in no package.
+#
 # Debian's packages, one a line, in alphabetical order. To add a tool, add a line with
 # its package below, and a line that runs the tool to the check after gh is copied. To
 # add a Tesseract language, add tesseract-ocr-<code> below and <code> to the check's
@@ -141,6 +144,7 @@ RUN apt="-o Dir::Etc::SourceList=/tmp/snapshot.sources -o Dir::Etc::SourceParts=
         /etc/apt/sources.list.d/debian.sources > /tmp/snapshot.sources \
  && ! grep -q deb.debian.org /tmp/snapshot.sources \
  && apt-get $apt update \
+ && apt-get $apt upgrade -y --no-install-recommends \
  && apt-get $apt install -y --no-install-recommends \
       bc \
       ca-certificates \
