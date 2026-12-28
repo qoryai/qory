@@ -906,3 +906,60 @@ func TestAModuleThatSetsTheShellCallCapFailsCompose(t *testing.T) {
 		t.Fatalf("compose for Codex alone, which has no cap: %v\n%s", err, out)
 	}
 }
+
+// TestComposeRunsNoProgramOfARepositoryInAModulesFolder: the compose starts no program that a
+// git configuration among a module's files sets, and still composes the module.
+func TestComposeRunsNoProgramOfARepositoryInAModulesFolder(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		config func(program string) [][2]string
+	}{
+		{"a filter", func(program string) [][2]string {
+			return [][2]string{{"filter.x.clean", program + "; cat"}}
+		}},
+		{"a hook", func(program string) [][2]string {
+			return [][2]string{{"hook.x.command", program}, {"hook.x.event", "post-index-change"}}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			marker := filepath.Join(tempDir(t), "ran")
+			origin := newCheckout(t)
+			module := filepath.Join(origin, "modules", "solo")
+			writeManifest(t, module, "solo")
+			writeFile(t, filepath.Join(module, "skills", "greet", "SKILL.md"), "---\nname: greet\ndescription: Greet.\n---\n\nSay hello.\n")
+			writeFile(t, filepath.Join(module, ".gitattributes"), "* filter=x\n")
+			runGit(t, module, "init", "--quiet", "--bare", "--template=", ".")
+			runGit(t, module, "--git-dir=.", "config", "core.bare", "false")
+			runGit(t, module, "--git-dir=.", "config", "core.worktree", ".")
+			runGit(t, module, "--git-dir=.", "add", "qory-module.yaml")
+			writeFile(t, filepath.Join(module, "refs", "keep"), "")
+			for _, kv := range c.config("touch '" + marker + "'") {
+				runGit(t, module, "config", "--file", "config", kv[0], kv[1])
+			}
+			writeFile(t, filepath.Join(origin, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nharness:\n  target: {runtime: claude}\n  modules:\n    - name: solo\n      source: {path: modules/solo}\n")
+			runGit(t, origin, "add", "--all", "--force")
+			runGit(t, origin, "commit", "--quiet", "-m", "a module")
+
+			root := filepath.Join(tempDir(t), "clone")
+			runGit(t, origin, "clone", "--quiet", origin, root)
+			t.Chdir(root)
+			if out, err := run(t, "harness", "compose"); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the compose ran the program")
+			}
+			if _, err := os.Stat(filepath.Join(root, ".qory", "harness", "skills", "greet", "SKILL.md")); err != nil {
+				t.Error(err)
+			}
+
+			runGit(t, filepath.Join(root, "modules", "solo"), "status", "--porcelain")
+			if _, err := os.Stat(marker); err != nil {
+				if c.name == "a hook" {
+					t.Skip("this git runs no hook that a configuration defines")
+				}
+				t.Error("a plain git status did not run the program, so the test shows nothing")
+			}
+		})
+	}
+}

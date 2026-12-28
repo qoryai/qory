@@ -199,7 +199,7 @@ func TestAPlantRunsItsProgram(t *testing.T) {
 func TestRemoteAloneHasAProtocol(t *testing.T) {
 	hermetic(t)
 	from, to := newRepo(t), t.TempDir()
-	git(t, to, "init", "--quiet", "--bare")
+	git(t, to, "init", "--quiet")
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file:ssh:https:http:ext")
 	ctx := context.Background()
 	for _, args := range [][]string{
@@ -254,8 +254,8 @@ func TestRemoteAloneHasAProtocol(t *testing.T) {
 }
 
 // TestLazyFetchIsTheGitOfThePersonsWorktreeCommandsAlone: a git of LazyFetch has the flags and
-// the environment of a git of Command without what stops a fetch, and no code outside
-// internal/worktree makes one.
+// the environment of a git of Command without what stops a fetch and a found bare repository,
+// and no code outside internal/worktree makes one.
 func TestLazyFetchIsTheGitOfThePersonsWorktreeCommandsAlone(t *testing.T) {
 	hermetic(t)
 	ctx, dir := context.Background(), newRepo(t)
@@ -271,7 +271,7 @@ func TestLazyFetchIsTheGitOfThePersonsWorktreeCommandsAlone(t *testing.T) {
 		t.Errorf("git %s in %s with %q, want the environment %q", lazy.Path, lazy.Dir, lazy.Env, hostgit.Env())
 	}
 	n := len(lazy.Args) - 1
-	stops := []string{"-c", "fetch.bundleURI=", "-c", "core.alternateRefsCommand=:", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "status"}
+	stops := []string{"-c", "fetch.bundleURI=", "-c", "core.alternateRefsCommand=:", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "safe.bareRepository=explicit", "status"}
 	if lazy.Args[n] != "status" || !slices.Equal(command.Args, slices.Concat(lazy.Args[:n], stops)) {
 		t.Errorf("git runs with %q, and git of Command with %q", lazy.Args, command.Args)
 	}

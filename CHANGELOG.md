@@ -3965,6 +3965,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Security
 
+- When qory composes the harness, it no longer starts a program that a git configuration
+  among a module's files sets.
 - With nested Docker, the agent reaches the daemon only through a filter. It refuses, for
   example, a privileged container, the host's namespaces, added capabilities, devices,
   security options other than `no-new-privileges`, a bind outside the working folder or

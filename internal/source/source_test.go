@@ -120,6 +120,16 @@ func TestResolveReportsADirtyWorkingTree(t *testing.T) {
 		t.Error("a change outside the module directory is reported dirty")
 	}
 
+	write(t, filepath.Join(root, "modules", "core", "AGENTS.md"), "# Changed\n")
+	got, err = source.Resolve(root, module, source.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Dirty {
+		t.Error("a changed file in the module directory is not reported dirty")
+	}
+	run(t, root, "checkout", "-q", "--", "modules")
+
 	write(t, filepath.Join(root, "modules", "core", "skills", "review", "SKILL.md"), "review\n")
 	got, err = source.Resolve(root, module, source.Options{})
 	if err != nil {

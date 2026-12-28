@@ -1006,10 +1006,10 @@ func cacheName(v string) string {
 //
 // fetch and ls-remote run through [hostgit.Remote]; every other git has no protocol.
 //
-// With opts.Git nil, git runs as [hostgit.Command] makes it, with every prompt off, the
-// terminal's, an askpass program's and ssh's, so a remote that wants a password or an
-// unknown host key fails instead of waiting. A GIT_SSH_COMMAND the environment already
-// carries is kept.
+// With opts.Git nil, git runs as [hostgit.Unchecked] or [hostgit.Remote] makes it, with
+// every prompt off, the terminal's, an askpass program's and ssh's, so a remote that wants a
+// password or an unknown host key fails instead of waiting. A GIT_SSH_COMMAND the
+// environment already carries is kept.
 //
 // With opts.Git set, git is the one [hostgit.Unchecked] finds, with the options of
 // [proxygit.Hardened] and [proxygit.HTTPSOnly] and the environment [proxygit.Env]
@@ -1117,7 +1117,8 @@ func gitOnce(dir string, opts Options, args ...string) (out []byte, failed bool,
 
 // dirty reports whether git sees uncommitted changes under dir, untracked files included.
 // It runs git on dir alone, so changes elsewhere in the same repository do not count.
-// A directory outside a git working tree, and a host without git, read as clean, because
+// A directory outside a git working tree, one that git takes for a bare repository, which
+// [hostgit.Command] does not open, and a host without git, read as clean, because
 // the dirty mark is a note in the report and not a reason to refuse a compose. The error
 // is a git older than 2.38, see [hostgit.Ready], which is one.
 func dirty(dir string) (bool, error) {

@@ -133,7 +133,7 @@ func TestCommandCarriesTheFlagsAndTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false", "-c", "core.useReplaceRefs=false", "-c", "core.commitGraph=false", "-c", "fetch.bundleURI=", "-c", "core.alternateRefsCommand=:", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "status", "--porcelain"}
+	want := []string{"git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false", "-c", "core.useReplaceRefs=false", "-c", "core.commitGraph=false", "-c", "fetch.bundleURI=", "-c", "core.alternateRefsCommand=:", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "safe.bareRepository=explicit", "status", "--porcelain"}
 	if !slices.Equal(c.Args, want) {
 		t.Errorf("args %q, want %q", c.Args, want)
 	}
@@ -293,4 +293,52 @@ func TestShownQuotesWhatGoDoesNotPrint(t *testing.T) {
 func ceiling(t *testing.T) {
 	t.Helper()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(t.TempDir()))
+}
+
+// TestCommandTakesNoBareRepositoryThatItFinds: [hostgit.Command]'s git opens a bare repository
+// that --git-dir or GIT_DIR names, and none that it finds in a folder of a checkout.
+func TestCommandTakesNoBareRepositoryThatItFinds(t *testing.T) {
+	outer, _ := repo(t, map[string]string{"a.txt": "a\n"})
+	marker, commit := filterRepo(t, outer, "sub")
+	sub := filepath.Join(outer, "sub")
+	for _, name := range []string{"HEAD", "config", "index", "objects", "refs"} {
+		if err := os.Rename(filepath.Join(sub, ".git", name), filepath.Join(sub, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(filepath.Join(sub, ".git"), filepath.Join(t.TempDir(), "rest")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, sub, "config", "--file", "config", "core.worktree", ".")
+	below := filepath.Join(sub, "below")
+	if err := os.Mkdir(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{sub, below} {
+		c, err := hostgit.Command(context.Background(), dir, "status", "--porcelain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := c.CombinedOutput(); err == nil {
+			t.Errorf("git status in %s passed: %s", dir, out)
+		}
+		notRan(t, marker)
+	}
+	for _, named := range []struct{ args, env []string }{
+		{args: []string{"--git-dir=" + sub}},
+		{env: []string{"GIT_DIR=" + sub}},
+	} {
+		c, err := hostgit.Command(context.Background(), sub, append(named.args, "rev-parse", "HEAD")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Env = append(c.Env, named.env...)
+		if out, err := c.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != commit {
+			t.Errorf("git rev-parse with %q %q: %v: %s", named.args, named.env, err, out)
+		}
+	}
+	git(t, sub, "status", "--porcelain")
+	if !ran(marker) {
+		t.Error("a plain git status did not run the filter, so the test shows nothing")
+	}
 }
