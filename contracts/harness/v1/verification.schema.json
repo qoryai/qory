@@ -54,6 +54,13 @@
           "type": "array",
           "minItems": 1,
           "items": {"$ref": "#/$defs/proof"}
+        },
+        "stand_ins": {
+          "description": "In a met row, the outside systems that a stand-in replaced in every check that shows the criterion: 1 to 5 names, each 1 to 60 characters on one line, such as payment service. Absent when a check shows the criterion with no stand-in.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {"$ref": "#/$defs/line", "minLength": 1, "maxLength": 60}
         }
       }
     },

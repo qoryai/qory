@@ -32,6 +32,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `contracts/harness/v1/verification.schema.json`: a matrix row may have `stand_ins`, the
+  outside systems that a stand-in replaced in every check that shows the criterion.
 - A Claude Code plugin is a module: a module's source may lead to a folder with
   `.claude-plugin/plugin.json`. The compose reads the plugin's skills, agents, commands,
   output styles, servers and hooks, and lets a run use the skills, commands and agents. See
