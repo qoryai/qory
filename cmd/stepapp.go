@@ -126,6 +126,7 @@ type passApp struct {
 // The stop lines of the steps of a pass whose app ended after it started.
 const (
 	textAppMemory = "Make the app use less memory, or give the run more: it ran out during the checks."
+	textAppKilled = "Check how much memory the app uses, or give the run more: signal KILL stopped it during the checks."
 	textAppSignal = "Fix the app: signal %s stopped it during the checks."
 	textAppExit   = "Fix the app: it exited with %d during the checks."
 )
@@ -138,14 +139,15 @@ const textAppUnread = "qory could not read whether the app still runs, so the ch
 // readAppEnd reads whether app has ended, after a run of a step of its pass gave rec. When
 // it has, app gets the cause and the end, and rec becomes a stopped record with the cause if
 // the step's command ran and did not succeed. A memory kill counts before the exit status,
-// which can be 0 then. An app that is still ending counts as running. Once the run's time
+// which can be 0 then. Docker sometimes reports one as a plain SIGKILL, so the cause of a
+// SIGKILL names memory too. An app that is still ending counts as running. Once the run's time
 // limit has passed, readAppEnd reads nothing: the limit's stop is no fault of the app. A
 // state that cannot be read changes nothing, and prints a line.
 func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord) {
 	if app.address == "" || ctx.Err() != nil {
 		return
 	}
-	end, err := s.appEnd(ctx)
+	end, err := s.run.AppEnded(ctx)
 	if err != nil && ctx.Err() == nil {
 		s.said(fmt.Sprintf(textAppUnread, rec.Pass, stepText(rec.ID), strings.ReplaceAll(err.Error(), "\n", "\n  ")))
 	}
@@ -156,6 +158,8 @@ func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord)
 	switch {
 	case end.OOMKilled:
 		app.cause = textAppMemory
+	case end.Signal == int(syscall.SIGKILL):
+		app.cause = textAppKilled
 	case signal != nil:
 		app.cause = fmt.Sprintf(textAppSignal, stepSignal(*signal))
 	default:
@@ -166,33 +170,6 @@ func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord)
 	if rec.State == "ran" && rec.TimedOut != nil && (*rec.TimedOut || rec.OOMKilled || rec.Exit == nil || *rec.Exit != 0) {
 		*rec = stoppedRecord(rec.ID, rec.Pass, app.cause)
 	}
-}
-
-// appMemoryPoll is how long [stepsRun.appEnd] waits before each of its appMemoryReads.
-var appMemoryPoll = 250 * time.Millisecond
-
-const appMemoryReads = 4
-
-// appEnd is AppEnded of s.run. Docker can report a memory kill as a plain SIGKILL for a
-// moment, so appEnd reads such an end again, up to appMemoryReads times or until ctx ends,
-// and returns the memory kill once a read has it. Otherwise the SIGKILL stands: a repeated
-// read that fails changes nothing.
-func (s stepsRun) appEnd(ctx context.Context) (*session.AppEnd, error) {
-	end, err := s.run.AppEnded(ctx)
-	if err != nil || end == nil || end.OOMKilled || end.Signal != int(syscall.SIGKILL) {
-		return end, err
-	}
-	for range appMemoryReads {
-		select {
-		case <-ctx.Done():
-			return end, nil
-		case <-time.After(appMemoryPoll):
-		}
-		if again, err := s.run.AppEnded(ctx); err == nil && again != nil && again.OOMKilled {
-			return again, nil
-		}
-	}
-	return end, nil
 }
 
 // startApp starts the app of s.manifest's start for pass, whose steps are ids, and writes

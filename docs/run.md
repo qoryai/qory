@@ -9910,6 +9910,8 @@ of a step, qory reads whether the app has ended. Each step left gets the cause a
 line, and so does the step that ran, unless it succeeded or an install failed before it:
 
 - `Make the app use less memory, or give the run more: it ran out during the checks.`
+- `Check how much memory the app uses, or give the run more: signal KILL stopped it during the
+  checks.` Docker does not report each time an app runs out of memory.
 - `Fix the app: signal SEGV stopped it during the checks.`
 - `Fix the app: it exited with 3 during the checks.`
 

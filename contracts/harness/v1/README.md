@@ -1622,9 +1622,10 @@ waits until a connection to `port` opens, within what the image resolver left of
 | `ended` | how an app that started ended before the pass did: `{"cause", "exit", "signal", "oom_killed"}`; absent when it did not end |
 
 In `ended`, `cause` is the steps' stop line, `exit` and `signal` are the exit status or the
-signal of `command`, one of them `null`, and `oom_killed` is `true` when the app ran out of
-memory: `exit` can then be 0. `result` stays `started`. A step that the run's time limit
-stopped is `stopped` too, and gives no `ended`:
+signal of `command`, one of them `null`, and `oom_killed` is `true` when Docker reports that
+the app ran out of memory: `exit` can then be 0. Docker does not report it each time: then
+`signal` is 9 and `oom_killed` is `false`. `result` stays `started`. A step that the run's
+time limit stopped is `stopped` too, and gives no `ended`:
 
 ```json
 {"pass": "first", "result": "started", "seconds": 42, "cause": null, "exit": null, "signal": null, "skipped": [], "pulled": [],

@@ -170,9 +170,13 @@ exit 7`
 // left of the pass get the app's end as their stop line, and no step left runs: a check that
 // starts its server when the app does not answer would find the port in use.
 func TestAnAppThatEndsDuringACheckStopsTheStepsLeftInARealContainer(t *testing.T) {
-	for name, tc := range map[string]struct{ end, want string }{
-		"exit":   {"exit 3", "Fix the app: it exited with 3 during the checks."},
-		"memory": {"exec tail /dev/zero", textAppMemory},
+	for name, tc := range map[string]struct {
+		end  string
+		want []string
+	}{
+		"exit": {"exit 3", []string{"Fix the app: it exited with 3 during the checks."}},
+		// Docker does not report each memory kill.
+		"memory": {"exec tail /dev/zero", []string{textAppMemory, textAppKilled}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := lockedChecks("ac-1-1", "ac-2-1", "ac-3-1")
@@ -189,7 +193,7 @@ func TestAnAppThatEndsDuringACheckStopsTheStepsLeftInARealContainer(t *testing.T
 			}
 			for _, id := range []string{"ac-1-1", "ac-2-1", "ac-3-1"} {
 				rec, raw := record(t, folder, passFirst, id)
-				if rec.State != "stopped" || rec.Stop == nil || *rec.Stop != tc.want {
+				if rec.State != "stopped" || rec.Stop == nil || !slices.Contains(tc.want, *rec.Stop) {
 					log, _ := os.ReadFile(filepath.Join(folder, passFirst, id, "log"))
 					t.Errorf("result.json %s, log %q, want the stop line %q", raw, log, tc.want)
 				}
