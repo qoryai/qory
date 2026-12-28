@@ -96,15 +96,15 @@ More: ` + apiaryDocs,
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return apiaryEnrol(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], args[1])
+			return apiaryEnrol(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], args[1], config.DefaultInstanceName())
 		},
 	}
 }
 
 // apiaryEnrol is qory apiary enrol: it makes a key of the kind of the code rawCode,
 // diagnostics or member, in [apiarydir.KeyDir] of the server at rawServer, enrols it with
-// the code and stores it, as qory access-key enrol does for a node's key, with the same
-// files for the steps between:
+// the code, by the name name, and stores it, as qory access-key enrol does for a node's
+// key, with the same files for the steps between:
 //
 //  1. The new secret goes to access-key-secret.new, and enrolment-pending records the
 //     SHA-256 of the code, the key's fingerprint and the time, before the request.
@@ -120,7 +120,7 @@ More: ` + apiaryDocs,
 // Apiary refuses the code or the key, qory moves the secret of step 1 aside. Nothing
 // goes to out but the result line, and nothing prints the code, the secret, the proof or
 // a signature.
-func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode string) error {
+func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode, name string) error {
 	serverURL := strings.TrimSuffix(rawServer, "/")
 	host, err := apiarydir.HostName(serverURL)
 	if err != nil {
@@ -140,7 +140,6 @@ func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode 
 		prefix, _, _ := strings.Cut(code, "_")
 		return input(fmt.Errorf("%s: this is %s (%s_), for another kind of key.", useApiaryCode, words, prefix))
 	}
-	name := config.DefaultInstanceName()
 	if accesskey.CheckName(name) != nil {
 		return input(errors.New("Give this computer a host name of letters, digits, dots, underscores and dashes: Qory Apiary shows a key by the host name of the computer that made it, and this host name does not fit."))
 	}
@@ -182,7 +181,7 @@ func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode 
 		return discardOtherKind(dir, key, kind, host, kindErr.Kind, kindErr.AccessKeyID)
 	}
 	if err != nil {
-		return apiaryEnrolFailed(dir, err, key, kind, serverURL, host, now)
+		return &apiaryEnrolError{cause: err, err: apiaryEnrolFailed(dir, err, key, kind, serverURL, host, now)}
 	}
 	if ans.NodeKind != kind {
 		return discardOtherKind(dir, key, kind, host, ans.NodeKind, ans.AccessKeyID)
@@ -206,6 +205,13 @@ func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode 
 	}
 	return finishApiaryEnrolment(dir, out, kind, serverURL, host, key, ans)
 }
+
+// apiaryEnrolError is the error of an enrolment that got no verified 201: err, the error
+// of [apiaryEnrolFailed] for cause, which is an [accesskey.Refusal] unless no answer came.
+type apiaryEnrolError struct{ cause, err error }
+
+func (e *apiaryEnrolError) Error() string { return e.err.Error() }
+func (e *apiaryEnrolError) Unwrap() error { return e.err }
 
 // removeKey is the step that removes the files in dir, a key's directory, that stop the
 // next enrolment: enrolment-answer, access-key-secret and apiary.json. The other key of
@@ -377,7 +383,7 @@ func apiaryEnrolFailed(dir foragerdir.Dir, err error, key *accesskey.Key, kind, 
 	texts := apiaryKeys[kind]
 	var ref *accesskey.Refusal
 	if !errors.As(err, &ref) {
-		return fmt.Errorf("Check that %s is reachable, then run the same command again within 15 minutes to retry with the same key: %w.", serverURL, err)
+		return fmt.Errorf("Check that %s is reachable, then run the same command again within 15 minutes to retry with the same key: %w.", serverURL, cleanCause(err))
 	}
 	discard := func(msg string) error {
 		if moved, err := discardKey(dir, key, now); err == nil && moved != "" {

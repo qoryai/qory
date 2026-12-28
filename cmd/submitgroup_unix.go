@@ -17,6 +17,11 @@ func inOwnGroup(cmd *exec.Cmd) {
 	}
 }
 
+// interruptGroup asks cmd's process group to end, as Ctrl-C does.
+func interruptGroup(cmd *exec.Cmd) error {
+	return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+}
+
 // killGroup kills what is left of cmd's process group once cmd has exited: a helper that the
 // program started and left running.
 func killGroup(cmd *exec.Cmd) {

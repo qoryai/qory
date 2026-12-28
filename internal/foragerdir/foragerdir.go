@@ -323,11 +323,20 @@ func (d Dir) HasSecret() bool {
 // under a name no existing file has, and returns the new name. A directory with no
 // access-key-secret.new moves nothing and returns "".
 //
-// It is the one way a secret is moved aside, and it takes no name: a refused
-// enrolment moves aside only the key it staged in access-key-secret.new, and never
-// touches access-key-secret, whatever the pending enrolment or a kept answer say.
-func (d Dir) MoveNewAside(now time.Time) (string, error) {
-	src := d.Path(NewSecretFile)
+// It takes no name: a refused enrolment moves aside only the key it staged in
+// access-key-secret.new, and never touches access-key-secret, whatever the pending
+// enrolment or a kept answer say.
+func (d Dir) MoveNewAside(now time.Time) (string, error) { return d.moveAside(NewSecretFile, now) }
+
+// MoveSecretAside renames access-key-secret as [Dir.MoveNewAside] renames
+// access-key-secret.new. It is for a member key that Qory Apiary no longer accepts, which
+// a log-in replaces.
+func (d Dir) MoveSecretAside(now time.Time) (string, error) { return d.moveAside(SecretFile, now) }
+
+// moveAside renames the secret file name to access-key-secret.old.<Unix time>, see
+// [Dir.MoveNewAside].
+func (d Dir) moveAside(name string, now time.Time) (string, error) {
+	src := d.Path(name)
 	if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

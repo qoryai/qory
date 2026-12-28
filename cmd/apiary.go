@@ -87,7 +87,7 @@ stays in ~/.config/qory/apiary/<host>. Qory Apiary keeps its public half.
 
 More: ` + apiaryDocs,
 	}
-	c.AddCommand(newApiaryEnrol(), newApiaryRun(), newApiaryVariable())
+	c.AddCommand(newApiaryEnrol(), newApiaryRun(), newApiaryVariable(), newApiaryLogin(), newApiaryMCP())
 	return c
 }
 
@@ -298,8 +298,9 @@ func notAccepted(host, what string, ref *accesskey.Refusal, status int) error {
 // request's headers to wherever a redirect points, and it sends a POST once. It returns
 // the status and the body of a response whose signature verifies under the pinned key,
 // bound to this request's signature. A 401, a response that does not verify and a
-// request that fails are errors whose first line is the fix. No error contains the
-// secret, the signature, the body or a header of the request.
+// request that fails are errors whose first line is the fix, returned with the status of
+// the response, 0 when none came. No error contains the secret, the signature, the body or
+// a header of the request.
 func signedRequest(ctx context.Context, key *apiarydir.Key, instance, method, target string, body []byte) (int, []byte, error) {
 	serverURL := strings.TrimSuffix(key.Server, "/")
 	hc := &http.Client{
@@ -339,12 +340,12 @@ func signedRequest(ctx context.Context, key *apiarydir.Key, instance, method, ta
 	req.Header.Set(server.HeaderSignature, sig)
 	resp, err := hc.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("Check that %s is reachable: %w.", serverURL, accesskey.ShownError(unwrapURLError(err)))
+		return 0, nil, fmt.Errorf("Check that %s is reachable: %w.", serverURL, cleanCause(unwrapURLError(err)))
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDiagnosticsRead+1))
 	if err != nil {
-		return 0, nil, fmt.Errorf("Check that %s is reachable: reading the response: %w.", serverURL, accesskey.ShownError(unwrapURLError(err)))
+		return 0, nil, fmt.Errorf("Check that %s is reachable: reading the response: %w.", serverURL, cleanCause(unwrapURLError(err)))
 	}
 	status := resp.StatusCode
 	if status == http.StatusUnauthorized {
@@ -352,16 +353,32 @@ func signedRequest(ctx context.Context, key *apiarydir.Key, instance, method, ta
 		if key.Kind == kindMember {
 			msg += "\nIf the key is still on your account page, set this computer's clock: Qory Apiary refuses a request more than 300 seconds from its clock."
 		}
-		return 0, nil, errors.New(msg)
+		return status, nil, &keyRefusedError{text: msg, clockOff: clockOff(resp.Header)}
 	}
 	if len(b) > maxDiagnosticsRead || (status != http.StatusOK && len(b) > server.MaxRefusal) || !verified(key.Pin, resp.Header, status, sig, b) {
 		result := "qory printed nothing"
 		if method == http.MethodPost {
 			result = "qory cannot tell whether Qory Apiary saved the change"
 		}
-		return 0, nil, fmt.Errorf("Check that %s is the server the %s key in %s was enrolled with: its response (%d) is not signed with the pinned server key, so %s.", serverURL, key.Kind, key.Dir, status, result)
+		return status, nil, fmt.Errorf("Check that %s is the server the %s key in %s was enrolled with: its response (%d) is not signed with the pinned server key, so %s.", serverURL, key.Kind, key.Dir, status, result)
 	}
 	return status, b, nil
+}
+
+// keyRefusedError is the error of a 401 to a signed request. clockOff is [clockOff] of the
+// response.
+type keyRefusedError struct {
+	text     string
+	clockOff bool
+}
+
+func (e *keyRefusedError) Error() string { return e.text }
+
+// clockOff reports whether the Date of a response shows that this computer's clock is off
+// by more than the 300 seconds at which Qory Apiary refuses a signed request.
+func clockOff(h http.Header) bool {
+	at, err := http.ParseTime(h.Get("Date"))
+	return err == nil && diagnosticsClock().Sub(at).Abs() > 5*time.Minute
 }
 
 // verified reports whether a response verifies under pin, bound to the request's
@@ -377,6 +394,26 @@ func verified(pin accesskey.Pin, h http.Header, status int, sig string, body []b
 	run, ok3 := one(server.HeaderRunConfiguration)
 	return ok1 && ok2 && ok3 && signature != "" && pin.VerifyAnswer(accesskey.Answer{Status: status, RequestSignature: sig, Body: body, Configuration: conf, RunConfiguration: run}, signature)
 }
+
+// maxCause is the most characters of [cleanCause]: more than an error with the address of
+// Qory Apiary twice and its cause has.
+const maxCause = 500
+
+// cleanCause is err, the cause of a request that got no answer, as a message prints it:
+// cleaned as [cleanLine] cleans it, since the error of a certificate lists the names in it
+// as they are. It wraps err.
+func cleanCause(err error) error {
+	return &cleanedError{text: cleanLine(err.Error(), maxCause), err: err}
+}
+
+// cleanedError is err with its text cleaned.
+type cleanedError struct {
+	text string
+	err  error
+}
+
+func (e *cleanedError) Error() string { return e.text }
+func (e *cleanedError) Unwrap() error { return e.err }
 
 // unwrapURLError is the cause of an error of http.Client, without the method and URL
 // it adds, which the message before it already contains.
