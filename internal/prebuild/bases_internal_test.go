@@ -13,8 +13,8 @@ import (
 
 // TestBasesFileIsPlainData is bases.json, whose commands the tools step runs as root: it
 // decodes with no unknown member, and each entry has a name of its own, a title, an ID,
-// one install command with {packages}, a source of Chromium and of node that the step
-// has, and values the step puts in shell as they are: no line break in a command, and
+// update commands and the lists they get, one install command with {packages}, a source of
+// Chromium and of node that the step has, and values the step puts in shell as they are: no line break in a command, and
 // plain names, words and paths with no quote, $, backtick or backslash. The refusals
 // built from the entries keep line 1 to 100 characters.
 func TestBasesFileIsPlainData(t *testing.T) {
@@ -44,11 +44,16 @@ func TestBasesFileIsPlainData(t *testing.T) {
 			t.Errorf("entry %q: no name, a name of another entry, no title or no ID", e.Name)
 		}
 		names[e.Name] = true
-		with := 0
-		for _, c := range e.Install {
+		if len(e.Update) == 0 || e.Lists == "" {
+			t.Errorf("entry %q: no update command, or no lists that it gets", e.Name)
+		}
+		for _, c := range slices.Concat(e.Update, []string{e.Lists}, e.Install) {
 			if strings.ContainsAny(c, "\r\n") {
 				t.Errorf("entry %q: the command %q has a line break", e.Name, c)
 			}
+		}
+		with := 0
+		for _, c := range e.Install {
 			if strings.Contains(c, "{packages}") {
 				with++
 			}
@@ -83,6 +88,79 @@ func TestBasesFileIsPlainData(t *testing.T) {
 		firstLine(e, fmt.Sprintf(textNoProgram, e.Title, e.Match.Program))
 		firstLine(e, fmt.Sprintf(textNotServed, baseTitles(), ""))
 		firstLine(e, fmt.Sprintf(textVersion, baseTitles(), ""))
+	}
+}
+
+// TestListsCheckStopsWithNoList is the check after the update of the package lists: it
+// passes with one list, and with none it exits 1, with the fix alone in line 1 of stderr.
+func TestListsCheckStopsWithNoList(t *testing.T) {
+	dir := t.TempDir()
+	run := func() (string, error) {
+		c := exec.Command("sh", "-c", "set -eu\n"+listsCheck(dir+"/*_Packages*"))
+		var stderr strings.Builder
+		c.Stderr = &stderr
+		err := c.Run()
+		return stderr.String(), err
+	}
+	want := "Check that the build can reach the package sources of the base image.\nno package list could be downloaded from any of them\n"
+	if got, err := run(); err == nil || got != want {
+		t.Errorf("with no list: %v, stderr %q, want %q", err, got, want)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "deb.example_Packages.lz4"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run(); err != nil || got != "" {
+		t.Errorf("with a list: %v, stderr %q", err, got)
+	}
+}
+
+// TestUpdateGoesOnWithoutASourceItCannotUse is the last update command of each entry with
+// the check after it, and with a fake package manager that exits 100, as apt-get does for a
+// source that a proxy denies: with the list of another source the step goes on, and
+// with none it stops with the check's fix.
+func TestUpdateGoesOnWithoutASourceItCannotUse(t *testing.T) {
+	for _, e := range bases() {
+		for _, list := range []bool{true, false} {
+			dir := t.TempDir()
+			fake := "#!/bin/sh\n"
+			if list {
+				fake += ": > " + dir + "/good_Packages.lz4\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, e.Match.Program), []byte(fake+"exit 100\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c := exec.Command("sh", "-c", "set -eu && "+e.Update[len(e.Update)-1]+" && "+listsCheck(dir+"/*_Packages*")+" && echo on")
+			c.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			var stdout, stderr strings.Builder
+			c.Stdout, c.Stderr = &stdout, &stderr
+			err := c.Run()
+			if list && (err != nil || stdout.String() != "on\n") {
+				t.Errorf("entry %q: with a list the step stops: %v, %s", e.Name, err, stderr.String())
+			}
+			if !list && (err == nil || !strings.HasPrefix(stderr.String(), "Check that the build can reach the package sources of the base image.\n")) {
+				t.Errorf("entry %q: with no list: %v, stderr %q", e.Name, err, stderr.String())
+			}
+		}
+	}
+}
+
+// TestToolsDockerfileHasTheDay is the Dockerfile on two days: only the day differs, in the
+// command that upgrades and installs the packages, so a layer of another day is not used.
+func TestToolsDockerfileHasTheDay(t *testing.T) {
+	old := today
+	t.Cleanup(func() { today = old })
+	for _, e := range bases() {
+		on := func(day string) string {
+			today = func() string { return day }
+			return toolsDockerfile("base", e.Name, user{}, false)
+		}
+		first, next := on("2026-12-31"), on("2027-01-01")
+		if first == next || strings.ReplaceAll(first, "2026-12-31", "2027-01-01") != next {
+			t.Errorf("entry %q: the Dockerfiles of two days do not differ in the day alone", e.Name)
+		}
+		if !strings.Contains(first, "RUN set -eu \\\n && : 2026-12-31 \\\n && "+e.Update[0]) {
+			t.Errorf("entry %q: the day is not in the command of the packages:\n%s", e.Name, first)
+		}
 	}
 }
 

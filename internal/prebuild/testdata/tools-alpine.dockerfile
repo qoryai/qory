@@ -2,7 +2,14 @@ FROM qory-prebuild-test:base
 USER 0:0
 COPY --chown=0:0 parsers /opt/qory/parsers
 RUN set -eu \
- && apk add --no-cache chromium ffmpeg font-noto font-noto-cjk font-noto-emoji ca-certificates curl iptables nodejs \
+ && : 2026-12-28 \
+ && rm -rf /var/cache/apk/* \
+ && { apk update || true; } \
+ && { ls /var/cache/apk/APKINDEX.* >/dev/null 2>&1 \
+      || { echo "Check that the build can reach the package sources of the base image." >&2; echo "no package list could be downloaded from any of them" >&2; exit 1; }; } \
+ && apk upgrade $(apk upgrade --help 2>&1 | grep -o -m1 -e --force-missing-repositories) \
+ && apk add chromium ffmpeg font-noto font-noto-cjk font-noto-emoji ca-certificates curl iptables nodejs \
+ && rm -rf /var/cache/apk/* \
  && find /usr/lib/chromium -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} +
 RUN set -eu \
  && v="$(node --version)" \

@@ -101,8 +101,18 @@ type baseEntry struct {
 	Match baseMatch `json:"match"`
 	// Arch is how the step reads the base's architecture.
 	Arch baseArch `json:"arch"`
-	// Install is the shell commands that install Packages, run in order; the one with
-	// {packages} gets them, separated by spaces.
+	// Update is the shell commands that remove the base's package lists and get new ones,
+	// run in order. They go on without a source that cannot be reached or whose signature
+	// is not valid.
+	Update []string `json:"update"`
+	// Lists is the shell pattern of the package lists that Update gets, at least one from
+	// each source it can use. With none, the step stops, see [listsCheck]. For apt it is not
+	// the release files: apt can keep one of a source that it does not use.
+	Lists string `json:"lists"`
+	// Install is the shell commands that upgrade the packages of the base, install
+	// Packages and remove the lists, run in order; the one with {packages} gets them,
+	// separated by spaces. The upgrade removes no package, and leaves those that the base
+	// holds or pins.
 	Install []string `json:"install"`
 	// Packages are ffmpeg with ffprobe, the Noto fonts of the agent image for Latin and
 	// other scripts, CJK, and color emoji, what the downloads need (curl, the
@@ -270,6 +280,9 @@ func baseNamed(name toolsBase) baseEntry {
 	}
 	return baseEntry{}
 }
+
+// today is the day in UTC, such as 2026-12-28.
+var today = func() string { return time.Now().UTC().Format(time.DateOnly) }
 
 // probeScript prints the facts [build.readBase] reads, one name=value per line, as one
 // line of shell: id and version, "arch <command>" for each arch command of bases.json,
@@ -476,9 +489,11 @@ func (b *build) checkParsers() error {
 // is set and the entry installs node with a package, it installs that package with
 // Packages, checks its version, see [nodeCheck], and links [NodePath] to it. With no
 // addNode, it links [NodePath] to the image's node, see [nodeLink]. The entry's Install
-// installs Packages from the sources the base has, so their versions are the ones its
-// suite serves on the day of the build; the last step prints them. Its Chromium step
-// follows, see [chromiumStep]. The folder of the parsers belongs to root, mode 0755 for
+// upgrades the base's packages and installs Packages from the sources the base has, so
+// their versions are the ones its suite serves on the day of the build; the last step
+// prints those of the tools. The command has the day, see [today], so an engine that kept
+// the layer of another day runs it again. The entry's Chromium step follows, see
+// [chromiumStep]. The folder of the parsers belongs to root, mode 0755 for
 // folders and 0644 for files, as the context has them, so the wall user reads it and
 // cannot change it.
 func toolsDockerfile(base string, kind toolsBase, u user, addNode bool) string {
@@ -497,8 +512,8 @@ func toolsDockerfile(base string, kind toolsBase, u user, addNode bool) string {
 	if nodeFromPackage {
 		packages = append(slices.Clip(packages), e.Node.Package)
 	}
-	d.WriteString("RUN set -eu")
-	for _, c := range e.Install {
+	d.WriteString("RUN set -eu \\\n && : " + today())
+	for _, c := range slices.Concat(e.Update, []string{listsCheck(e.Lists)}, e.Install) {
 		d.WriteString(" \\\n && " + strings.ReplaceAll(c, "{packages}", strings.Join(packages, " ")))
 	}
 	d.WriteString(" \\\n && " + chromiumStep(e))
@@ -510,6 +525,14 @@ func toolsDockerfile(base string, kind toolsBase, u user, addNode bool) string {
 	d.WriteString("USER " + u.String() + "\n")
 	d.WriteString(toolsCheck)
 	return d.String()
+}
+
+// listsCheck is the shell command that stops the build, with the fix first, when no file
+// matches the pattern lists: then the build can use no package source of the base. The package managers
+// do not fail there while every package they install is in the base.
+func listsCheck(lists string) string {
+	return `{ ls ` + lists + ` >/dev/null 2>&1 \
+      || { echo "Check that the build can reach the package sources of the base image." >&2; echo "no package list could be downloaded from any of them" >&2; exit 1; }; }`
 }
 
 // chromiumStep is the last command of the install step of entry e, by its source of

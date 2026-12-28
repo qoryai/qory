@@ -27,6 +27,13 @@ func SetShimProgram(t *testing.T, path string) {
 	t.Cleanup(func() { shimProgram = old })
 }
 
+// SetToday sets the day in the tools step's Dockerfile for the test.
+func SetToday(t *testing.T, day string) {
+	old := today
+	today = func() string { return day }
+	t.Cleanup(func() { today = old })
+}
+
 // ToolsDockerfile is the Dockerfile of the tools step for the wall user user, uid:gid,
 // which adds node, as the entry of bases.json named kind has it, when addNode is set:
 // when the base has no node.

@@ -3533,9 +3533,18 @@ Dockerfile starts `FROM scratch` or from an image whose name or platform is know
 during the build. The build's last line is `build: built <image> in <seconds>s: <size>`,
 with the size such as `4.1 GiB (4400000000 bytes)`.
 
-**The tools step.** The target step adds these tools to the image it starts from, whether
+**The tools step.** The target step adds tools to the image it starts from, whether
 the configuration builds that image or names a prebuilt one, such as
-`mcr.microsoft.com/devcontainers/base`. The run's sessions find them without a download:
+`mcr.microsoft.com/devcontainers/base`. The run's sessions find them without a download.
+
+Before it adds them, the step upgrades the packages of that image from the package sources
+that the image has. It removes no package, and keeps the version of each package that the
+image holds or pins, and each configuration file that was changed. A source that the build
+cannot reach, or whose signature is not valid, is skipped; on Alpine 3.17, it stops the
+build. When no source is left, the build stops, and its log has `Check that the build can
+reach the package sources of the base image.`
+
+The step adds:
 
 - The Docker engine, so a session under the nested Docker daemon that Forager starts can
   run `docker compose up`: `dockerd`, `containerd`, `containerd-shim-runc-v2`, `runc`,
@@ -3567,7 +3576,7 @@ the configuration builds that image or names a prebuilt one, such as
 
   `apt-get` installs `ffmpeg`, the fonts and the libraries with no recommended packages
   from the apt sources that the base image has, and removes its archives and lists in the
-  same layer; `apk` installs them from the base image's apk repositories with no cache.
+  same layer; `apk` installs them from the base image's apk repositories and does the same.
   Their versions are the ones the base image's suite serves on the day of the
   build, so they differ between builds.
 - The Node parsers and the grammars in `/opt/qory/parsers`, as in the `agent` image (see
@@ -3625,8 +3634,9 @@ wall.prebuild_image FROM Qory's agent image`, then `there is no node program at
 The step adds about 1.6 GiB to the image, measured on
 `mcr.microsoft.com/devcontainers/base` for arm64 (1.3 GiB before, 3.0 GiB after), and
 about 1.4 GiB on `mcr.microsoft.com/devcontainers/typescript-node` (2.7 GiB before, 4.1
-GiB after). Those sizes are from before the step added the Docker engine, which adds more;
-the added size is not measured.
+GiB after). Those sizes are from before the step added the Docker engine, whose size is not
+measured, and upgraded the image's packages. The upgrade added 0.4 to 0.6 GB to Debian and
+Ubuntu images that were 6 to 14 months old, and 9 MB to an Alpine image.
 
 **The size limit.** The build keeps an image of any size, unless the documents' `build`
 has `largest_prebuilt_image_bytes`: an integer of 1 or more, in decimal bytes, as Docker
