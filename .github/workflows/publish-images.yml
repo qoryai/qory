@@ -57,11 +57,21 @@ permissions:
 # each, as for the agent image. The machine image builds in one job per platform too, whose
 # build runs its checks.
 #
+# agent, agent-docker and prebuild are not built again while nothing that goes into them or
+# into a project's image changed: Qory Apiary builds each project's image again when the
+# prebuild image's digest changes. After a build, the three get the tag that
+# scripts/image-inputs.sh prints for their inputs and the month. Where all three have that
+# tag already, the run gives those images its tags and builds the machine image on them.
+# Their labels then have the commit and version of the build that made them. Pre-releases
+# and releases have packages of their own, so each builds the three again at its first
+# publish of a month.
+#
 # The build reads only the pushed sources: a go.mod that replaces a module with a local
 # path fails it, as that path is not in the checkout.
 #
 # No job deletes old images: old sha- tags are deleted by hand, in the package's settings
-# on GitHub.
+# on GitHub. That deletes the image with all its tags, so keep each agent, agent-docker and
+# prebuild image that also has the tag of a newer commit or release.
 env:
   VERSION: ${{ inputs.version }}
   KIND: ${{ inputs.version && 'Release' || 'Pre-release' }}
@@ -78,7 +88,8 @@ env:
   GO_IMAGE: ghcr.io/qoryai/ci-images:golang-1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
   # The agent image's bases, Docker Hub's official Debian and Node under the same digests
   # as images/agent/Dockerfile's defaults, copied to the same package, as images.yml
-  # builds it.
+  # builds it. scripts/image-inputs.sh reads both: add there each new build argument of the
+  # agent, agent-docker or prebuild image.
   FETCH_IMAGE: ghcr.io/qoryai/ci-images:debian-trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
   NODE_IMAGE: ghcr.io/qoryai/ci-images:node-24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
 
@@ -94,6 +105,9 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       tag: ${{ steps.commit.outputs.tag }}
       tags: ${{ steps.commit.outputs.tags }}
+      inputs: ${{ steps.inputs.outputs.tag }}
+      found: ${{ steps.inputs.outputs.found }}
+      built: ${{ steps.inputs.outputs.built }}
     steps:
       # Every commit and tag, so go stamps the version after the last tag as a source
       # build does, and no token in .git/config, as .git is in the build's context.
@@ -127,6 +141,26 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # The tag of the inputs, made once for the whole run, as the month is in it. found has
+      # the digests of the three images with that tag, or is {} when they must be built, and
+      # built is how the summary's lines about them start.
+      - name: Look for agent, agent-docker and prebuild images of the same inputs
+        id: inputs
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tag="$(scripts/image-inputs.sh "$SHA")"
+          found="$(scripts/find-images.sh "$tag" "agent=$AGENT_IMAGE" "agent-docker=$AGENT_DOCKER_IMAGE" "prebuild=$PREBUILD_IMAGE")"
+          built="Built from \`$SHA\`"
+          [ "$found" = '{}' ] || built="Not built again: the same inputs were built this month, from \`$(jq -r .revision <<< "$found")\`,"
+          {
+            echo "tag=$tag"
+            echo "found=$found"
+            echo "built=$built"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::${tag}: ${built%,}"
 
       # Both platforms in one image index, pushed by digest alone: no tag names the image
       # until both are built and checked. With no attestations, as scripts/build-image.sh
@@ -200,7 +234,8 @@ jobs:
           echo "::notice::Published ${IMAGE}:${TAG}, ${IMAGE}@${DIGEST}"
 
   # One job per platform, on a runner of that platform; the two differ only in name,
-  # runs-on and PLATFORM, and share their steps.
+  # runs-on, PLATFORM and FOUND, and share their steps. FOUND is the digest of this
+  # platform's image of the same inputs: with one, the job builds none and checks that one.
   agent-amd64:
     name: Build and check the agent image for amd64
     needs: image
@@ -210,8 +245,9 @@ jobs:
       packages: write
     env:
       PLATFORM: linux/amd64
+      FOUND: ${{ fromJSON(needs.image.outputs.found).agent.amd64 }}
     outputs: &agent-outputs
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.build.outputs.digest || env.FOUND }}
     steps: &agent-steps
       # images/agent alone is the build's context, so one commit is enough.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,6 +280,7 @@ jobs:
       # checked and joined with the other platform's.
       - name: Build and push by digest
         id: build
+        if: ${{ !env.FOUND }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/agent
@@ -264,7 +301,7 @@ jobs:
       # forager.yaml leaves every setting its default.
       - name: Check the agent image
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || env.FOUND }}
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
         run: |
           set -euo pipefail
@@ -278,6 +315,7 @@ jobs:
     permissions: *agent-permissions
     env:
       PLATFORM: linux/arm64
+      FOUND: ${{ fromJSON(needs.image.outputs.found).agent.arm64 }}
     outputs: *agent-outputs
     steps: *agent-steps
 
@@ -295,19 +333,22 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # One index of the two images checked, under every tag; an index that lists any
-      # other image, or not both, fails the run.
+      # other image, or not both, fails the run. An index that was found keeps its digest.
       - name: Tag the agent image
         env:
           AMD64: ${{ needs.agent-amd64.outputs.digest }}
           ARM64: ${{ needs.agent-arm64.outputs.digest }}
-          SHA: ${{ needs.image.outputs.sha }}
+          FOUND: ${{ fromJSON(needs.image.outputs.found).agent.index }}
+          BUILT: ${{ needs.image.outputs.built }}
           TAG: ${{ needs.image.outputs.tag }}
           TAGS: ${{ needs.image.outputs.tags }}
         run: |
           set -euo pipefail
           tags=()
           for tag in $TAGS; do tags+=(--tag "${AGENT_IMAGE}:${tag}"); done
-          docker buildx imagetools create "${tags[@]}" "${AGENT_IMAGE}@${AMD64}" "${AGENT_IMAGE}@${ARM64}"
+          images=("${AGENT_IMAGE}@${AMD64}" "${AGENT_IMAGE}@${ARM64}")
+          [ -z "$FOUND" ] || images=("${AGENT_IMAGE}@${FOUND}")
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"
           docker buildx imagetools inspect --raw "${AGENT_IMAGE}:${TAG}" > index.json
           listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
           checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
@@ -316,10 +357,12 @@ jobs:
           docker buildx imagetools inspect "${AGENT_IMAGE}:${TAG}" | tee inspect.txt
           digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
           [ -n "$digest" ] || { echo "${AGENT_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          [ "$digest" = "${FOUND:-$digest}" ] || {
+            echo "${AGENT_IMAGE}:${TAG} names ${digest}, not the image found, ${FOUND}" >&2; exit 1; }
           {
             echo "## ${KIND} agent image"
             echo
-            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, and checked by qory image check for each. Run it by the index digest:"
+            echo "${BUILT} for linux/amd64 and linux/arm64, and checked by qory image check for each. Run it by the index digest:"
             echo
             echo '```'
             echo "${AGENT_IMAGE}@${digest}"
@@ -341,9 +384,11 @@ jobs:
     env:
       PLATFORM: linux/amd64
       AGENT_DIGEST: ${{ needs.agent-amd64.outputs.digest }}
+      FOUND_AGENT_DOCKER: ${{ fromJSON(needs.image.outputs.found).agent-docker.amd64 }}
+      FOUND: ${{ fromJSON(needs.image.outputs.found).prebuild.amd64 }}
     outputs: &prebuild-outputs
-      agent-docker: ${{ steps.agent-docker.outputs.digest }}
-      digest: ${{ steps.build.outputs.digest }}
+      agent-docker: ${{ steps.agent-docker.outputs.digest || env.FOUND_AGENT_DOCKER }}
+      digest: ${{ steps.build.outputs.digest || env.FOUND }}
     steps: &prebuild-steps
       # images/agent-docker and images/prebuild are the builds' contexts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -375,6 +420,7 @@ jobs:
       # platform's.
       - name: Build and push agent-docker by digest
         id: agent-docker
+        if: ${{ !env.FOUND_AGENT_DOCKER }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/agent-docker
@@ -390,9 +436,11 @@ jobs:
             ${{ env.VERSION_LABEL }}
 
       # This platform's image, FROM the agent-docker image pushed above by its digest,
-      # pushed by digest alone, as agent-docker is.
+      # pushed by digest alone, as agent-docker is. The label gives it a new digest also
+      # when only qory's code for a project's image changed, or the month.
       - name: Build and push by digest
         id: build
+        if: ${{ !env.FOUND }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/prebuild
@@ -405,13 +453,14 @@ jobs:
             FETCH_IMAGE=${{ env.FETCH_IMAGE }}
           labels: |
             org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+            ai.qory.image.inputs=${{ needs.image.outputs.inputs }}
             ${{ env.VERSION_LABEL }}
 
       # The check images.yml runs on agent-docker and prebuild, on the images pushed.
       - name: Check the agent-docker and prebuild images
         env:
-          AGENT_DOCKER_DIGEST: ${{ steps.agent-docker.outputs.digest }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          AGENT_DOCKER_DIGEST: ${{ steps.agent-docker.outputs.digest || env.FOUND_AGENT_DOCKER }}
+          DIGEST: ${{ steps.build.outputs.digest || env.FOUND }}
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
         run: |
           set -euo pipefail
@@ -427,12 +476,14 @@ jobs:
     env:
       PLATFORM: linux/arm64
       AGENT_DIGEST: ${{ needs.agent-arm64.outputs.digest }}
+      FOUND_AGENT_DOCKER: ${{ fromJSON(needs.image.outputs.found).agent-docker.arm64 }}
+      FOUND: ${{ fromJSON(needs.image.outputs.found).prebuild.arm64 }}
     outputs: *prebuild-outputs
     steps: *prebuild-steps
 
   prebuild:
     name: Publish the agent-docker and prebuild images
-    needs: [image, prebuild-amd64, prebuild-arm64]
+    needs: [image, agent, prebuild-amd64, prebuild-arm64]
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -448,14 +499,17 @@ jobs:
         env:
           AMD64: ${{ needs.prebuild-amd64.outputs.agent-docker }}
           ARM64: ${{ needs.prebuild-arm64.outputs.agent-docker }}
-          SHA: ${{ needs.image.outputs.sha }}
+          FOUND: ${{ fromJSON(needs.image.outputs.found).agent-docker.index }}
+          BUILT: ${{ needs.image.outputs.built }}
           TAG: ${{ needs.image.outputs.tag }}
           TAGS: ${{ needs.image.outputs.tags }}
         run: |
           set -euo pipefail
           tags=()
           for tag in $TAGS; do tags+=(--tag "${AGENT_DOCKER_IMAGE}:${tag}"); done
-          docker buildx imagetools create "${tags[@]}" "${AGENT_DOCKER_IMAGE}@${AMD64}" "${AGENT_DOCKER_IMAGE}@${ARM64}"
+          images=("${AGENT_DOCKER_IMAGE}@${AMD64}" "${AGENT_DOCKER_IMAGE}@${ARM64}")
+          [ -z "$FOUND" ] || images=("${AGENT_DOCKER_IMAGE}@${FOUND}")
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"
           docker buildx imagetools inspect --raw "${AGENT_DOCKER_IMAGE}:${TAG}" > index.json
           listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
           checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
@@ -464,10 +518,12 @@ jobs:
           docker buildx imagetools inspect "${AGENT_DOCKER_IMAGE}:${TAG}" | tee inspect.txt
           digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
           [ -n "$digest" ] || { echo "${AGENT_DOCKER_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          [ "$digest" = "${FOUND:-$digest}" ] || {
+            echo "${AGENT_DOCKER_IMAGE}:${TAG} names ${digest}, not the image found, ${FOUND}" >&2; exit 1; }
           {
             echo "## ${KIND} agent-docker image"
             echo
-            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, and checked by qory image check for each. The prebuild image of this run is built FROM it. Run it by the index digest:"
+            echo "${BUILT} for linux/amd64 and linux/arm64, and checked by qory image check for each. The prebuild image of this run is built FROM it. Run it by the index digest:"
             echo
             echo '```'
             echo "${AGENT_DOCKER_IMAGE}@${digest}"
@@ -482,14 +538,17 @@ jobs:
         env:
           AMD64: ${{ needs.prebuild-amd64.outputs.digest }}
           ARM64: ${{ needs.prebuild-arm64.outputs.digest }}
-          SHA: ${{ needs.image.outputs.sha }}
+          FOUND: ${{ fromJSON(needs.image.outputs.found).prebuild.index }}
+          BUILT: ${{ needs.image.outputs.built }}
           TAG: ${{ needs.image.outputs.tag }}
           TAGS: ${{ needs.image.outputs.tags }}
         run: |
           set -euo pipefail
           tags=()
           for tag in $TAGS; do tags+=(--tag "${PREBUILD_IMAGE}:${tag}"); done
-          docker buildx imagetools create "${tags[@]}" "${PREBUILD_IMAGE}@${AMD64}" "${PREBUILD_IMAGE}@${ARM64}"
+          images=("${PREBUILD_IMAGE}@${AMD64}" "${PREBUILD_IMAGE}@${ARM64}")
+          [ -z "$FOUND" ] || images=("${PREBUILD_IMAGE}@${FOUND}")
+          docker buildx imagetools create "${tags[@]}" "${images[@]}"
           docker buildx imagetools inspect --raw "${PREBUILD_IMAGE}:${TAG}" > index.json
           listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
           checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
@@ -498,10 +557,12 @@ jobs:
           docker buildx imagetools inspect "${PREBUILD_IMAGE}:${TAG}" | tee inspect.txt
           digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
           [ -n "$digest" ] || { echo "${PREBUILD_IMAGE}:${TAG} has no digest" >&2; exit 1; }
+          [ "$digest" = "${FOUND:-$digest}" ] || {
+            echo "${PREBUILD_IMAGE}:${TAG} names ${digest}, not the image found, ${FOUND}" >&2; exit 1; }
           {
             echo "## ${KIND} prebuild image"
             echo
-            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, and checked by qory image check for each. Name it in wall.images by the index digest:"
+            echo "${BUILT} for linux/amd64 and linux/arm64, and checked by qory image check for each. Name it in wall.images by the index digest:"
             echo
             echo '```'
             echo "${PREBUILD_IMAGE}@${digest}"
@@ -510,6 +571,19 @@ jobs:
             echo "Tagged \`${PREBUILD_IMAGE}:${TAG}\`, for people to read."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice::Published ${PREBUILD_IMAGE}:${TAG}, ${PREBUILD_IMAGE}@${digest}"
+
+      # Last, when all three are checked and tagged, and prebuild's after the others': a
+      # later run takes the images only when all three have this tag.
+      - name: Tag the three images with their inputs
+        if: ${{ needs.image.outputs.found == '{}' }}
+        env:
+          TAG: ${{ needs.image.outputs.tag }}
+          INPUTS: ${{ needs.image.outputs.inputs }}
+        run: |
+          set -euo pipefail
+          for image in "$AGENT_IMAGE" "$AGENT_DOCKER_IMAGE" "$PREBUILD_IMAGE"; do
+            docker buildx imagetools create --tag "${image}:${INPUTS}" "${image}:${TAG}"
+          done
 
   # One job per platform, as for the agent image, on the agent-docker image that platform's
   # job pushed.

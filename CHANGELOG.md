@@ -1754,6 +1754,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- After an update of qory, Qory Apiary builds a project's image again only when something
+  in it changed. The first update of a month always builds it again, for its security
+  updates.
 - A run whose runtime's program, such as Claude Code or Codex, cannot be installed closes
   `failed` with `runtime_install_failed`, also when the pinned version does not exist.
   Before, it closed with `no_session`. The printed lines and the exit status are the same.

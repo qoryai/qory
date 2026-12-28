@@ -13,6 +13,7 @@ on:
       - internal/config/**
       - cmd/image.go
       - cmd/run.go
+      - scripts/find-images.sh
       - go.mod
       - go.sum
       - .github/workflows/images.yml
@@ -83,6 +84,13 @@ jobs:
           set -o pipefail
           go test -count=1 -v -run '^TestMachineStart' ./internal/image/ | tee "$RUNNER_TEMP/machine.log"
           grep -q '^--- PASS: TestMachineStartRunsQory ' "$RUNNER_TEMP/machine.log"
+
+      - name: Test the look-up of the published images
+        # With a program in place of Docker. The test needs jq, as the machine's do.
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run '^TestFindImages$' ./internal/image/ | tee "$RUNNER_TEMP/find.log"
+          grep -q '^--- PASS: TestFindImages ' "$RUNNER_TEMP/find.log"
 
       - &build-machine
         name: Build machine

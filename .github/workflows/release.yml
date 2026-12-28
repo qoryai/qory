@@ -7,6 +7,13 @@ on:
 permissions:
   contents: read
 
+# Two releases do not tag images at once: a run waits while another runs, and a newer run
+# that starts waiting cancels the run already waiting. Run a cancelled release again. No
+# running run is cancelled.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 # The changelog's section and the Go tests are checked first, before anything is public. The
 # images come next, and the release job needs them, so no release is published whose images
 # failed. If the release job then fails, run it again: the images stay as they are.
