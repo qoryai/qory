@@ -50,19 +50,18 @@ const (
 // ChromiumRevision, Chrome for Testing ChromiumVersion. The URLs are the ones the
 // known-good-versions-with-downloads.json of Chrome for Testing lists for that version,
 // linux64 and linux-arm64. Google publishes no sha256 for them, only an MD5 in the object's
-// x-goog-hash header; both sums below are sha256 computed on 2026-11-17 from a download of
-// each archive, whose MD5 matches the header, and the same bytes come from Playwright's
-// download site. The step checks the sum before it extracts, follows no redirect and
-// allows https alone.
+// x-goog-hash header; both sums below are sha256 computed on 2026-12-28 from a download of
+// each archive, whose MD5 matches the header. The step checks the sum before it extracts,
+// follows no redirect and allows https alone.
 const (
-	PlaywrightVersion = "1.65.1"
-	ChromiumRevision  = "1255"
-	ChromiumVersion   = "159.0.8154.6"
+	PlaywrightVersion = "1.66.1"
+	ChromiumRevision  = "1260"
+	ChromiumVersion   = "161.0.8219.4"
 	chromiumSiteURL   = "https://storage.googleapis.com/chrome-for-testing-public/" + ChromiumVersion + "/"
 	chromiumAMD64     = "linux64/chrome-linux64.zip"
-	chromiumAMD64Sum  = "370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596"
+	chromiumAMD64Sum  = "bab3d35844e4db61a3393fef2347fb6c8f41d2e8a5eaafb2aa87e4696684d859"
 	chromiumARM64     = "linux-arm64/chrome-linux-arm64.zip"
-	chromiumARM64Sum  = "4a9ea5f9422e268fff9df19908365b6d1e92da154607d0f90c7138cf6c42ce38"
+	chromiumARM64Sum  = "bf01cb7c4e50570e919d53017cd5f546c65879fe7c68ff84698ef836b2944174"
 	// ChromiumPath is where an Ubuntu image gets Chromium; /usr/bin/chromium is a link to
 	// its chrome program.
 	ChromiumPath = "/opt/qory/chromium"

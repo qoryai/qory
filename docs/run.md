@@ -3553,8 +3553,8 @@ the configuration builds that image or names a prebuilt one, such as
   - **Debian**, any release: `apt-get` installs the `chromium` package.
   - **Ubuntu 22.04 and 24.04**, `amd64` and `arm64`: Ubuntu's `chromium` package is a
     snap, which does not run in a container, so the step downloads Chrome for Testing
-    159.0.8154.6, the Chromium of Playwright 1.65.1 (browser revision 1255), from
-    `https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/`. `curl`
+    161.0.8219.4, the Chromium of Playwright 1.66.1 (browser revision 1260), from
+    `https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/`. `curl`
     allows `https` only and follows no redirect. The step checks the archive's sha256
     sum, which is in `internal/prebuild/tools.go`, before it extracts the archive to
     `/opt/qory/chromium`, owned by root, and links `/usr/bin/chromium` to it. It installs
@@ -10161,8 +10161,8 @@ docker build -t qory-prebuild --build-arg BASE=qory-agent-docker images/prebuild
 | `prebuild` | `agent-docker`, the `devcontainer` command `@devcontainers/cli` 0.89.0, and Docker's `buildx` plugin: the image a run builds its target's image in, behind its wall |
 
 Every version and every download's sum is a build argument, with its default in the
-Dockerfile. Debian's packages follow the snapshot date. A build checks each download against its sum, and installs Debian's packages
-from the snapshot the base image was built from.
+Dockerfile. A build checks each download against its sum. It installs Debian's packages from
+the snapshot of one date, `DEBIAN_SNAPSHOT`, and upgrades those of the base image from it.
 
 None of them contains an agent runtime, such as Claude Code or Codex. The machine installs
 the runtime at run time, and Forager mounts it read-only at `/qory/runtime/<runtime>`,
