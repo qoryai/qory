@@ -20,6 +20,9 @@
 //   - with no protocol and no fetch of a missing object, see [noProtocol]. The one git
 //     that reaches a remote, or a repository by its path, is made by [Remote].
 //
+// [Command]'s git also takes no bare repository that it finds in dir or above it, see
+// [explicitBare].
+//
 // [Unchecked] makes git for a command that reads no repository, such as git config
 // --file, with the same flags and the same rules for the environment, applied to an
 // environment its caller gives. Both run the first git on the PATH, by its path with its
@@ -55,6 +58,12 @@ var flags = []string{
 // Flags returns the -c flags that every git command gets, for a git that this package
 // does not start, such as each git of the suite's script.
 func Flags() []string { return slices.Clone(flags) }
+
+// explicitBare are the flags of [Command] and not of the other gits of this package, which
+// also run in bare repositories: those that qory makes, and a person's own in qory worktree.
+// With these flags git opens a bare repository only when --git-dir or GIT_DIR names it, not
+// one that it finds in a folder of a checkout. A repository of a .git stays allowed.
+var explicitBare = []string{"-c", "safe.bareRepository=explicit"}
 
 // pinnedCore are the flags of [PinnedCore].
 var pinnedCore = []string{
@@ -211,13 +220,15 @@ func drop(name string) bool {
 }
 
 // Command returns git with args, to run in dir. A caller sets the output, adds to Env and
-// runs it. The error is the [*GitVersionError] of a git older than 2.38; with no git, the
-// returned command fails when it runs.
+// runs it. It is the git for a folder whose content others can write: git fails in a bare
+// repository that --git-dir or GIT_DIR does not name, see [explicitBare]. The error is the
+// [*GitVersionError] of a git older than 2.38; with no git, the returned command fails when
+// it runs.
 func Command(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	if err := Ready(ctx); err != nil {
 		return nil, err
 	}
-	return command(ctx, dir, args...), nil
+	return command(ctx, dir, slices.Concat(explicitBare, args)...), nil
 }
 
 // command is git with the flags and environment of [Command], without [Ready]: the git

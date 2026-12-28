@@ -30,9 +30,9 @@ var isolatedDropped = []string{
 // Isolated is [Command] for a git that reads no configuration and no attributes from
 // outside the repository: the system and the global configuration files are off, and so
 // are core.attributesFile, core.excludesFile and the system's attribute file. It has
-// Command's flags, so it reads no replace ref, and its environment has no protocol and no
-// fetch of a missing object. qory makes the step clones of a run with it, so that a
-// setting of this machine does not change the files that a step reads.
+// Command's flags but for [explicitBare], so it reads no replace ref, and its environment
+// has no protocol and no fetch of a missing object. qory makes the step clones of a run
+// with it, so that a setting of this machine does not change the files that a step reads.
 func Isolated(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	if err := Ready(ctx); err != nil {
 		return nil, err
