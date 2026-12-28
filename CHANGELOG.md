@@ -3407,6 +3407,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- `qory apiary` and `qory access-key enrol` now write out the hidden characters of an
+  error from the connection. Before, a name in the server's certificate could clear the
+  screen and show other text.
 - A run now goes on when its gateway restarts between two sessions, as in an update.
   Before, such a restart could end the run.
 - After a return that changed no code, the review can record `passed` again without

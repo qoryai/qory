@@ -48,6 +48,13 @@ func TestMain(m *testing.M) {
 		root.SetArgs([]string{"run", "prepare"})
 		os.Exit(cmd.ExitCode(root.Execute()))
 	}
+	// A test that stops qory apiary login as a separate process starts this binary with
+	// the address in QORY_TEST_APIARY_LOGIN.
+	if address := os.Getenv("QORY_TEST_APIARY_LOGIN"); address != "" {
+		root := cmd.Root()
+		root.SetArgs([]string{"apiary", "login", address})
+		os.Exit(cmd.ExitCode(root.Execute()))
+	}
 	// A test that needs qory run agent-env as a separate process, since it replaces
 	// the process with the launch, starts this binary with QORY_TEST_AGENT_ENV set and
 	// the verb's arguments after --.

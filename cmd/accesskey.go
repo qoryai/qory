@@ -715,9 +715,9 @@ func oldKeyName(dir foragerdir.Dir, r *config.Forager, newID string) string {
 // discardKey ends the pending enrolment of key, the one made for the code, and moves
 // its secret aside when access-key-secret.new holds it, returning where it went, else
 // "". A refused enrolment never touches access-key-secret: a key there stays, whatever
-// the pending enrolment says, and [foragerdir.Dir.MoveNewAside] is the one way a secret
-// is moved aside. A key the kept answer names may be active on the server: it stays
-// too, with its pending enrolment.
+// the pending enrolment says, and [foragerdir.Dir.MoveNewAside] moves no other secret. A
+// key the kept answer names may be active on the server: it stays too, with its pending
+// enrolment.
 func discardKey(dir foragerdir.Dir, key *accesskey.Key, now time.Time) (string, error) {
 	if answeredFor(dir, key.PublicKey()) {
 		return "", nil
@@ -808,9 +808,9 @@ func enrolFailed(dir foragerdir.Dir, err error, key *accesskey.Key, print bool, 
 	var ref *accesskey.Refusal
 	if !errors.As(err, &ref) {
 		if print {
-			return fmt.Errorf("the enrolment did not complete: %w; a --print enrolment cannot be retried: get a new code, and have your administrator in Qory Apiary revoke the key %s should it have been enrolled", err, fingerprint)
+			return fmt.Errorf("the enrolment did not complete: %w; a --print enrolment cannot be retried: get a new code, and have your administrator in Qory Apiary revoke the key %s should it have been enrolled", cleanCause(err), fingerprint)
 		}
-		return fmt.Errorf("the enrolment did not complete: %w; run the same command again within 15 minutes and it retries with the same key", err)
+		return fmt.Errorf("the enrolment did not complete: %w; run the same command again within 15 minutes and it retries with the same key", cleanCause(err))
 	}
 	// discard moves the secret made for the code aside and ends the pending enrolment.
 	discard := func() string {

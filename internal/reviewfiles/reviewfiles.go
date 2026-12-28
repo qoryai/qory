@@ -8,7 +8,6 @@
 package reviewfiles
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -20,10 +19,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/qoryai/qory/internal/mcpserver"
 )
 
 // ServerID is the server's id: the name of its table under mcp_servers in Codex's
@@ -56,42 +56,6 @@ const (
 	binaryProbe = 8000
 )
 
-// protocolVersions are the MCP versions that the server's result of an initialize can have,
-// newest first. An initialize that asks for one of them gets that one in its result, and
-// any other gets the first.
-var protocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
-
-// The JSON-RPC error codes the server returns.
-const (
-	codeParse          = -32700
-	codeInvalidRequest = -32600
-	codeNoMethod       = -32601
-	codeInvalidParams  = -32602
-)
-
-// message is one JSON-RPC message from the client: a request when it has an id, a
-// notification when it has none.
-type message struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-// response is one JSON-RPC response.
-type response struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-// rpcError is the error of a response.
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
 // Serve serves the tools on the folder root until in ends, reading requests from in and
 // writing responses to out. It returns nil at the end of in, and an error when root is no
 // folder, when a message is not JSON, or when a write to out fails.
@@ -106,102 +70,21 @@ func Serve(root string, in io.Reader, out io.Writer) error {
 	}
 	defer r.Close()
 	s := &server{root: r}
-	decoder := json.NewDecoder(in)
-	w := bufio.NewWriter(out)
-	for {
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			_ = send(w, response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{codeParse, "Send each message as JSON: " + err.Error()}})
-			return fmt.Errorf("Send qory review-files JSON-RPC messages.\nA message is not JSON: %w", err)
-		}
-		resp, ok := s.handle(raw)
-		if !ok {
-			continue
-		}
-		if err := send(w, resp); err != nil {
-			return err
-		}
-	}
-}
-
-// send writes r as one line and flushes it.
-func send(w *bufio.Writer, r response) error {
-	data, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	if _, err := w.Write(append(data, '\n')); err != nil {
-		return err
-	}
-	return w.Flush()
+	return (&mcpserver.Server{
+		Command:      "qory review-files",
+		Name:         ServerID,
+		Version:      "1",
+		Instructions: "Read-only file tools on the reviewer's copy. Give every path relative to the copy's root.",
+		Tools:        tools(),
+		Call:         s.call,
+	}).Serve(in, out)
 }
 
 // server is the state of one connection: the copy's root.
 type server struct{ root *os.Root }
 
-// handle is the response to raw, and false for a notification, which gets none.
-func (s *server) handle(raw json.RawMessage) (response, bool) {
-	var m message
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(raw, &m) != nil || m.JSONRPC != "2.0" || m.Method == "" {
-		return response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{codeInvalidRequest, "Send one JSON-RPC 2.0 request object with a method."}}, true
-	}
-	if len(m.ID) == 0 || string(m.ID) == "null" {
-		return response{}, false
-	}
-	resp := response{JSONRPC: "2.0", ID: m.ID}
-	switch m.Method {
-	case "initialize":
-		resp.Result = s.initialize(m.Params)
-	case "ping":
-		resp.Result = struct{}{}
-	case "tools/list":
-		resp.Result = map[string]any{"tools": tools()}
-	case "tools/call":
-		result, err := s.call(m.Params)
-		if err != nil {
-			resp.Error = err
-		} else {
-			resp.Result = result
-		}
-	default:
-		resp.Error = &rpcError{codeNoMethod, "Call initialize, ping, tools/list or tools/call: the server has no method " + strconv.Quote(m.Method) + "."}
-	}
-	return resp, true
-}
-
-// initialize is the result of initialize: the protocol version, the tools capability and
-// the server's name.
-func (s *server) initialize(params json.RawMessage) map[string]any {
-	var p struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	_ = json.Unmarshal(params, &p)
-	version := protocolVersions[0]
-	if slices.Contains(protocolVersions, p.ProtocolVersion) {
-		version = p.ProtocolVersion
-	}
-	return map[string]any{
-		"protocolVersion": version,
-		"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-		"serverInfo":      map[string]any{"name": ServerID, "version": "1"},
-		"instructions":    "Read-only file tools on the reviewer's copy. Give every path relative to the copy's root.",
-	}
-}
-
-// tool is one tool as tools/list lists it.
-type tool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	Annotations map[string]any `json:"annotations"`
-}
-
 // tools is the server's tools, each with readOnlyHint.
-func tools() []tool {
+func tools() []mcpserver.Tool {
 	text := func(description string) map[string]any {
 		return map[string]any{"type": "string", "description": description}
 	}
@@ -209,7 +92,7 @@ func tools() []tool {
 		return map[string]any{"type": "integer", "minimum": 1, "description": description}
 	}
 	readOnly := map[string]any{"readOnlyHint": true}
-	return []tool{
+	return []mcpserver.Tool{
 		{
 			Name: ReadFile,
 			Description: fmt.Sprintf("Read a text file of the copy, each line with its number and a tab before it. "+
@@ -267,22 +150,22 @@ type toolResult struct {
 
 // call runs the tool whose name is in params. A tool's failure is a result with isError;
 // an unknown tool or arguments of the wrong form are an error of the request.
-func (s *server) call(params json.RawMessage) (toolResult, *rpcError) {
+func (s *server) call(params json.RawMessage) (any, *mcpserver.Error) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
-		return toolResult{}, &rpcError{codeInvalidParams, "Give tools/call a name and arguments."}
+		return nil, mcpserver.InvalidParams("Give tools/call a name and arguments.")
 	}
 	if len(p.Arguments) == 0 || string(p.Arguments) == "null" {
 		p.Arguments = json.RawMessage("{}")
 	}
-	args := func(v any) *rpcError {
+	args := func(v any) *mcpserver.Error {
 		decoder := json.NewDecoder(bytes.NewReader(p.Arguments))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(v); err != nil {
-			return &rpcError{codeInvalidParams, "Give " + p.Name + " the arguments that its input schema lists: " + err.Error()}
+			return mcpserver.InvalidParams("Give " + p.Name + " the arguments that its input schema lists: " + err.Error())
 		}
 		return nil
 	}
@@ -296,7 +179,7 @@ func (s *server) call(params json.RawMessage) (toolResult, *rpcError) {
 			EndLine   *int   `json:"end_line"`
 		}
 		if e := args(&a); e != nil {
-			return toolResult{}, e
+			return nil, e
 		}
 		text, err = s.readFile(a.Path, a.StartLine, a.EndLine)
 	case ListDirectory:
@@ -304,7 +187,7 @@ func (s *server) call(params json.RawMessage) (toolResult, *rpcError) {
 			Path string `json:"path"`
 		}
 		if e := args(&a); e != nil {
-			return toolResult{}, e
+			return nil, e
 		}
 		text, err = s.listDirectory(a.Path)
 	case SearchInFiles:
@@ -314,11 +197,11 @@ func (s *server) call(params json.RawMessage) (toolResult, *rpcError) {
 			Glob    string `json:"glob"`
 		}
 		if e := args(&a); e != nil {
-			return toolResult{}, e
+			return nil, e
 		}
 		text, err = s.searchInFiles(a.Pattern, a.Path, a.Glob)
 	default:
-		return toolResult{}, &rpcError{codeInvalidParams, "Call read_file, list_directory or search_in_files: the server has no tool " + strconv.Quote(p.Name) + "."}
+		return nil, mcpserver.InvalidParams("Call read_file, list_directory or search_in_files: the server has no tool " + strconv.Quote(p.Name) + ".")
 	}
 	if err != nil {
 		return toolResult{Content: []map[string]string{{"type": "text", "text": err.Error()}}, IsError: true}, nil
