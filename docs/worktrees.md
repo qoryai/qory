@@ -28,6 +28,8 @@ worktree:
   under `~`. `to` is the path in the worktree.
 - A destination already in the worktree is kept. So is a dangling link.
 - A source that is not there is reported.
+- An entry is refused when its source in the main checkout is a link or lies under one, or
+  when its destination lies under a link that leads out of the worktree.
 
 ### Commands it runs
 

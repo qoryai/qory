@@ -312,6 +312,9 @@ func printAdded(u *ui.UI, main string, a worktree.Added) {
 	for _, p := range a.Through {
 		rows = append(rows, [2]string{"refused", exports.Value(p.To, false) + "  (" + exports.Value(p.From, false) + " in the main checkout is a link or lies under one; qory brings nothing through a link of the checkout)"})
 	}
+	for _, p := range a.Outside {
+		rows = append(rows, [2]string{"refused", exports.Value(p.To, false) + "  (it lies under a link that leads out of the worktree)"})
+	}
 	for _, c := range a.Ran {
 		rows = append(rows, [2]string{"ran", exports.Value(c, false)})
 	}

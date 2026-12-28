@@ -129,6 +129,32 @@ func TestWorktreeAddPreparesAndComposes(t *testing.T) {
 	}
 }
 
+// TestWorktreeAddWritesItsEntriesInsideTheWorktree copies config/local.json into the
+// worktree of a branch where config is a link to a folder elsewhere: the entry has a row,
+// and nothing is written to that folder.
+func TestWorktreeAddWritesItsEntriesInsideTheWorktree(t *testing.T) {
+	root := worktreeRepo(t)
+	elsewhere := tempDir(t)
+	runGit(t, root, "stash", "-q", "-u")
+	runGit(t, root, "checkout", "-q", "-b", "feature")
+	if err := os.Symlink(elsewhere, filepath.Join(root, "config")); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, root, "add", "config")
+	runGit(t, root, "commit", "-q", "-m", "config")
+	runGit(t, root, "checkout", "-q", "main")
+	runGit(t, root, "stash", "pop", "-q")
+	out, err := run(t, "wa", "feature")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	wantsRow(t, out, "linked", ".env  (from the main checkout)")
+	wantsRow(t, out, "refused", "config/local.json  (it lies under a link that leads out of the worktree)")
+	if items, err := os.ReadDir(elsewhere); err != nil || len(items) != 0 {
+		t.Errorf("elsewhere has %v, %v", items, err)
+	}
+}
+
 // TestWorktreeAddNeedsACommit is a repository with no commit yet: add says so instead
 // of passing git's message on.
 func TestWorktreeAddNeedsACommit(t *testing.T) {

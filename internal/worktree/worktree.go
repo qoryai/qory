@@ -125,6 +125,9 @@ type Added struct {
 	// Through are the paths of Link and Copy whose From in the main checkout is a link,
 	// or lies under one, which none is brought from.
 	Through []Path
+	// Outside are the paths of Link and Copy whose To lies under a link that leads out of
+	// the worktree, which none is brought to.
+	Outside []Path
 	// Ran are the commands run, in order.
 	Ran []string
 }
@@ -587,6 +590,8 @@ func Add(main, branch string, o Options) (Added, error) {
 			a.Missing = append(a.Missing, p)
 		case linked:
 			a.Through = append(a.Through, p)
+		case outside:
+			a.Outside = append(a.Outside, p)
 		default:
 			return a, exports.HideError(state.err)
 		}
@@ -601,6 +606,8 @@ func Add(main, branch string, o Options) (Added, error) {
 			a.Missing = append(a.Missing, p)
 		case linked:
 			a.Through = append(a.Through, p)
+		case outside:
+			a.Outside = append(a.Outside, p)
 		default:
 			return a, exports.HideError(state.err)
 		}
@@ -1121,6 +1128,7 @@ var (
 	kept    = bringState{kind: 2}
 	missing = bringState{kind: 3}
 	linked  = bringState{kind: 4}
+	outside = bringState{kind: 5}
 )
 
 // bring links, or copies, p into the worktree: a symlink for a link, relative when the
@@ -1129,13 +1137,17 @@ var (
 // link too, whatever became of the source; a source that is not there is missing. A
 // source in the main checkout that is a link, or lies under one, is brought from
 // nowhere: the checkout may be one a walled run wrote, and its link could lead to any
-// file of this machine. A link inside a directory copied is copied as a link.
+// file of this machine. A link inside a directory copied is copied as a link. Every write
+// goes through an [os.Root] of the worktree, so a destination under a link that leads out
+// of the worktree is outside, and nothing is written there.
 func bring(main, wt string, p Path, link bool) bringState {
 	src := p.From
 	if !p.Outside() {
 		src = filepath.Join(main, p.From)
 	}
-	dst := filepath.Join(wt, p.To)
+	// An entry can end in a slash, of which filepath.Dir and filepath.Base make two folders.
+	to := filepath.Clean(p.To)
+	dst := filepath.Join(wt, to)
 	if _, err := os.Lstat(dst); err == nil {
 		return kept
 	}
@@ -1145,9 +1157,20 @@ func bring(main, wt string, p Path, link bool) bringState {
 	if !p.Outside() && throughLink(main, p.From) {
 		return linked
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	root, err := os.OpenRoot(wt)
+	if err != nil {
 		return bringState{err: err}
 	}
+	defer root.Close()
+	parent := withoutLinks(wt, filepath.Dir(to))
+	if err := root.MkdirAll(parent, 0o755); err != nil {
+		// The os package exports no error for a path that leaves the root.
+		if strings.Contains(err.Error(), "escapes from parent") {
+			return outside
+		}
+		return bringState{err: err}
+	}
+	name := filepath.Join(parent, filepath.Base(to))
 	if link {
 		target := src
 		if !p.Outside() {
@@ -1155,15 +1178,36 @@ func bring(main, wt string, p Path, link bool) bringState {
 				target = rel
 			}
 		}
-		if err := os.Symlink(target, dst); err != nil {
+		if err := root.Symlink(target, name); err != nil {
 			return bringState{err: err}
 		}
 		return brought
 	}
-	if err := copyPath(src, dst); err != nil {
+	if err := copyPath(src, root, name); err != nil {
 		return bringState{err: err}
 	}
 	return brought
+}
+
+// withoutLinks is the folder dir of the worktree wt with the links of its existing part
+// followed, as an [os.Root] follows no absolute link, not even one that leads into the
+// root. A dir that leads out of the worktree is returned as it is.
+func withoutLinks(wt, dir string) string {
+	base, err := filepath.EvalSymlinks(wt)
+	if err != nil {
+		return dir
+	}
+	rest := ""
+	for at := filepath.Clean(dir); at != "."; at = filepath.Dir(at) {
+		if real, err := filepath.EvalSymlinks(filepath.Join(wt, at)); err == nil {
+			if rel, err := filepath.Rel(base, real); err == nil && filepath.IsLocal(rel) {
+				return filepath.Join(rel, rest)
+			}
+			return dir
+		}
+		rest = filepath.Join(filepath.Base(at), rest)
+	}
+	return dir
 }
 
 // throughLink reports whether rel, under main, is a link or lies under one below main.
@@ -1179,33 +1223,34 @@ func throughLink(main, rel string) bool {
 	return false
 }
 
-// copyPath copies a file, or a directory with everything below it, keeping modes. The
-// source is followed if it is a link; a link below it is copied as the link it is.
-func copyPath(src, dst string) error {
+// copyPath copies a file, or a directory with everything below it, to name in root,
+// keeping modes. The source is followed if it is a link; a link below it is copied as the
+// link it is.
+func copyPath(src string, root *os.Root, name string) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
-	return copyEntry(src, dst, info)
+	return copyEntry(src, root, name, info)
 }
 
 // copyEntry is [copyPath] of src, whose information is info.
-func copyEntry(src, dst string, info os.FileInfo) error {
+func copyEntry(src string, root *os.Root, name string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := os.Readlink(src)
 		if err != nil {
 			return err
 		}
-		return os.Symlink(target, dst)
+		return root.Symlink(target, name)
 	}
 	if !info.IsDir() {
 		data, err := os.ReadFile(src)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dst, data, info.Mode().Perm())
+		return root.WriteFile(name, data, info.Mode().Perm())
 	}
-	if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+	if err := root.MkdirAll(name, info.Mode().Perm()); err != nil {
 		return err
 	}
 	items, err := os.ReadDir(src)
@@ -1218,7 +1263,7 @@ func copyEntry(src, dst string, info os.FileInfo) error {
 		if err != nil {
 			return err
 		}
-		if err := copyEntry(child, filepath.Join(dst, it.Name()), info); err != nil {
+		if err := copyEntry(child, root, filepath.Join(name, it.Name()), info); err != nil {
 			return err
 		}
 	}
