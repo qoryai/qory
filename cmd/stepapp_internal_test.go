@@ -806,6 +806,55 @@ func TestAnAppThatIsStillEndingIsReadAgain(t *testing.T) {
 	}
 }
 
+// TestAMemoryKillThatDockerReportsLate: an app whose end reads as SIGKILL is read again. A
+// memory kill in a later read is its end, also after a read that fails. With none, and once
+// the context has ended, the SIGKILL stands.
+func TestAMemoryKillThatDockerReportsLate(t *testing.T) {
+	old := appMemoryPoll
+	t.Cleanup(func() { appMemoryPoll = old })
+	const killed = "Fix the app: signal KILL stopped it during the checks."
+	for name, tc := range map[string]struct {
+		// memoryAt is the read that first has the memory kill, 0 for none, and failAt the one
+		// that fails.
+		memoryAt, failAt int
+		cancel           bool
+		cause            string
+		asked            int
+	}{
+		"second read":         {memoryAt: 2, cause: textAppMemory, asked: 2},
+		"after a failed read": {memoryAt: 3, failAt: 2, cause: textAppMemory, asked: 3},
+		"never":               {cause: killed, asked: 1 + appMemoryReads},
+		"cancelled":           {memoryAt: 2, cancel: true, cause: killed, asked: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			appMemoryPoll = time.Millisecond
+			if tc.cancel {
+				appMemoryPoll = time.Hour
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c := newAppCase(t, oneStep())
+			c.run.ended = func(context.Context) (*session.AppEnd, error) {
+				if tc.cancel {
+					cancel()
+				}
+				if c.run.asked == tc.failAt {
+					return nil, errors.New("no answer")
+				}
+				return &session.AppEnd{ExitCode: 137, Signal: 9, OOMKilled: tc.memoryAt > 0 && c.run.asked >= tc.memoryAt}, nil
+			}
+			app := passApp{address: "qory-app:8080"}
+			c.s.readAppEnd(ctx, &app, &stepRecord{ID: "a", Pass: passFirst})
+			if app.cause != tc.cause || c.run.asked != tc.asked || len(c.said) != 0 {
+				t.Errorf("cause %q after %d reads, printed %q, want %q after %d and nothing printed", app.cause, c.run.asked, c.said, tc.cause, tc.asked)
+			}
+			if end := app.start.Ended; end == nil || end.OOMKilled != (tc.cause == textAppMemory) {
+				t.Errorf("ended %+v, want the end of the cause", end)
+			}
+		})
+	}
+}
+
 // TestAStepThatPassedKeepsItsResultWhenTheAppEnds: a check that passed, and one whose install
 // failed so that it never reached the app, keep their results; the next step is stopped. An
 // app that never ends gets no ended.
