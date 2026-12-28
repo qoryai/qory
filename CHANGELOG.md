@@ -3414,11 +3414,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- When signal KILL stops the app during the checks before Verify, the line now says `Check how
+  much memory the app uses, or give the run more: signal KILL stopped it during the checks.`
+  Before, it said `Fix the app: signal KILL stopped it during the checks.`, although Docker
+  does not report each time an app runs out of memory.
 - `qory worktree add` writes the entries of `worktree.link` and `worktree.copy` inside the
   worktree only. An entry under a link that leads out of it has the row `refused`.
-- When the app runs out of memory during the checks before Verify, the line now says
-  `Make the app use less memory, or give the run more: it ran out during the checks.` Before,
-  it could say `Fix the app: signal KILL stopped it during the checks.`
 - `qory apiary` and `qory access-key enrol` now write out the hidden characters of an
   error from the connection. Before, a name in the server's certificate could clear the
   screen and show other text.

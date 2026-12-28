@@ -753,6 +753,7 @@ func TestAnAppThatEndsStopsTheStepsLeft(t *testing.T) {
 		cause, raw string
 	}{
 		"exit":            {session.AppEnd{ExitCode: 3}, "Fix the app: it exited with 3 during the checks.", `"exit":3,"signal":null,"oom_killed":false}`},
+		"killed":          {session.AppEnd{ExitCode: 137, Signal: 9}, "Check how much memory the app uses, or give the run more: signal KILL stopped it during the checks.", `"exit":null,"signal":9,"oom_killed":false}`},
 		"signal":          {session.AppEnd{ExitCode: 139, Signal: 11}, "Fix the app: signal SEGV stopped it during the checks.", `"exit":null,"signal":11,"oom_killed":false}`},
 		"memory, exit 0":  {session.AppEnd{OOMKilled: true}, "Make the app use less memory, or give the run more: it ran out during the checks.", `"exit":0,"signal":null,"oom_killed":true}`},
 		"memory, SIGKILL": {session.AppEnd{ExitCode: 137, Signal: 9, OOMKilled: true}, "Make the app use less memory, or give the run more: it ran out during the checks.", `"exit":null,"signal":9,"oom_killed":true}`},
@@ -803,55 +804,6 @@ func TestAnAppThatIsStillEndingIsReadAgain(t *testing.T) {
 	}
 	if want := []string{"start app start/first", "step first/ac-1-1", "step first/ac-1-1", "remove app"}; !slices.Equal(c.run.calls, want) || c.run.asked != 2 {
 		t.Errorf("calls %q, asked %d times, want %q and 2", c.run.calls, c.run.asked, want)
-	}
-}
-
-// TestAMemoryKillThatDockerReportsLate: an app whose end reads as SIGKILL is read again. A
-// memory kill in a later read is its end, also after a read that fails. With none, and once
-// the context has ended, the SIGKILL stands.
-func TestAMemoryKillThatDockerReportsLate(t *testing.T) {
-	old := appMemoryPoll
-	t.Cleanup(func() { appMemoryPoll = old })
-	const killed = "Fix the app: signal KILL stopped it during the checks."
-	for name, tc := range map[string]struct {
-		// memoryAt is the read that first has the memory kill, 0 for none, and failAt the one
-		// that fails.
-		memoryAt, failAt int
-		cancel           bool
-		cause            string
-		asked            int
-	}{
-		"second read":         {memoryAt: 2, cause: textAppMemory, asked: 2},
-		"after a failed read": {memoryAt: 3, failAt: 2, cause: textAppMemory, asked: 3},
-		"never":               {cause: killed, asked: 1 + appMemoryReads},
-		"cancelled":           {memoryAt: 2, cancel: true, cause: killed, asked: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			appMemoryPoll = time.Millisecond
-			if tc.cancel {
-				appMemoryPoll = time.Hour
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			c := newAppCase(t, oneStep())
-			c.run.ended = func(context.Context) (*session.AppEnd, error) {
-				if tc.cancel {
-					cancel()
-				}
-				if c.run.asked == tc.failAt {
-					return nil, errors.New("no answer")
-				}
-				return &session.AppEnd{ExitCode: 137, Signal: 9, OOMKilled: tc.memoryAt > 0 && c.run.asked >= tc.memoryAt}, nil
-			}
-			app := passApp{address: "qory-app:8080"}
-			c.s.readAppEnd(ctx, &app, &stepRecord{ID: "a", Pass: passFirst})
-			if app.cause != tc.cause || c.run.asked != tc.asked || len(c.said) != 0 {
-				t.Errorf("cause %q after %d reads, printed %q, want %q after %d and nothing printed", app.cause, c.run.asked, c.said, tc.cause, tc.asked)
-			}
-			if end := app.start.Ended; end == nil || end.OOMKilled != (tc.cause == textAppMemory) {
-				t.Errorf("ended %+v, want the end of the cause", end)
-			}
-		})
 	}
 }
 
