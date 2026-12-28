@@ -21,17 +21,18 @@ ARG BASE=qory-agent
 ARG FETCH_IMAGE=public.ecr.aws/docker/library/debian:trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
 # The Debian snapshot the packages come from, agent's.
 ARG DEBIAN_SNAPSHOT=20261228T000000Z
-# Docker's static binaries. download.docker.com publishes no checksums for them, so the
-# sums are of the archives as downloaded on 2026-09-29, one per architecture.
-ARG DOCKER_VERSION=29.8.1
-ARG DOCKER_SHA256_AMD64=d8db66739d2e28d4933786d73e918d9be643a67fbd835db1bf740d650a259e70
-ARG DOCKER_SHA256_ARM64=667395fbffab52901b80181dfbb39ea76da2fbd7642c4fbddd24e42146b07b48
+# Docker's static binaries. The sums are the docker-<version>.tgz.sha256 files beside the
+# archives on download.docker.com, one per architecture, confirmed with shasum -a 256 on
+# the downloaded archives on 2026-12-28.
+ARG DOCKER_VERSION=29.10.2
+ARG DOCKER_SHA256_AMD64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
+ARG DOCKER_SHA256_ARM64=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
 # The Compose plugin, from the docker/compose GitHub release. The sums are the release's
 # docker-compose-linux-x86_64.sha256 and docker-compose-linux-aarch64.sha256 files,
-# confirmed with shasum -a 256 on the downloaded binaries on 2026-11-27.
-ARG COMPOSE_VERSION=5.8.0
-ARG COMPOSE_SHA256_AMD64=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6
-ARG COMPOSE_SHA256_ARM64=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3
+# confirmed with shasum -a 256 on the downloaded binaries on 2026-12-28.
+ARG COMPOSE_VERSION=5.8.1
+ARG COMPOSE_SHA256_AMD64=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+ARG COMPOSE_SHA256_ARM64=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
 
 FROM --platform=$BUILDPLATFORM ${FETCH_IMAGE} AS docker-amd64
 ARG DOCKER_VERSION

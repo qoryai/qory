@@ -13,23 +13,23 @@ RUN set -eu \
 RUN test -e /usr/local/bin/node || ln -s "$(command -v node)" /usr/local/bin/node
 RUN set -eu \
  && case "$(apk --print-arch)" in \
-      x86_64) docker_dir=x86_64; docker_sum=d8db66739d2e28d4933786d73e918d9be643a67fbd835db1bf740d650a259e70; compose_arch=x86_64; compose_sum=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6 ;; \
-      aarch64) docker_dir=aarch64; docker_sum=667395fbffab52901b80181dfbb39ea76da2fbd7642c4fbddd24e42146b07b48; compose_arch=aarch64; compose_sum=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3 ;; \
+      x86_64) docker_dir=x86_64; docker_sum=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9; compose_arch=x86_64; compose_sum=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;; \
+      aarch64) docker_dir=aarch64; docker_sum=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f; compose_arch=aarch64; compose_sum=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;; \
       *) echo "Use an amd64 or arm64 image: apk --print-arch prints $(apk --print-arch)" >&2; exit 1 ;; \
     esac \
- && status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --retry 3 --output /tmp/docker.tgz --write-out '%{http_code}' "https://download.docker.com/linux/static/stable/$docker_dir/docker-29.8.1.tgz" || true)" \
+ && status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --retry 3 --output /tmp/docker.tgz --write-out '%{http_code}' "https://download.docker.com/linux/static/stable/$docker_dir/docker-29.10.2.tgz" || true)" \
  && { test "$status" = 200 \
-      || { echo "Check that the build can reach download.docker.com." >&2; echo "the download of https://download.docker.com/linux/static/stable/$docker_dir/docker-29.8.1.tgz returned status $status, not 200" >&2; exit 1; }; } \
+      || { echo "Check that the build can reach download.docker.com." >&2; echo "the download of https://download.docker.com/linux/static/stable/$docker_dir/docker-29.10.2.tgz returned status $status, not 200" >&2; exit 1; }; } \
  && { echo "$docker_sum  /tmp/docker.tgz" | sha256sum -c - \
-      || { echo "Update the sums in internal/prebuild/tools.go: the download of docker-29.8.1.tgz is not Docker 29.8.1" >&2; exit 1; }; } \
+      || { echo "Update the sums in internal/prebuild/tools.go: the download of docker-29.10.2.tgz is not Docker 29.10.2" >&2; exit 1; }; } \
  && tar -xzf /tmp/docker.tgz -C /usr/local/bin --strip-components=1 --no-same-owner \
       docker/dockerd docker/containerd docker/containerd-shim-runc-v2 docker/runc \
       docker/docker-init docker/docker-proxy docker/docker \
- && status="$(curl --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 3 --output /tmp/docker-compose --write-out '%{http_code}' "https://github.com/docker/compose/releases/download/v5.8.0/docker-compose-linux-$compose_arch" || true)" \
+ && status="$(curl --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 3 --output /tmp/docker-compose --write-out '%{http_code}' "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-$compose_arch" || true)" \
  && { test "$status" = 200 \
-      || { echo "Check that the build can reach github.com and release-assets.githubusercontent.com." >&2; echo "the download of https://github.com/docker/compose/releases/download/v5.8.0/docker-compose-linux-$compose_arch returned status $status, not 200" >&2; exit 1; }; } \
+      || { echo "Check that the build can reach github.com and release-assets.githubusercontent.com." >&2; echo "the download of https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-$compose_arch returned status $status, not 200" >&2; exit 1; }; } \
  && { echo "$compose_sum  /tmp/docker-compose" | sha256sum -c - \
-      || { echo "Update the sums in internal/prebuild/tools.go: the download of docker-compose-linux-$compose_arch is not Compose 5.8.0" >&2; exit 1; }; } \
+      || { echo "Update the sums in internal/prebuild/tools.go: the download of docker-compose-linux-$compose_arch is not Compose 5.8.1" >&2; exit 1; }; } \
  && install -D -m 0755 -o 0 -g 0 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose \
  && rm -f /tmp/docker.tgz /tmp/docker-compose
 USER 1234:2345

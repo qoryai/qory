@@ -3540,8 +3540,8 @@ the configuration builds that image or names a prebuilt one, such as
 - The Docker engine, so a session under the nested Docker daemon that Forager starts can
   run `docker compose up`: `dockerd`, `containerd`, `containerd-shim-runc-v2`, `runc`,
   `docker-init`, `docker-proxy` and `docker` in `/usr/local/bin`, from Docker's static
-  release 29.8.1 from `https://download.docker.com/linux/static/stable/`, and the Compose
-  plugin 5.8.0 from the `docker/compose` release on GitHub at
+  release 29.10.2 from `https://download.docker.com/linux/static/stable/`, and the Compose
+  plugin 5.8.1 from the `docker/compose` release on GitHub at
   `/usr/local/lib/docker/cli-plugins/docker-compose`. The step checks the sha256 sum of
   each download, which is in `internal/prebuild/tools.go` and equals the one in
   `images/agent-docker/Dockerfile`, before it installs the file. The base image's package
