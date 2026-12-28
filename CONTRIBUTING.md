@@ -203,6 +203,11 @@ The same run publishes five more images of the pushed commit, each tagged
 Each platform's agent-docker and prebuild image is built on a runner of that platform and
 passes `qory image check`, with the qory of the same commit, before the tag.
 
+The agent, agent-docker and prebuild images are built again only when something that goes
+into them or into a project's image changed, and at the first publish of a month.
+Otherwise the run tags the images that an earlier run built, with the same digests, and
+checks them again. `scripts/image-inputs.sh` has the list of what counts.
+
 The six pre-release packages are public, so `docker pull` and `docker create` need no
 login or token. A new package starts private: after its first push, set it to public in
 its package settings on GitHub. Pull any by its index digest:
