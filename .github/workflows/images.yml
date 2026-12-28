@@ -13,6 +13,7 @@ on:
       - internal/config/**
       - cmd/image.go
       - cmd/run.go
+      - scripts/debian-snapshot.sh
       - scripts/find-images.sh
       - go.mod
       - go.sum
@@ -43,6 +44,13 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # As publish-images.yml does, for DEBIAN_SNAPSHOT in the builds below.
+      - &snapshot
+        name: Find the week's Debian snapshot
+        run: |
+          snapshot="$(scripts/debian-snapshot.sh)"
+          echo "DEBIAN_SNAPSHOT=$snapshot" | tee -a "$GITHUB_ENV"
+
       - name: Build qory for Linux
         # Static, as the wall mounts it into an image that may hold no loader.
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/qory" .
@@ -55,10 +63,10 @@ jobs:
       # The engine's own builder, so each image is built FROM the one before it as this
       # engine holds it, no builder image is pulled, and nothing is pushed.
       - name: Build agent
-        run: docker build --platform linux/amd64 -t qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" --build-arg NODE_IMAGE="$NODE_IMAGE" images/agent
+        run: docker build --platform linux/amd64 -t qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" --build-arg NODE_IMAGE="$NODE_IMAGE" --build-arg DEBIAN_SNAPSHOT="$DEBIAN_SNAPSHOT" images/agent
 
       - name: Build agent-docker
-        run: docker build --platform linux/amd64 -t qory-agent-docker --build-arg BASE=qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" images/agent-docker
+        run: docker build --platform linux/amd64 -t qory-agent-docker --build-arg BASE=qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" --build-arg DEBIAN_SNAPSHOT="$DEBIAN_SNAPSHOT" images/agent-docker
 
       - name: Build prebuild
         run: docker build --platform linux/amd64 -t qory-prebuild --build-arg BASE=qory-agent-docker --build-arg FETCH_IMAGE="$FETCH_IMAGE" images/prebuild
@@ -146,6 +154,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - *snapshot
+
       - name: Build qory for Linux
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/qory" .
 
@@ -156,14 +166,14 @@ jobs:
 
       # The engine's own builder, as for amd64: no builder image to pin.
       - name: Build agent
-        run: docker build --platform linux/arm64 -t qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" --build-arg NODE_IMAGE="$NODE_IMAGE" images/agent
+        run: docker build --platform linux/arm64 -t qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" --build-arg NODE_IMAGE="$NODE_IMAGE" --build-arg DEBIAN_SNAPSHOT="$DEBIAN_SNAPSHOT" images/agent
 
       - name: Check the parsers
         # libpg-query is WebAssembly: it must load and parse on arm64 too.
         run: docker run --rm --network none --user 12345:12345 -v "$PWD/images/agent/parsers:/t:ro" qory-agent node /t/smoke.js /opt/qory/parsers
 
       - name: Build agent-docker
-        run: docker build --platform linux/arm64 -t qory-agent-docker --build-arg BASE=qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" images/agent-docker
+        run: docker build --platform linux/arm64 -t qory-agent-docker --build-arg BASE=qory-agent --build-arg FETCH_IMAGE="$FETCH_IMAGE" --build-arg DEBIAN_SNAPSHOT="$DEBIAN_SNAPSHOT" images/agent-docker
 
       - name: Build prebuild
         run: docker build --platform linux/arm64 -t qory-prebuild --build-arg BASE=qory-agent-docker --build-arg FETCH_IMAGE="$FETCH_IMAGE" images/prebuild

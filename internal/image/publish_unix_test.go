@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // script runs a script of scripts/ in a folder, with programs of these bodies in front of
@@ -35,8 +37,32 @@ func script(t *testing.T, dir string, programs map[string]string, env []string, 
 	return strings.TrimSuffix(out.String(), "\n"), errs.String(), err
 }
 
-// date prints FAKE_MONTH where the script reads the month in UTC, and fails otherwise.
-const date = `[ "$*" = "-u +%Y-%m" ] && echo "$FAKE_MONTH"`
+// The snapshot is the one of the week's Monday, by this system's date command, at a clock
+// that the test sets.
+func TestDebianSnapshotIsTheWeeksMonday(t *testing.T) {
+	system, err := exec.LookPath("date")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := `if [ "$*" = "-u +%s" ]; then echo "$FAKE_NOW"; else exec ` + system + ` "$@"; fi`
+	for now, want := range map[string]string{
+		"2026-12-27T23:59:59Z": "20261221T000000Z",
+		"2026-12-28T00:00:00Z": "20261228T000000Z",
+		"2026-12-30T12:00:00Z": "20261228T000000Z",
+		"2027-01-03T23:59:59Z": "20261228T000000Z",
+		"2027-01-04T00:00:00Z": "20270104T000000Z",
+		"2028-03-01T08:00:00Z": "20280228T000000Z",
+	} {
+		at, err := time.Parse(time.RFC3339, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, err := script(t, ".", map[string]string{"date": clock}, []string{"FAKE_NOW=" + strconv.FormatInt(at.Unix(), 10)}, "debian-snapshot.sh")
+		if err != nil || out != want {
+			t.Errorf("at %s the script prints %q, not %q, with the error %v\n%s", now, out, want, err, stderr)
+		}
+	}
+}
 
 func TestImageInputsChangeWithWhatGoesIntoTheImages(t *testing.T) {
 	repo := t.TempDir()
@@ -61,10 +87,10 @@ func TestImageInputsChangeWithWhatGoesIntoTheImages(t *testing.T) {
 		git("add", "-A")
 		git("commit", "-q", "-m", name)
 	}
-	tag := func(month, node string) string {
+	tag := func(day, node string) string {
 		t.Helper()
-		out, stderr, err := script(t, repo, map[string]string{"date": date},
-			[]string{"FAKE_MONTH=" + month, "FETCH_IMAGE=debian", "NODE_IMAGE=" + node}, "image-inputs.sh", "HEAD")
+		out, stderr, err := script(t, repo, nil,
+			[]string{"DEBIAN_SNAPSHOT=" + day + "T000000Z", "FETCH_IMAGE=debian", "NODE_IMAGE=" + node}, "image-inputs.sh", "HEAD")
 		if err != nil {
 			t.Fatalf("%v\n%s", err, stderr)
 		}
@@ -76,26 +102,26 @@ func TestImageInputsChangeWithWhatGoesIntoTheImages(t *testing.T) {
 		"internal/devcontainer/find.go", "internal/prebuild/tools.go", "internal/pool/prebuild/step.go"} {
 		commit(name, "1")
 	}
-	first := tag("2026-12", "node")
-	if !strings.HasPrefix(first, "inputs-") || !strings.HasSuffix(first, "-2026-12") {
-		t.Errorf("the tag is %q, not inputs-<id>-2026-12", first)
+	first := tag("20261228", "node")
+	if !strings.HasPrefix(first, "inputs-") || !strings.HasSuffix(first, "-20261228") {
+		t.Errorf("the tag is %q, not inputs-<id>-20261228", first)
 	}
-	if got, want := tag("2027-01", "node"), strings.TrimSuffix(first, "2026-12")+"2027-01"; got != want {
-		t.Errorf("in the next month the tag is %q, not %q", got, want)
+	if got, want := tag("20270104", "node"), strings.TrimSuffix(first, "20261228")+"20270104"; got != want {
+		t.Errorf("in the next week the tag is %q, not %q", got, want)
 	}
-	if tag("2026-12", "node2") == first {
+	if tag("20261228", "node2") == first {
 		t.Error("another NODE_IMAGE has the same tag")
 	}
 	for _, name := range []string{"cmd/run.go", "internal/pool/prebuild/other.go", "internal/prebuild/tools_test.go", "internal/prebuild/testdata/log"} {
 		commit(name, "2")
-		if got := tag("2026-12", "node"); got != first {
+		if got := tag("20261228", "node"); got != first {
 			t.Errorf("a change of %s gives the tag %q, not %q", name, got, first)
 		}
 	}
 	seen := first
 	for _, name := range []string{"images/agent/parsers/new.js", "internal/prebuild/tools.go", "internal/pool/prebuild/step.go"} {
 		commit(name, "3")
-		got := tag("2026-12", "node")
+		got := tag("20261228", "node")
 		if got == seen {
 			t.Errorf("a change of %s gives the same tag", name)
 		}
@@ -104,7 +130,7 @@ func TestImageInputsChangeWithWhatGoesIntoTheImages(t *testing.T) {
 
 	git("mv", "internal/devcontainer", "internal/container")
 	git("commit", "-q", "-m", "move")
-	out, stderr, err := script(t, repo, nil, []string{"FETCH_IMAGE=debian", "NODE_IMAGE=node"}, "image-inputs.sh", "HEAD")
+	out, stderr, err := script(t, repo, nil, []string{"DEBIAN_SNAPSHOT=20261228T000000Z", "FETCH_IMAGE=debian", "NODE_IMAGE=node"}, "image-inputs.sh", "HEAD")
 	if err == nil || out != "" || !strings.Contains(stderr, "HEAD has no internal/devcontainer") {
 		t.Errorf("without a listed path the script prints %q and %q, with the error %v", out, stderr, err)
 	}
@@ -112,7 +138,7 @@ func TestImageInputsChangeWithWhatGoesIntoTheImages(t *testing.T) {
 
 // A package of the list that moves fails here, before it fails a publish.
 func TestImageInputsFindsEachPathInThisRepository(t *testing.T) {
-	if _, stderr, err := script(t, filepath.Join("..", ".."), nil, []string{"FETCH_IMAGE=debian", "NODE_IMAGE=node"}, "image-inputs.sh", "HEAD"); err != nil {
+	if _, stderr, err := script(t, filepath.Join("..", ".."), nil, []string{"DEBIAN_SNAPSHOT=20261228T000000Z", "FETCH_IMAGE=debian", "NODE_IMAGE=node"}, "image-inputs.sh", "HEAD"); err != nil {
 		t.Errorf("%v\n%s", err, stderr)
 	}
 }

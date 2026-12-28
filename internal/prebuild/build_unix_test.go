@@ -96,6 +96,7 @@ const baseDigest = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e
 // file start.sh, or prints the seed step's lines.
 func newFakes(t *testing.T) fakes {
 	t.Helper()
+	prebuild.SetToday(t, "2026-12-28")
 	f := fakes{dir: t.TempDir()}
 	d := f.dir
 	writeFake(t, f.path("devcontainer"), `echo "$*" >> `+d+`/devcontainer.log

@@ -311,6 +311,21 @@ func TestBuildAddsChromiumToUbuntuFromTheDownload(t *testing.T) {
 	}
 }
 
+// TestToolsDockerfileOfEachSystem is the Dockerfile of each entry of bases.json for a base
+// with no node, as testdata/tools-<name>.dockerfile has it.
+func TestToolsDockerfileOfEachSystem(t *testing.T) {
+	prebuild.SetToday(t, "2026-12-28")
+	for _, kind := range []string{"debian", "ubuntu22.04", "ubuntu24.04", "alpine"} {
+		want, err := os.ReadFile(filepath.Join("testdata", "tools-"+kind+".dockerfile"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := prebuild.ToolsDockerfile(testName+":base", kind, "1234:2345", true); got != string(want) {
+			t.Errorf("%s: the Dockerfile is\n%s", kind, got)
+		}
+	}
+}
+
 // TestBuildAddsTheToolsToAnAlpineBase is an Alpine base with no node, while the build
 // has no node to copy: the step installs Alpine's nodejs package with the tools, checks
 // that it is node 20.19 or later, links it at /usr/local/bin/node, and gives the

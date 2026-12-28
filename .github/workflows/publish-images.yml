@@ -57,14 +57,14 @@ permissions:
 # each, as for the agent image. The machine image builds in one job per platform too, whose
 # build runs its checks.
 #
-# agent, agent-docker and prebuild are not built again while nothing that goes into them or
-# into a project's image changed: Qory Apiary builds each project's image again when the
-# prebuild image's digest changes. After a build, the three get the tag that
-# scripts/image-inputs.sh prints for their inputs and the month. Where all three have that
+# agent, agent-docker and prebuild are not built again in the same week while nothing that
+# goes into them or into a project's image changed: Qory Apiary builds each project's image
+# again when the prebuild image's digest changes. After a build, the three get the tag that
+# scripts/image-inputs.sh prints for their inputs and the week. Where all three have that
 # tag already, the run gives those images its tags and builds the machine image on them.
 # Their labels then have the commit and version of the build that made them. Pre-releases
 # and releases have packages of their own, so each builds the three again at its first
-# publish of a month.
+# publish of a week, with the Debian packages of that week's Monday.
 #
 # The build reads only the pushed sources: a go.mod that replaces a module with a local
 # path fails it, as that path is not in the checkout.
@@ -88,8 +88,8 @@ env:
   GO_IMAGE: ghcr.io/qoryai/ci-images:golang-1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
   # The agent image's bases, Docker Hub's official Debian and Node under the same digests
   # as images/agent/Dockerfile's defaults, copied to the same package, as images.yml
-  # builds it. scripts/image-inputs.sh reads both: add there each new build argument of the
-  # agent, agent-docker or prebuild image.
+  # builds it. scripts/image-inputs.sh reads both, and DEBIAN_SNAPSHOT of the job image: add
+  # there each new build argument of the agent, agent-docker or prebuild image.
   FETCH_IMAGE: ghcr.io/qoryai/ci-images:debian-trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
   NODE_IMAGE: ghcr.io/qoryai/ci-images:node-24.21.0-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
 
@@ -105,6 +105,7 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       tag: ${{ steps.commit.outputs.tag }}
       tags: ${{ steps.commit.outputs.tags }}
+      snapshot: ${{ steps.inputs.outputs.snapshot }}
       inputs: ${{ steps.inputs.outputs.tag }}
       found: ${{ steps.inputs.outputs.found }}
       built: ${{ steps.inputs.outputs.built }}
@@ -142,20 +143,23 @@ jobs:
         with:
           driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-      # The tag of the inputs, made once for the whole run, as the month is in it. found has
-      # the digests of the three images with that tag, or is {} when they must be built, and
-      # built is how the summary's lines about them start.
+      # The Debian snapshot of the week and the tag of the inputs, made once for the whole
+      # run, so a run around midnight on Sunday has one week. found has the digests of the
+      # three images with that tag, or is {} when they must be built, and built is how the
+      # summary's lines about them start.
       - name: Look for agent, agent-docker and prebuild images of the same inputs
         id: inputs
         env:
           SHA: ${{ steps.commit.outputs.sha }}
         run: |
           set -euo pipefail
-          tag="$(scripts/image-inputs.sh "$SHA")"
+          snapshot="$(scripts/debian-snapshot.sh)"
+          tag="$(DEBIAN_SNAPSHOT="$snapshot" scripts/image-inputs.sh "$SHA")"
           found="$(scripts/find-images.sh "$tag" "agent=$AGENT_IMAGE" "agent-docker=$AGENT_DOCKER_IMAGE" "prebuild=$PREBUILD_IMAGE")"
           built="Built from \`$SHA\`"
-          [ "$found" = '{}' ] || built="Not built again: the same inputs were built this month, from \`$(jq -r .revision <<< "$found")\`,"
+          [ "$found" = '{}' ] || built="Not built again: the same inputs were built this week, from \`$(jq -r .revision <<< "$found")\`,"
           {
+            echo "snapshot=$snapshot"
             echo "tag=$tag"
             echo "found=$found"
             echo "built=$built"
@@ -291,6 +295,7 @@ jobs:
           build-args: |
             FETCH_IMAGE=${{ env.FETCH_IMAGE }}
             NODE_IMAGE=${{ env.NODE_IMAGE }}
+            DEBIAN_SNAPSHOT=${{ needs.image.outputs.snapshot }}
           labels: |
             org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
             ${{ env.VERSION_LABEL }}
@@ -431,13 +436,14 @@ jobs:
           build-args: |
             BASE=${{ env.AGENT_IMAGE }}@${{ env.AGENT_DIGEST }}
             FETCH_IMAGE=${{ env.FETCH_IMAGE }}
+            DEBIAN_SNAPSHOT=${{ needs.image.outputs.snapshot }}
           labels: |
             org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
             ${{ env.VERSION_LABEL }}
 
       # This platform's image, FROM the agent-docker image pushed above by its digest,
       # pushed by digest alone, as agent-docker is. The label gives it a new digest also
-      # when only qory's code for a project's image changed, or the month.
+      # when only qory's code for a project's image changed, or the week.
       - name: Build and push by digest
         id: build
         if: ${{ !env.FOUND }}

@@ -1754,12 +1754,13 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
-- After an update of qory, Qory Apiary builds a project's image again only when something
-  in it changed. The first update of a month always builds it again, with the newest
-  versions of the packages that Qory adds, such as ffmpeg.
-- The images `agent`, `agent-docker` and `prebuild` have Debian's packages of 2026-12-28
-  instead of 2026-09-18, and so do the packages of the Node image they start from. Chromium
-  goes from 153.0.8010.47 to 156.0.8078.159.
+- Qory Apiary builds a project's image again once a week, and after an update of qory that
+  has new images. Each build upgrades all packages of the image, also those of its base
+  image. Before, it upgraded only the packages that Qory adds, such as ffmpeg.
+- The images `agent`, `agent-docker` and `prebuild` have Debian's packages of the Monday of
+  the week in which they are published, instead of those of 2026-09-18. So do the packages
+  of the Node image they start from. Chromium goes from 153.0.8010.47 to 156.0.8078.159 or
+  later.
 - The `agent-docker` image has Docker 29.10.2 instead of 29.8.1.
 - A run whose runtime's program, such as Claude Code or Codex, cannot be installed closes
   `failed` with `runtime_install_failed`, also when the pinned version does not exist.
@@ -2016,8 +2017,7 @@ release may change what an existing document does, and states it under Upgrading
 - `qory image check`, and the `Check tools` step of a write run in a copy, need git 2.32 or
   later, up from 2.25. Git 2.32 is the first that reads `GIT_CONFIG_GLOBAL`, which the git
   session of a walled run and the full suite's after step set to `/dev/null`; an older git
-  reads the agent's `~/.gitconfig` there. The agent image installs Debian's git package
-  `1:2.47.3-0+deb13u1`, from the build argument `GIT_VERSION`.
+  reads the agent's `~/.gitconfig` there.
 - When the full suite's after step exits 71 (the clone of HEAD failed) or 72 (git could not
   read HEAD), it prints the first 20 lines of git's error to standard error after its line,
   so the suite's output shows why git failed. The script sent git's error to `/dev/null`.
