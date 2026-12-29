@@ -188,7 +188,7 @@ func (in *input) UnmarshalJSON(data []byte) error {
 // and agentTools the ends of the names of those that start an agent, write to one, wait for
 // one or list them.
 var (
-	harmlessTools = []string{"clockcurr_time", "clocksleep", "request_user_input"}
+	harmlessTools = []string{"clockcurr_time", "clocksleep", "request_user_input", "request_user_input_async"}
 	agentTools    = []string{"spawn_agent", "send_message", "send_input", "followup_task", "wait_agent", "list_agents", "interrupt_agent", "close_agent", "resume_agent"}
 )
 

@@ -79,6 +79,8 @@ func TestCallReadsEachToolOfCodex(t *testing.T) {
 		{"an agent of an older model", "multi_agent_v1wait_agent", "", nil, ""},
 		{"a reviewer's agent", "collaborationspawn_agent", "reader", nil, "a reviewer starts no agent"},
 		{"the time", "clockcurr_time", "", nil, ""},
+		{"a question", "request_user_input", "", nil, ""},
+		{"a question of a newer model", "request_user_input_async", "", nil, ""},
 		{"a tool that qory does not know", "new_tool", "", nil, "this session has no use for new_tool"},
 		{"no tool", "", "", nil, "this session has no use for"},
 	} {
