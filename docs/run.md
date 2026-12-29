@@ -9601,13 +9601,25 @@ A call is refused, not run, when the hook fails, is killed or runs out of time. 
 hook of the harness still runs and can refuse a call. One that changes a call refuses it, since
 qory checked the call as the model made it, and one that runs no command stops the run.
 
-**Use Codex 0.180.0 or later.** Before the session starts, `qory` asks the Codex that is
-installed whether it knows each setting of these limits. If one is missing, the session does
-not start, and the error names it:
+**Use Codex 0.180.0 or later.** Before the session starts, `qory` tests the limits on the Codex
+that is installed, which takes up to two seconds. Codex runs in the session's container and
+working folder, with its files, flags and model, but with no key, no hook or server of the
+harness, and a stand-in for the model inside `qory`. The stand-in makes Codex try what the
+limits are about: a shell command, a patch, the start of an agent, a call whose hook is killed,
+text for a running shell, a script that opens a file or a connection, and each other tool that
+Codex has. The session starts only when `qory` was asked about each call and none had an
+effect. Otherwise, and when the test does not finish within 60 seconds, the error names the
+cause:
 
 ```
-Use a Codex version that can limit this session.
-This one does not know onFailure, which refuses a call when its hook fails, so the session does not start.
+Pin a version of codex that qory can limit, or update qory.
+codex 0.191.0 ran a shell command that qory had refused, so the session does not start.
+```
+
+A tool whose call does not reach `qory` stops the start too:
+
+```
+codex 0.191.0 has a new tool that qory cannot test: new_tool, so the session does not start.
 ```
 
 ### The plan of a write workflow

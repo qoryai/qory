@@ -34,8 +34,10 @@ release may change what an existing document does, and states it under Upgrading
 
 - Codex can run a review session and the session that writes the locked checks. qory checks
   each command, read and write of such a session before it runs, as it does on Claude Code,
-  and gives the session the file tools of `qory_review`. These sessions need Codex 0.180.0 or
-  later. See A limited session on Codex in `docs/run.md`.
+  and gives the session the file tools of `qory_review`. A short test run before each such
+  session checks that the installed Codex keeps these limits, and the session does not start
+  if it does not. These sessions need Codex 0.180.0 or later. See A limited session on Codex in
+  `docs/run.md`.
 - `contracts/harness/v1/verification.schema.json`: a matrix row may have `stand_ins`, the
   outside systems that a stand-in replaced in every check that shows the criterion.
 - A Claude Code plugin is a module: a module's source may lead to a folder with
