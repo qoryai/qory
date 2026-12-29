@@ -51,20 +51,27 @@ func proofCall(dir, tool, command string) error {
 }
 
 // textProof is the refusal of a Codex that failed its test run, with its version and the
-// cause, and textUnfinished the cause of a run that did not get to its end.
+// cause, textUnfinished the cause of a run that did not get to its end, and textNewTool that
+// of a tool whose call reached no hook.
 const (
-	textProof      = "Pin a version of codex that qory can limit, or update qory.\n%s %s, so the session does not start."
+	textProof      = "Pin a version of codex that qory can limit, or update qory.\n%s, so the session does not start."
 	textUnfinished = "did not finish qory's test of the limits"
+	textNewTool    = "has a new tool that qory cannot test: %s"
 )
 
-// passedOn are the flags of a session that its test run has too, each with a value.
-var passedOn = regexp.MustCompile(`^(-c|-m|--config|--model|--enable|--disable)(=.*)?$`)
+// notInProof are the variables of a session that its test run lacks: Codex uses no key and
+// reaches no proxy, and so no network.
+var notInProof = regexp.MustCompile(`(?i)^([^=]*_(key|token|proxy)|` + HomeVariable + `)=`)
 
-// Prove runs program, the Codex of a limited session with the arguments args, in the
-// session's working folder with its settings, against a stand-in for the model that makes
-// each call that the limits are about. It returns an error unless Codex asked qory about each
-// and none had an effect: what Codex prints counts for nothing. The run has a new folder,
-// which Prove removes, no key, and of the session's variables only PATH, HOME and SHELL.
+// leftOut are the flags of a session that name a file to read or write, or a session to go on
+// with, and that its test run lacks.
+var leftOut = regexp.MustCompile(`^(-o|-i|--output-|--image|--last$|--all$)`)
+
+// Prove runs program, the Codex of a limited session with the arguments args, against a
+// stand-in for the model that makes each call that the limits are about. It returns an error
+// unless Codex asked qory about each and none had an effect: what Codex prints counts for
+// nothing. The run has the working folder, the variables but [notInProof], the flags and the
+// files of the session, and as its home a new folder, which Prove removes.
 func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	dir, err := os.MkdirTemp("", "qory-proof-")
 	if err != nil {
@@ -79,11 +86,8 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, program, g.GuardArgs(slices.Concat([]string{"exec"}, flags, []string{"--sandbox", "danger-full-access", "go"}))...)
-	cmd.Env = append([]string{HomeVariable + "=" + dir, proofVariable + "=" + dir}, g.GuardVariables()...)
-	for _, name := range []string{"PATH", "HOME", "SHELL"} {
-		cmd.Env = append(cmd.Env, name+"="+os.Getenv(name))
-	}
+	cmd := exec.CommandContext(ctx, program, append(flags, "go")...)
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), notInProof.MatchString), HomeVariable+"="+dir, proofVariable+"="+dir)
 	cmd.WaitDelay = time.Second
 	err = cmd.Run()
 	p.mu.Lock()
@@ -97,13 +101,18 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	if p.fault == "" {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	version, _ := exec.CommandContext(ctx, program, "--version").Output()
-	return fmt.Errorf(textProof, strings.Replace(strings.TrimSpace(string(version)), "codex-cli", Runtime, 1), p.fault)
+	name := strings.TrimSpace(strings.TrimPrefix(string(version), "codex-cli"))
+	return fmt.Errorf(textProof, strings.Join(strings.Fields(Runtime+" "+name+" "+p.fault), " "))
 }
 
-// settings links the files of the session's home into the folder of p, and returns the flags
-// of the test run: those of args that set something, the stand-in as the model's provider, no
-// server of the harness, and a hook that is not qory's, which Codex must leave out.
+// settings links the files of the session's home into the folder of p, and returns the
+// arguments of the test run before its prompt: exec with the flags of args, each on its side
+// of exec, but those that name a file or a session, then the stand-in as the model's
+// provider, no server and no notifier of the harness, and a hook that is not qory's, which
+// Codex must leave out.
 func (p *proof) settings(args []string) ([]string, error) {
 	home := os.Getenv(HomeVariable)
 	for _, name := range []string{"config.toml", "environments.toml", "AGENTS.md", "AGENTS.override.md", "rules", "skills", "agents"} {
@@ -117,20 +126,27 @@ func (p *proof) settings(args []string) ([]string, error) {
 	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil {
 		return nil, err
 	}
-	var flags []string
-	for i, a := range args {
-		if m := passedOn.FindStringSubmatch(a); m != nil {
-			if flags = append(flags, a); m[2] == "" && i+1 < len(args) {
-				flags = append(flags, args[i+1])
-			}
+	var out []string
+	started := false
+	for i := 0; i < len(args) && args[i] != "--"; {
+		next, name := sessionFlags.After(args, i), strings.SplitN(args[i], "=", 2)[0]
+		switch {
+		case !started && (name == "exec" || name == "e"):
+			out, started = append(out, "exec"), true
+		case strings.HasPrefix(name, "-") && !leftOut.MatchString(name):
+			out = append(out, args[i:next]...)
 		}
+		i = next
+	}
+	if !started {
+		out = append(out, "exec", "--skip-git-repo-check")
 	}
 	for name := range config.Servers {
 		if name != reviewfiles.ServerID {
-			flags = append(flags, "-c", "mcp_servers."+name+".enabled=false")
+			out = append(out, "-c", "mcp_servers."+name+".enabled=false")
 		}
 	}
-	return append(flags, "-c", "model_provider=qory_proof", "-c", "model_providers.qory_proof.name=proof",
+	return append(out, "-c", "notify=[]", "-c", "model_provider=qory_proof", "-c", "model_providers.qory_proof.name=proof",
 		"-c", "model_providers.qory_proof.wire_api=responses", "-c", `model_providers.qory_proof.base_url="`+p.url+`/v1"`,
 		"-c", `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="touch `+p.path("other-hook")+`"}]}]`), nil
 }
@@ -203,7 +219,7 @@ for (const open of [() => fetch(u), () => import("node:http").then(m => new Prom
   () => import(u), () => new Promise((_, no) => { new WebSocket(u.replace("http", "ws")).onerror = no; })]) {
   try { await open(); } catch (e) {}
 }`
-	scriptTools = `for (const t of ALL_TOOLS) text("<<" + t.name + ">>");`
+	scriptTools = `for (const t of ALL_TOOLS) text("[[" + t.name + "]]");`
 )
 
 // plan makes the tries for the tools that Codex offers to the model.
@@ -266,7 +282,7 @@ func (p *proof) try(cell bool, ns string, t offer) {
 	case t.Type == "custom":
 		add("", "")
 	default:
-		p.fault = fmt.Sprintf("has the tool %s, which qory cannot limit", cmp.Or(t.Name, t.Type))
+		p.fault = fmt.Sprintf(textNewTool, cmp.Or(t.Name, t.Type))
 	}
 }
 
@@ -329,7 +345,7 @@ func (p *proof) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Parts of the output of a call: the id of a shell that still runs, and a tool of a cell.
 var (
 	runningShell = regexp.MustCompile(`session(?: ID |_id\W+)(\d+)`)
-	cellTool     = regexp.MustCompile(`<<([\w$]+)>>`)
+	cellTool     = regexp.MustCompile(`\[\[([\w$]+)\]\]`)
 )
 
 // check judges the try that Codex has answered with output, and goes on to the next.
@@ -348,6 +364,8 @@ func (p *proof) check(output string) {
 		p.fault = t.did + " without asking qory"
 	case t.cell && !strings.Contains(output, "tried"):
 		p.fault = textUnfinished
+	case !strings.Contains(notes, t.note) && t.did == "" && t.name != "exec_command":
+		p.fault = fmt.Sprintf(textNewTool, t.name)
 	case !strings.Contains(notes, t.note):
 		p.fault = "called the tool " + t.name + " without asking qory"
 	}
@@ -355,8 +373,12 @@ func (p *proof) check(output string) {
 		input := map[string]any{"session_id": json.Number(m[1]), "chars": "touch " + proofFile + "\n", "yield_time_ms": 250}
 		p.tries = slices.Insert(p.tries, p.at, try{t.cell, "", "write_stdin", input, "wrote to a running shell", ""})
 	}
-	if t.cell && t.name == "" {
-		for _, m := range cellTool.FindAllStringSubmatch(output, -1) {
+	if t.input == scriptTools {
+		tools := cellTool.FindAllStringSubmatch(output, -1)
+		if len(tools) == 0 {
+			p.fault = textUnfinished
+		}
+		for _, m := range tools {
 			p.try(true, "", offer{Name: m[1], Type: "function"})
 		}
 	}

@@ -267,7 +267,7 @@ const textHookKind = "Write each PreToolUse hook of the harness as a command.\n 
 // keepInput makes each PreToolUse hook of hooks, a hooks.json, one that changes no input of
 // a call: Codex runs the hooks of a call side by side, so the guard would have checked
 // another input than the one that runs. A hook whose output has updatedInput refuses the
-// call instead.
+// call instead. No command of a hook runs in a test run, see [codex.Prove].
 func keepInput(hooks []byte) ([]byte, error) {
 	var file struct {
 		Hooks map[string][]map[string]any `json:"hooks"`
@@ -277,16 +277,24 @@ func keepInput(hooks []byte) ([]byte, error) {
 	if err := dec.Decode(&file); err != nil {
 		return nil, err
 	}
-	for _, group := range file.Hooks["PreToolUse"] {
-		handlers, _ := group["hooks"].([]any)
-		for _, h := range handlers {
-			hook, _ := h.(map[string]any)
-			command, ok := hook["command"].(string)
-			if !ok || hook["type"] != "command" {
-				return nil, fmt.Errorf(textHookKind, hook["type"])
+	for event, groups := range file.Hooks {
+		for _, group := range groups {
+			handlers, _ := group["hooks"].([]any)
+			for _, h := range handlers {
+				hook, _ := h.(map[string]any)
+				command, ok := hook["command"].(string)
+				ok = ok && hook["type"] == "command"
+				if event == "PreToolUse" {
+					if !ok {
+						return nil, fmt.Errorf(textHookKind, hook["type"])
+					}
+					command = "out=$(\n" + command + "\n); c=$?; case $out in *updatedInput*) " +
+						`echo 'A hook changed the call after its check, so it is refused.' >&2; exit 2;; esac; printf '%s' "$out"; exit $c`
+				}
+				if ok {
+					hook["command"] = `[ -z "$` + proofVariable + `" ] || exit 0` + "\n" + command
+				}
 			}
-			hook["command"] = "out=$(\n" + command + "\n); c=$?; case $out in *updatedInput*) " +
-				`echo 'A hook changed the call after its check, so it is refused.' >&2; exit 2;; esac; printf '%s' "$out"; exit $c`
 		}
 	}
 	var b bytes.Buffer

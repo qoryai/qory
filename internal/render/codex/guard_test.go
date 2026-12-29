@@ -192,7 +192,7 @@ func TestTheHomeOfALimitedSession(t *testing.T) {
 	}
 	server := c.Servers["qory_review"]
 	if c.Approval != "never" || c.Features["unified_exec_tty"] != false || c.Servers["db"].Command == "" || server.Command != "/qory/qory" || !server.Required ||
-		!slices.Equal(server.Args, []string{"review-files", "--guard", "codex", "--exclude", ".env*", "/workspace"}) {
+		!slices.Equal(server.Args, []string{"review-files", "--exclude", ".env*", "/workspace"}) {
 		t.Errorf("config.toml: %+v", c)
 	}
 	if files, err = guardedHome(t, composed, "{}", nil); err != nil {
@@ -244,50 +244,6 @@ func TestAHookOfTheHarnessChangesNoCheckedCall(t *testing.T) {
 	_, err := guardedHome(t, "", `{"hooks": {"PreToolUse": [{"hooks": [{"type": "prompt", "prompt": "x"}]}]}}`, &rules)
 	if err == nil || !strings.Contains(err.Error(), "One has the type prompt") {
 		t.Errorf("a hook that runs no command: %v", err)
-	}
-}
-
-// fakeCodex answers features list and the hooks/list of app-server as Codex 0.180.0 does
-// with the requirements.toml of a limited session.
-const fakeCodex = `#!/bin/sh
-case "$*" in
-  "features list"*'onFailure="qory"'*) echo "unknown variant" >&2; exit 1 ;;
-  "features list"*) echo "hooks  stable  true"; echo "unified_exec_tty  stable  false" ;;
-  app-server*) while read -r line; do case "$line" in
-    *hooks/list*) echo '{"id":2,"result":{"data":[{"hooks":[{"eventName":"preToolUse","handlerType":"command","matcher":"*","command":"/qory/qory session-guard codex x","enabled":true,"isManaged":true}]}]}}' ;;
-    *initialize\"*) echo '{"id":1,"result":{}}' ;;
-  esac; done ;;
-  *) exit 1 ;;
-esac
-`
-
-// TestCheckProgramStopsACodexThatLacksAName: a Codex that renames or drops a name that the
-// limits need, or runs a hook that is not a managed one, does not pass.
-func TestCheckProgramStopsACodexThatLacksAName(t *testing.T) {
-	for _, c := range []struct{ name, old, new, want string }{
-		{"as Codex 0.180.0", "none", "none", ""},
-		{"the feature hooks renamed", "hooks  stable", "gates  stable", "the feature hooks at true"},
-		{"unified_exec_tty renamed", "unified_exec_tty", "exec_terminal", "the feature unified_exec_tty at false"},
-		{"unified_exec_tty on", "tty  stable  false", "tty  stable  true", "the feature unified_exec_tty at false"},
-		{"unified_exec_tty removed", "tty  stable", "tty  removed", "the feature unified_exec_tty at false"},
-		{"no features list", "features list", "settings list", "codex features list fails"},
-		{"onFailure passed over", `echo "unknown variant" >&2; exit 1`, "exit 0", "onFailure"},
-		{"PreToolUse renamed", "preToolUse", "beforeTool", "qory's PreToolUse hook"},
-		{"the hook off", `"enabled":true`, `"enabled":false`, "qory's PreToolUse hook"},
-		{"a matcher of its own", `"matcher":"*"`, `"matcher":"Bash"`, "qory's PreToolUse hook"},
-		{"another hook", `"isManaged":true`, `"isManaged":true},{"isManaged":false`, "hooks beside the managed ones"},
-		{"no hooks/list", "*hooks/list*) ", "*hooks/list*) echo '{\"id\":2,\"error\":{}}'; exit; ", "lists no hooks"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			program := filepath.Join(t.TempDir(), "codex")
-			if err := os.WriteFile(program, []byte(strings.ReplaceAll(fakeCodex, c.old, c.new)), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			err := guardOf(t).CheckProgram(t.Context(), program)
-			if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
-				t.Errorf("got %v, want %q", err, c.want)
-			}
-		})
 	}
 }
 

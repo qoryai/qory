@@ -107,24 +107,30 @@ func newLimitedSession() *cobra.Command {
 		Annotations:        map[string]string{inWall: "limited-session"},
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			err := limitedSession(cmd.Context(), args)
+			err := limitedSession(cmd.Context(), args, homeGuardOf, syscall.Exec)
 			fmt.Fprintln(cmd.ErrOrStderr(), err)
 			return reported(err)
 		},
 	}
 }
 
-// limitedSession is [newLimitedSession] for args; it returns only with an error.
-func limitedSession(ctx context.Context, args []string) error {
+// limitedSession is [newLimitedSession] for args, with guardOf for the guard of a runtime and
+// start to become the program. The test run and the session get the same program, arguments,
+// variables and working folder. It returns only with an error.
+func limitedSession(ctx context.Context, args []string, guardOf func(string) (render.HomeGuard, error), start func(string, []string, []string) error) error {
 	i := slices.Index(args, "--")
 	if i < 1 || i+1 == len(args) {
 		return errors.New("Name a runtime, then -- and its program.")
 	}
-	guard, err := homeGuardOf(args[i-1])
+	guard, err := guardOf(args[i-1])
 	if err != nil {
 		return err
 	}
 	program, err := exec.LookPath(args[i+1])
+	if err != nil {
+		return err
+	}
+	tested, err := os.Stat(program)
 	if err != nil {
 		return err
 	}
@@ -134,7 +140,10 @@ func limitedSession(ctx context.Context, args []string) error {
 	if err := guard.Prove(ctx, program, launch); err != nil {
 		return err
 	}
-	return syscall.Exec(program, append([]string{args[i+1]}, launch...), os.Environ())
+	if now, err := os.Stat(program); err != nil || !os.SameFile(tested, now) || !now.ModTime().Equal(tested.ModTime()) {
+		return fmt.Errorf("Start the run again: %s changed while qory tested it.", program)
+	}
+	return start(program, append([]string{args[i+1]}, launch...), os.Environ())
 }
 
 // throughProof is spec, the spec of a limited session on the runtime name, that starts its
