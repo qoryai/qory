@@ -3,8 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +18,7 @@ import (
 	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/sessionguard"
 )
 
 // TestSessionGuardEndsWithARefusalForWhatItCannotCheck: the verb of the hook ends with 0 and
@@ -61,13 +65,151 @@ func TestSessionGuardEndsWithARefusalForWhatItCannotCheck(t *testing.T) {
 	}
 }
 
-// lateGuard is a guard with a short deadline.
-type lateGuard struct{ render.HomeGuard }
+// runSocket sets QORY_RUN_SOCKET to a socket of the test. The function it returns closes the
+// socket and returns the lines that it got.
+func runSocket(t *testing.T) (lines func() string) {
+	t.Helper()
+	// A socket's path has a short limit, which t.TempDir can pass.
+	dir, err := os.MkdirTemp("", "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	t.Setenv("QORY_RUN_SOCKET", path)
+	return func() string {
+		// A connection that waits is accepted before the deadline ends the loop.
+		_ = ln.(*net.UnixListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
+		var got []byte
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return string(got)
+			}
+			data, _ := io.ReadAll(conn)
+			got = append(got, data...)
+			conn.Close()
+		}
+	}
+}
 
-func (lateGuard) Deadline() time.Duration { return 10 * time.Millisecond }
+// denied is the line with the report of a refusal, with the fields of ids.
+func denied(t *testing.T, ids map[string]any, reason string) string {
+	t.Helper()
+	record := maps.Clone(ids)
+	record["hook_event_name"], record["reason"] = "ToolDenied", reason
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"source":"hooks","record":` + string(data) + "}\n"
+}
+
+// guardCall runs the verb of the hook with rules that allow ls alone, and returns its exit
+// status and what it printed.
+func guardCall(t *testing.T, call string) (int, string) {
+	t.Helper()
+	rules := filepath.Join(t.TempDir(), "rules.json")
+	writeFor(t, rules, `{"commands": ["ls"]}`)
+	verb := newSessionGuard()
+	var out bytes.Buffer
+	verb.SetArgs([]string{"codex", rules})
+	verb.SetIn(strings.NewReader(call))
+	verb.SetOut(&out)
+	verb.SetErr(&out)
+	verb.SilenceErrors, verb.SilenceUsage = true, true
+	return ExitCode(verb.Execute()), out.String()
+}
+
+// TestSessionGuardReportsARefusal: a refused call sends one record, with the ids of the call
+// that the hook's input has and the refusal as its reason. A call that may run sends none, and
+// neither does one that is no JSON.
+func TestSessionGuardReportsARefusal(t *testing.T) {
+	main := map[string]any{"session_id": "s", "tool_name": "Bash", "tool_use_id": "u"}
+	agent := map[string]any{"session_id": "s", "tool_name": "Bash", "tool_use_id": "u", "agent_id": "a", "agent_type": "default"}
+	call := func(ids map[string]any, command string) string {
+		input := maps.Clone(ids)
+		maps.Copy(input, map[string]any{"hook_event_name": "PreToolUse", "cwd": "/", "transcript_path": "/r-s.jsonl", "tool_input": map[string]any{"command": command}})
+		data, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	for _, c := range []struct {
+		name, call string
+		ids        map[string]any
+		status     int
+	}{
+		{"a refused call", call(main, "id"), main, exitRefused},
+		{"one of an agent", call(agent, "id"), agent, exitRefused},
+		{"an allowed call", call(main, "ls"), nil, 0},
+		{"no JSON", "{", nil, exitRefused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := runSocket(t)
+			status, out := guardCall(t, c.call)
+			want := ""
+			if c.ids != nil {
+				want = denied(t, c.ids, strings.TrimSuffix(out, "\n"))
+			}
+			if got := lines(); status != c.status || got != want {
+				t.Errorf("exit %d, sent %q\nwant %d, %q", status, got, c.status, want)
+			}
+		})
+	}
+}
+
+// TestSessionGuardRefusesWithoutItsReport: a refusal has the same text and the same status
+// with no socket to report to, and with a session that reads nothing of a report that is
+// larger than the socket's buffer.
+func TestSessionGuardRefusesWithoutItsReport(t *testing.T) {
+	tool := strings.Repeat("x", 4<<20)
+	call := `{"tool_name":"` + tool + `","session_id":"s","transcript_path":"/r-s.jsonl"}`
+	want := "Use another tool: this session has no use for " + tool + ".\n"
+	file := filepath.Join(t.TempDir(), "file")
+	writeFor(t, file, "")
+	for name, set := range map[string]func(t *testing.T){
+		"no variable":                  func(t *testing.T) { t.Setenv("QORY_RUN_SOCKET", "") },
+		"no socket":                    func(t *testing.T) { t.Setenv("QORY_RUN_SOCKET", file+"-none") },
+		"a file in its place":          func(t *testing.T) { t.Setenv("QORY_RUN_SOCKET", file) },
+		"a session that reads nothing": func(t *testing.T) { runSocket(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			set(t)
+			start := time.Now()
+			if status, out := guardCall(t, call); status != exitRefused || out != want {
+				t.Errorf("exit %d, %.80q, want 2 and %.80q", status, out, want)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("the refusal took %v", d)
+			}
+		})
+	}
+}
+
+// lateGuard is a guard with a short deadline, whose check of a call waits for the end of
+// checked.
+type lateGuard struct {
+	render.HomeGuard
+	checked chan struct{}
+}
+
+func (lateGuard) Deadline() time.Duration { return 100 * time.Millisecond }
+
+func (g lateGuard) Call(sessionguard.Rules, []byte) error {
+	<-g.checked
+	return nil
+}
 
 // TestSessionGuardRefusesACallThatItDoesNotCheckInTime: a call that never comes to its end is
-// refused at the deadline of the guard, which is before the end of the hook on Codex.
+// refused at the deadline of the guard, which is before the end of the hook on Codex, also
+// with the time of the report. So is one whose check takes longer, and its refusal is reported.
 func TestSessionGuardRefusesACallThatItDoesNotCheckInTime(t *testing.T) {
 	rules := filepath.Join(t.TempDir(), "rules.json")
 	writeFor(t, rules, "{}")
@@ -75,13 +217,24 @@ func TestSessionGuardRefusesACallThatItDoesNotCheckInTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := guard.Deadline(); d <= 0 || d >= 20*time.Second {
-		t.Errorf("the deadline is %v, want one before the 20 seconds of the hook", d)
+	if d := guard.Deadline(); d <= 0 || d+reportTime >= 20*time.Second {
+		t.Errorf("the deadline is %v, want one before the 20 seconds of the hook, with %v for the report", d, reportTime)
 	}
 	in, w := io.Pipe()
 	defer w.Close()
-	if err := checkInTime(lateGuard{guard}, rules, in); err == nil || err.Error() != textGuardLate {
-		t.Errorf("got %v, want %q", err, textGuardLate)
+	late := lateGuard{guard, make(chan struct{})}
+	defer close(late.checked)
+	if call, err := checkInTime(late, rules, in); err == nil || err.Error() != textGuardLate || call != nil {
+		t.Errorf("got %q, %v, want %q", call, err, textGuardLate)
+	}
+	call, err := checkInTime(late, rules, strings.NewReader(`{"tool_use_id":"u"}`))
+	if err == nil || err.Error() != textGuardLate {
+		t.Fatalf("got %v, want %q", err, textGuardLate)
+	}
+	lines := runSocket(t)
+	reportRefusal(call, err.Error())
+	if got, want := lines(), denied(t, map[string]any{"tool_use_id": "u"}, textGuardLate); got != want {
+		t.Errorf("sent %q, want %q", got, want)
 	}
 }
 

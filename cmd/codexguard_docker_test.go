@@ -12,12 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/render/codex"
 )
 
 // denyHook is a PreToolUse hook that denies a tool call whose input contains locked/, and
@@ -231,17 +234,32 @@ cat /tmp/upstream.jsonl
 	}
 }
 
-// walledGuard runs a walled Codex run from a run code that only reads, behind a real wall
-// on this machine's engine, with Codex at [realCodexVersion] and the packages given in
-// the image, at a gateway of Forager's in this process whose fake Qory Apiary has a fake API
-// key for the stub upstream, scripted with script. The hello stack has the files extra,
-// and stackFile, when not nil, changes the stack's file. It runs t in a separate test
+// readsHello is the stack file f with the workflow hello, which only reads.
+func readsHello(f string) string {
+	return f + "workflows:\n  hello:\n    name: Hello\n    access: read\n"
+}
+
+// guardRun is a run of [walledGuard]: the version of Codex and its sums, the packages in the
+// image, the script of the stub upstream, the files that the hello stack has beside its
+// others, and what makes its stack file.
+type guardRun struct {
+	version  string
+	sums     map[string]string
+	packages []string
+	script   string
+	extra    map[string]string
+	stack    func(string) string
+}
+
+// walledGuard runs a walled Codex run from a run code, behind a real wall on this machine's
+// engine, at a gateway of Forager's in this process whose fake Qory Apiary has a fake API
+// key for the stub upstream. It runs t in a separate test
 // binary, as [TestARealWalledCodexRunReachesTheModelThroughTheGateway] does, and needs
 // QORY_TEST_DOCKER=1, docker on the PATH, and an engine whose containers this machine
 // reaches at the containers' addresses. It returns the tool outputs of the last request
-// to the upstream, and false in the process that starts the test binary, which checks
-// nothing more.
-func walledGuard(t *testing.T, packages []string, script string, extra map[string]string, stackFile func(string) string) ([]string, bool) {
+// to the upstream and the run's events.jsonl, and false in the process that starts the test
+// binary, which checks nothing more.
+func walledGuard(t *testing.T, g guardRun) (outputs []string, events string, ok bool) {
 	t.Helper()
 	if os.Getenv("QORY_TEST_DOCKER") != "1" {
 		t.Skip("QORY_TEST_DOCKER=1 runs it")
@@ -250,8 +268,8 @@ func walledGuard(t *testing.T, packages []string, script string, extra map[strin
 		t.Skip("no docker command")
 	}
 	if os.Getenv(envRealCodexChild) == "" {
-		runRealCodexChild(t, realCodexVersion, realCodexSums, codexChild{packages: packages, upstreamEnv: []string{"QORY_TEST_UPSTREAM_SCRIPT=" + script}})
-		return nil, false
+		runRealCodexChild(t, g.version, g.sums, codexChild{packages: g.packages, upstreamEnv: []string{"QORY_TEST_UPSTREAM_SCRIPT=" + g.script}})
+		return nil, "", false
 	}
 	var setup realCodexSetup
 	if err := json.Unmarshal([]byte(os.Getenv(envRealCodexChild)), &setup); err != nil {
@@ -267,20 +285,14 @@ func walledGuard(t *testing.T, packages []string, script string, extra map[strin
 	codeReal = true
 	t.Cleanup(func() { codeReal = false })
 	r := runFromCodeLinks(t, func(string) []string {
-		machineConfig(t, "harness:\n  launch:\n    codex:\n      command: /usr/local/bin/codex-scan\n")
 		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
 			"wall:\n  adapter: docker\n  helper: "+setup.Helper+"\n  user: \"1000:1000\"\n  image: "+setup.Image+"\n")
 		return nil
-	}, []string{"--home", filepath.Join(tempDir(t), "home")}, func(s string) string {
-		if stackFile != nil {
-			s = stackFile(s)
-		}
-		return s + "workflows:\n  hello:\n    name: Hello\n    access: read\n"
-	}, func(d map[string]any) {
+	}, []string{"--home", filepath.Join(tempDir(t), "home")}, g.stack, func(d map[string]any) {
 		// Codex 0.170.0 lists spawn_agent among the tools of a model such as gpt-5.5, the
 		// model of TestACodexWithoutAWallRunsTheTrustedHooks.
 		d["run_settings"] = map[string]any{"runtime": "codex", "model": "gpt-5.5", "provider_models": []any{map[string]any{"id": "gpt-5.5"}}}
-	}, extra, nil)
+	}, g.extra, nil)
 	records := filepath.Join(r.open.RunsDir, r.open.RunID)
 	if !r.joined || r.err != nil {
 		record, _ := os.ReadFile(filepath.Join(records, "session.jsonl"))
@@ -291,22 +303,57 @@ func walledGuard(t *testing.T, packages []string, script string, extra map[strin
 	if len(log) == 0 {
 		t.Fatal("the upstream got no request")
 	}
-	return log[len(log)-1].Outputs, true
+	return log[len(log)-1].Outputs, filepath.Join(records, "events.jsonl"), true
 }
 
 // TestARealWalledCodexRunsTheGuardHook is [walledGuard] with a module whose config.toml
 // has a PreToolUse hook that runs [denyHook], which a walled run binds at /etc/codex, and
 // the script [guardSteps] in /tmp/qory-guard, a folder that the wall lets the agent
-// write: the run passes [checkGuard].
+// write: the run passes [checkGuard]. The session that writes the locked checks has qory's
+// guard: on Linux, whose socket crosses the wall, its record has each call once, with the end
+// that it had, and no call of the test run of its limits.
 func TestARealWalledCodexRunsTheGuardHook(t *testing.T) {
-	const dir = "/tmp/qory-guard"
-	extra := maps.Clone(helloSkill)
-	extra["examples/hello/modules/hello/hooks/deny.sh"] = denyHook
-	extra["examples/hello/modules/hello/settings/codex/config.toml"] = denyConfig("")
-	outputs, ok := walledGuard(t, nil, guardSteps(t, dir), extra, nil)
-	if ok {
-		checkGuard(t, outputs, dir)
-	}
+	t.Run("a hook of the harness", func(t *testing.T) {
+		const dir = "/tmp/qory-guard"
+		extra := maps.Clone(helloSkill)
+		extra["examples/hello/modules/hello/hooks/deny.sh"] = denyHook
+		extra["examples/hello/modules/hello/settings/codex/config.toml"] = denyConfig("")
+		outputs, _, ok := walledGuard(t, guardRun{version: realCodexVersion, sums: realCodexSums, script: guardSteps(t, dir), extra: extra, stack: readsHello})
+		if ok {
+			checkGuard(t, outputs, dir)
+		}
+	})
+	t.Run("a limited session", func(t *testing.T) {
+		const checks = codex.HomeInWall + "/skills/running-a-workflow/checks.cjs resume"
+		const find = "find . -maxdepth 2 -path ./.qory/repositories -type d"
+		steps := []map[string]any{}
+		// The checks script fails: the test's repository gives its file no mode to run it.
+		for _, command := range []string{find, "npm test", checks} {
+			steps = append(steps, map[string]any{"call": "exec_command", "args": map[string]any{"cmd": command}})
+		}
+		script, err := json.Marshal(append(steps, map[string]any{"text": "done"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra := maps.Clone(helloSkill)
+		maps.Copy(extra, checksSkill("examples/hello/modules/hello"))
+		extra["examples/hello/modules/hello/skills/workflow-verify/SKILL.md"] = "---\nname: workflow-verify\ndescription: Verify.\n---\n\nVerify.\n"
+		_, events, ok := walledGuard(t, guardRun{version: limitsCodexVersion, sums: limitsCodexSums, script: string(script), extra: extra, stack: func(f string) string {
+			return strings.Replace(writesTheLockedChecks(f), "access: write\n", "access: write-no-push\n", 1)
+		}})
+		if !ok || runtime.GOOS != "linux" {
+			return
+		}
+		got := map[string][]any{}
+		for _, end := range []string{"started", "finished", "denied", "failed"} {
+			for _, e := range recordEvents(t, events, "dev.qory.runtime.tool_"+end) {
+				got[end] = append(got[end], e["tool_use_id"])
+			}
+		}
+		if want := map[string][]any{"started": {"call_1", "call_2", "call_3"}, "finished": {"call_1"}, "denied": {"call_2"}, "failed": {"call_3"}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("the record has the calls %v, want %v", got, want)
+		}
+	})
 }
 
 // TestARealWalledCodexRunsTheReportsGuardOfTheHarness is [walledGuard] with the module
@@ -352,9 +399,9 @@ func TestARealWalledCodexRunsTheReportsGuardOfTheHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outputs, ok := walledGuard(t, []string{"nodejs"}, string(steps), extra, func(s string) string {
-		return strings.Replace(s, "modules:\n", "modules:\n  - name: core\n    source: {path: modules/core}\n", 1)
-	})
+	outputs, _, ok := walledGuard(t, guardRun{version: realCodexVersion, sums: realCodexSums, packages: []string{"nodejs"}, script: string(steps), extra: extra, stack: func(s string) string {
+		return strings.Replace(readsHello(s), "modules:\n", "modules:\n  - name: core\n    source: {path: modules/core}\n", 1)
+	}})
 	if !ok {
 		return
 	}

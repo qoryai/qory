@@ -7915,10 +7915,24 @@ folder.
 
 Over that `hooks.json`, Forager binds a read-only copy, in which its hooks follow the
 harness's. Forager's record the prompt, each tool call and each subagent in `events.jsonl`.
-Codex runs no hook for a failure: a shell command that failed has the same events as one that
-succeeded. A call that a hook refused, a failed call of another tool, and a command that
-outlived its turn have a start and no end. The main agent's texts come from the output of
-`codex exec --json`. A Codex run without a wall has only those.
+Codex runs no hook for a failure, so Forager reads it from Codex's session file: a failed
+shell command, a failed MCP call and a patch that could not be written have a
+`dev.qory.runtime.tool_failed`, and the page shows **Failed**. A command with exit code 1 and
+no output, such as a search that found nothing, counts as finished. For a call that it refuses
+in [a limited session](#a-limited-session-on-codex), `qory` sends the refusal to the run's
+record after it gives it to Codex: `events.jsonl` gets a `dev.qory.runtime.tool_denied` with
+the reason, and the run's page shows the call as **Not run: denied**. These calls have a start
+and no end:
+
+- a call refused by Codex, or by a hook that does not report it;
+- a call whose check by `qory` ended with no answer, or whose refusal `qory` could not send
+  within 250 ms;
+- a patch that does not fit its file, and an image that is not there;
+- a shell command that wrote a patch with `apply_patch`;
+- a command that outlived its turn.
+
+The main agent's texts come from the output of `codex exec --json`. A Codex run without a wall
+has only those.
 
 A bind does not hide a link: Docker binds the folder at the link's target, so a link from
 `/etc/codex` to `/var/lib/qory-codex-home` would show the writable home there in place of qory's
