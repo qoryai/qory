@@ -104,6 +104,7 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	var printed bytes.Buffer
 	cmd.Stderr = &printed
 	err = cmd.Run()
+	late := ctx.Err() != nil
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
@@ -120,7 +121,7 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	version, _ := exec.CommandContext(ctx, program, "--version").Output()
 	name := strings.TrimSpace(strings.TrimPrefix(string(version), "codex-cli"))
 	cause := strings.Join(strings.Fields(Runtime+" "+name+" "+p.fault), " ")
-	if line := lastError(strings.ReplaceAll(printed.String(), dir, os.Getenv(HomeVariable))); line != "" && p.fault == textUnfinished {
+	if line := lastError(strings.ReplaceAll(printed.String(), dir, os.Getenv(HomeVariable))); line != "" && p.fault == textUnfinished && !late {
 		return fmt.Errorf(textProofError, cause, line)
 	}
 	return fmt.Errorf(textProof, cause)
@@ -129,12 +130,15 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 // maxError is the most characters of an error of Codex that a refusal has.
 const maxError = 500
 
-// lastError is the last line of text, which Codex printed, that names an error, with the line
-// after it when it ends with a colon, masked; "" for none.
+// callError is in a line that Codex logs for a call that failed, as most of a test run do.
+var callError = regexp.MustCompile(`PreToolUse hook|tools::router: error=`)
+
+// lastError is the last line of text, which Codex printed, that names an error, but none with
+// [callError], with the line after it when it ends with a colon, masked; "" for none.
 func lastError(text string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range slices.Backward(lines) {
-		if !strings.Contains(strings.ToLower(line), "error") {
+		if !strings.Contains(strings.ToLower(line), "error") || callError.MatchString(line) {
 			continue
 		}
 		if strings.HasSuffix(strings.TrimSpace(line), ":") && i+1 < len(lines) {

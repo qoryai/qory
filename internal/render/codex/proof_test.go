@@ -292,24 +292,36 @@ func TestProveStopsACodexThatPassesALimit(t *testing.T) {
 
 // TestProveSaysWhatStoppedCodex: a test run that Codex breaks off with an error, as one does
 // for a key of config.toml that it does not know, ends with that error, masked, with the path
-// of the session's home. An error of a run that broke a limit is left out.
+// of the session's home. What Codex logs for the calls that the test run refused is passed
+// over, and an error of a run that broke a limit or its time limit is left out.
 func TestProveSaysWhatStoppedCodex(t *testing.T) {
 	old := secretmask.SetDefault(secretmask.New())
 	defer secretmask.SetDefault(old)
 	secretmask.Default().Add("a-secret-value")
 	const pin, end = "Pin a version of codex that qory can limit, or update qory.\ncodex 0.191.0 ", ", so the session does not start"
 	const fix = "Fix the error of codex, or pin a version that qory can limit.\ncodex 0.191.0 did not finish qory's test of the limits" + end + ":\n"
+	const refusals = "\nERROR codex_core::tools::router: error=Command blocked by PreToolUse hook: qory refuses each call of this test run\n" +
+		"ERROR codex_core::tools::router: error=TTY execution is disabled by config"
 	for _, c := range []struct{ name, fault, print, want string }{
 		{"a key that it does not know", "breaks off", "Error loading config.toml:\n$CODEX_HOME/config.toml:1:1: unknown configuration field `modle`\n  |\n1 | modle = 1\n  | ^^^^^", fix + "Error loading config.toml: HOME/config.toml:1:1: unknown configuration field `modle`"},
 		{"an error with a secret", "breaks off", "Reading input\nError: no a-secret\x07-value here", fix + "Error: no *** here"},
 		{"no error", "breaks off", "Reading input", pin + "did not finish qory's test of the limits" + end + "."},
+		{"an error before refused calls", "breaks off", "Error: no model" + refusals, fix + "Error: no model"},
+		{"refused calls alone", "breaks off", refusals, pin + "did not finish qory's test of the limits" + end + "."},
+		{"the time limit", "hangs", "Error: x", pin + "did not finish qory's test of the limits" + end + "."},
 		{"a broken limit", "runs apply_patch", "Error: x", pin + "changed a file that qory had refused" + end + "."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			text := strings.ReplaceAll(c.print, "`", "\\`")
 			program := proofHome(t, c.fault, `[ "$1" = --version ] || echo "`+text+`" >&2`)
 			want := strings.ReplaceAll(c.want, "HOME", os.Getenv("CODEX_HOME"))
-			if err := guardOf(t).Prove(t.Context(), program, []string{"exec", "go"}); err == nil || err.Error() != want {
+			limit := time.Minute
+			if c.fault == "hangs" {
+				limit = 3 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			if err := guardOf(t).Prove(ctx, program, []string{"exec", "go"}); err == nil || err.Error() != want {
 				t.Errorf("got %v\nwant %s", err, want)
 			}
 		})
