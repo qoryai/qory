@@ -8848,8 +8848,10 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
 - The diff starts at the base commit of the review, and `previous_findings` is the file of
   the findings of the earlier rounds, see [The findings of a run](#the-findings-of-a-run).
 - Reviewers judge a change to the project's agent settings files against the work item.
-- The agent's arguments end with `--tools Read,Grep,Glob,Skill,Write,Agent,Bash`, so the
-  session has no edit tool. On Claude Code, the settings of the session deny `NotebookEdit`
+- On Codex, the session keeps the limits of [A limited session on
+  Codex](#a-limited-session-on-codex). On Claude Code, the agent's arguments end with
+  `--tools Read,Grep,Glob,Skill,Write,Agent,Bash`, so the
+  session has no edit tool, and the settings of the session deny `NotebookEdit`
   and every edit under the copy's `commit/` folder and `//workspace/**`, set
   `permissions.defaultMode` to `dontAsk`, and allow these rules, each once, beside what the
   composed settings contain:
@@ -8887,14 +8889,15 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   run](#the-findings-of-a-run).
 - A read-write mount other than the checkout, a checkout that overlaps qory's cache folder
   or the harness report, a run with `wall.setup: inside` and a runtime other than Claude
-  Code stop the run before the join. A review join gets no Docker daemon. A read-write mount and an
+  Code and Codex stop the run before the join. A review join gets no Docker daemon. A read-write mount and an
   overlap with the cache folder or the harness report show the lines of a read run, which
   show the cause and end with `so the run did not start` (`The mount <folder> is
   writable, so the run did not start`). These stops end with `so the review did not
   start`: `The workflow <workflow> only reads the checkout and the run has no wall, so the
   review did not start`, `The workflow <workflow> only reads the checkout and wall.setup
-  is inside, so the review did not start`, `qory has no argument
-  that limits a review session's tools on <runtime>, so the review did not start`, and, for
+  is inside, so the review did not start`, `qory cannot limit
+  the tools of a review session on <runtime>, so the review did not start`, with `Use Claude
+  Code or Codex for this workflow` on line 2, and, for
   a mount that contains the checkout or lies inside it, `A mount contains the checkout or
   lies inside it, so the review did not start`.
 
@@ -9482,12 +9485,16 @@ checked it, and the tests run only through the checks script. This applies to a 
 a run code. A review session keeps the limits that qory sets for a review. A stack with no
 `before_session` gets neither these limits nor the push rule below.
 
-**Use Claude Code for this workflow.** On any other runtime the run stops before the
-session starts, with this line:
+**Use Claude Code or Codex for this workflow.** On any other runtime the run stops before
+the session starts, with this line:
 
 ```
-qory run: Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; <runtime> has no such limit.
+qory run: Use Claude Code or Codex for this workflow. Only on Claude Code or Codex can qory limit the commands of the session that writes the locked checks; <runtime> has no such limit.
 ```
+
+On Codex, the session may run the same commands, with the skills folder of the Codex home in
+the place of `<home>/claude/plugin/skills`, see [A limited session on
+Codex](#a-limited-session-on-codex).
 
 On Claude Code, qory changes the session's composed settings:
 
@@ -9614,6 +9621,68 @@ push` exits 4 with `Fix the cause below, and push again.` and then `The check of
 from the commit where the session started, and a commit that has `.qory`,
 `.qory/repositories` or `.qory/change-requests` as a link or a file. When git or a read of
 the folder fails, the push gets 503 `push_check_unavailable`.
+
+### A limited session on Codex
+
+A review session and the session that writes the locked checks have limits on what they run,
+read and write. On Codex, a `PreToolUse` hook of qory's, in `/etc/codex/requirements.toml`,
+asks `qory` in the wall about each call before it runs. The model gets the reason of a refusal
+and can go on.
+
+- **Commands.** The session runs only the commands that its workflow needs: for a review, the
+  checks script and `/qory/qory run verdict`, `work-item show` and `artifact pull`; for the
+  locked checks, those of [the session that writes the locked
+  checks](#the-session-that-writes-the-locked-checks). Both also run
+  `find . -maxdepth 2 -path ./.qory/repositories -type d`, in this form alone. A command with
+  a redirect, a variable, a substitution or a comment is refused, and so is each command after
+  `;`, `&&`, `|` or a new line that is none of them. Characters in single quotes are text.
+- **Reading.** Codex reads files through its shell, so the session gets the server
+  `qory_review`, with the tools `read_file`, `list_directory` and `search_in_files`. It reads
+  the folders of the session, `/tmp/qory-artifacts` and the harness's skills, by absolute
+  path. It leaves out the files that
+  `modules/core/skills/run-artifacts/secret-files.txt` of the harness lists. `view_image`
+  shows images of the same folders.
+- **Writing.** `apply_patch` writes only in the reports folder of a review, and in the checkout
+  and the artifact folders of the session that writes the locked checks. It writes no file of a
+  `.git` folder.
+- **Agents.** The harness's reviewers have no shell, write only
+  `<reports folder>/<agent>.json`, and start no agent. Another agent has the limits of the
+  session.
+- **Any other tool** is refused, except those that read the time or ask a person.
+
+A call is refused, not run, when the hook fails, is killed or runs out of time. A `PreToolUse`
+hook of the harness still runs and can refuse a call. One that changes a call refuses it, since
+qory checked the call as the model made it, and one that runs no command stops the run.
+
+**Use Codex 0.180.0 or later.** Before the session starts, `qory` tests the limits on the Codex
+that is installed, which takes up to two seconds. Codex runs in the session's container and
+working folder, with its files, flags and model, but with no key, no hook or server of the
+harness, and a stand-in for the model inside `qory`. The stand-in makes Codex try what the
+limits are about: a shell command, a patch, the start of an agent, a call whose hook is killed,
+text for a running shell, a script that opens a file or a connection, and each other tool that
+Codex has. One agent does start, and tries a shell command and a patch. The session starts
+only when `qory` was asked about each call and no refused one had an effect. Otherwise, and
+when the test does not finish within 60 seconds, the error names the cause:
+
+```
+Pin a version of codex that qory can limit, or update qory.
+codex 0.191.0 ran a shell command that qory had refused, so the session does not start.
+```
+
+When Codex breaks the test off with an error, such as one about a key of `config.toml`, that
+error is the last line:
+
+```
+Fix the error of codex, or pin a version that qory can limit.
+codex 0.191.0 did not finish qory's test of the limits, so the session does not start:
+Error loading config.toml: /var/lib/qory-codex-home/config.toml:3:1: unknown configuration field `modle`
+```
+
+A tool whose call does not reach `qory` stops the start too:
+
+```
+codex 0.191.0 has a new tool that qory cannot test: new_tool, so the session does not start.
+```
 
 ### The plan of a write workflow
 

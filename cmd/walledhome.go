@@ -94,7 +94,8 @@ func withWalledHome(p render.WalledPreparer, fixed, defaults []string) ([]string
 // run's arguments, start the program in, such as Codex's -C or --cd, get untrusted
 // entries at the folder's path and under /workspace, as given and with its links resolved,
 // see [startDirsInWall] and [render.WalledRun.WorkDirs]. A run whose access is read,
-// readOnly, gets the limits of [readPlaces] of checkout and parts.readDenied.
+// readOnly, gets the limits of [readPlaces] of checkout and parts.readDenied, and a session
+// with parts.limits those too.
 //
 // The path in qory-harness-home, see [render.WalledRun.HarnessHome], is harnessHome as it
 // is: the session sees the home at that path and gets it as QORY_HARNESS_HOME. A walled
@@ -143,6 +144,7 @@ func walledHome(p render.WalledPreparer, root, harnessHome, checkout, workDir st
 		LinkRoots:   parts.sourceDirs,
 		HarnessHome: harnessHome,
 		System:      system,
+		Guard:       parts.limits,
 		Descriptor:  descriptorShown(p.Name()),
 	})
 	if err != nil {

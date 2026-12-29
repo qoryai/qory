@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/qoryai/forager/wall"
-
 	"github.com/qoryai/qory/internal/render"
 )
 
@@ -40,26 +38,16 @@ func reviewChecksScript(home string) string {
 	return filepath.Join(home, Runtime, Plugin, "skills", "running-a-workflow", "checks.cjs")
 }
 
-// reviewCommands are the Bash rules that the main agent of a review session has: the
-// verdict command, the work item's show command and the artifact pull command of the qory
-// in the wall, and the checks script, whose subcommand end the runtime's stop hook runs.
-// It has no rule for the other commands of work-item and artifact, nor for destination.
-// Each rule is a prefix with a trailing " *", which Claude Code matches as the prefix and
-// one command: a command joined to it with ;, &&, || or | needs another rule.
-// permissions.defaultMode dontAsk, which [ReviewSettings] sets, denies every command that
-// no rule allows.
+// reviewCommands are the Bash rules that the main agent of a review session has, one for
+// each of [render.ReviewCommands]. Each rule is a prefix with a trailing " *", which Claude
+// Code matches as the prefix and one command: a command joined to it with ;, &&, || or |
+// needs another rule. permissions.defaultMode dontAsk, which [ReviewSettings] sets, denies
+// every command that no rule allows.
 //
 // shortcut: Claude Code runs its built-in read-only commands, such as cat, ls and grep,
 // with no rule in every mode, so dontAsk does not deny those, see [ReadSettings].
-// shortcut: no rule for end beyond the checks script: the only end command of the
-// skills is checks.cjs end, and qory end is a starter's verb, not a session's.
 func reviewCommands(home string) []string {
-	return []string{
-		"Bash(" + wall.HelperPath + " run verdict *)",
-		"Bash(" + wall.HelperPath + " work-item show *)",
-		"Bash(" + wall.HelperPath + " artifact pull *)",
-		"Bash(" + reviewChecksScript(home) + " *)",
-	}
+	return bashRules(render.ReviewCommands(checkWriterSkills(home)))
 }
 
 // ruleGlob escapes the characters of a path that a rule reads as a gitignore pattern. On

@@ -18,7 +18,7 @@ import (
 // and its session is a new one. It returns the run and its joins; the reviewer
 // code-reviewer writes a report with no finding in a session with qory.review_session, and
 // a session that writes commits a file.
-func continueAtReview(t *testing.T, p *pushRepo) (r pushed, joins []reviewJoined) {
+func continueAtReview(t *testing.T, p *pushRepo, joined ...func(session.SessionSpec)) (r pushed, joins []reviewJoined) {
 	t.Helper()
 	p.again(t)
 	change := p.change
@@ -27,6 +27,9 @@ func continueAtReview(t *testing.T, p *pushRepo) (r pushed, joins []reviewJoined
 		d["workflow"], d["base_held"] = "review-changes", true
 	}
 	p.mountsOf = func(spec session.SessionSpec) {
+		for _, f := range joined {
+			f(spec)
+		}
 		j := reviewJoined{spec: spec, qory: inputsOf(spec)}
 		if rs, ok := j.qory["review_session"].(map[string]any); ok {
 			j.seen = seeReview(rs, spec)

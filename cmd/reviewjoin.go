@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -14,8 +15,7 @@ import (
 // readSessionSpec is spec adjusted for a session whose workflow has access: read: the
 // workspace is bound read-only, and the runtime's arguments limit the tools. runtime is
 // the runtime's name. Credentials and every other member of spec stay as they are. It returns an error that starts with the fix, and no
-// spec, for a runtime that has no review guard, see [render.ReviewGuard]: it has no
-// argument or no settings that limit the tools of a read session. For a session that
+// spec, for a runtime that has no review guard, see [render.ReviewGuard]. For a session that
 // does not read only, call nothing: the spec is unchanged.
 func readSessionSpec(spec session.SessionSpec, runtime string) (session.SessionSpec, error) {
 	// An unknown runtime is nil, which has no review guard.
@@ -31,13 +31,24 @@ func readSessionSpecOf(spec session.SessionSpec, runtime string, rt render.Runti
 		return session.SessionSpec{}, noReviewGuard(runtime)
 	}
 	spec.WorkspaceReadOnly = true
-	spec.Args = append(slices.Clone(spec.Args), guard.ReviewArgs()...)
+	spec.Args = guard.Args(spec.Args)
 	return spec, nil
 }
 
 // noReviewGuard is the stop of a review session on runtime, which has no review guard.
 func noReviewGuard(runtime string) error {
-	return reviewStop(fmt.Sprintf("qory has no argument that limits a review session's tools on %s, so the review did not start", runtime), "")
+	return reviewStop(fmt.Sprintf("qory cannot limit the tools of a review session on %s, so the review did not start", runtime),
+		"Use "+guardedTitles(render.ReviewGuard)+" for this workflow")
+}
+
+// guardedTitles are the names of the runtimes that guard has a guard for, as a person reads
+// them, such as Claude Code or Codex.
+func guardedTitles(guard func(render.Runtime) (render.Guard, bool)) string {
+	var titles []string
+	for _, rt := range render.Guarded(guard) {
+		titles = append(titles, runtimeTitle(rt))
+	}
+	return strings.Join(titles, " or ")
 }
 
 // reviewWorkspace is the folders that a review join reads and writes in place of the

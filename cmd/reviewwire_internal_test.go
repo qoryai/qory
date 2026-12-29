@@ -587,7 +587,7 @@ func TestRemoveCopyKeepsTheReportsAndRemoveTakesAll(t *testing.T) {
 	(&reviewJoinPlan{}).remove()
 }
 
-// TestAReviewJoinThatCannotRunStopsBeforeAnyFolder: a runtime other than claude, a setup
+// TestAReviewJoinThatCannotRunStopsBeforeAnyFolder: a runtime with no guard, a setup
 // inside the agent's container and a run with no wall stop at the plan's first check, before the plan makes its copy, working folder or
 // reports folder.
 func TestAReviewJoinThatCannotRunStopsBeforeAnyFolder(t *testing.T) {
@@ -598,7 +598,7 @@ func TestAReviewJoinThatCannotRunStopsBeforeAnyFolder(t *testing.T) {
 		noWall  bool
 		want    string
 	}{
-		{"codex", "codex", false, false, "qory has no argument that limits a review session's tools on codex,\n  so the review did not start" + codeUsed},
+		{"gemini", "gemini", false, false, "qory cannot limit the tools of a review session on gemini, so the review did not start\n  Use Claude Code or Codex for this workflow" + codeUsed},
 		{"setup inside", "claude", true, false, "The workflow review-changes only reads the checkout and wall.setup is inside,\n  so the review did not start\n  A setup inside runs in the agent's container, which sees the checkout read-only" + codeUsed},
 		{"no wall", "claude", false, true, "The workflow review-changes only reads the checkout and the run has no wall,\n  so the review did not start\n  A run with no wall mounts nothing read-only" + codeUsed},
 	} {
@@ -664,8 +664,17 @@ func TestTheFinalCheckOfTheJoinStopsAWritableMountThatIsNotTheReportsFolder(t *t
 			Written: []string{p.reports},
 		}
 	}
-	if err := p.check(good()); err != nil {
+	if err := p.check(good(), nil); err != nil {
 		t.Fatalf("a join that holds the rules returned %v", err)
+	}
+	home := wall.Mount{Path: "/run/codex-home", Target: "/var/lib/qory-codex-home"}
+	join := good()
+	join.Mounts = append(join.Mounts, home)
+	if err := p.check(join, []wall.Mount{home}); err != nil {
+		t.Errorf("the writable home of the session's runtime returned %v", err)
+	}
+	if err := p.check(join, nil); err == nil {
+		t.Error("a writable mount at the home of the runtime that is not the session's passes")
 	}
 
 	const writable = "A mount other than the reports folder is writable, so the review did not start"
@@ -692,7 +701,7 @@ func TestTheFinalCheckOfTheJoinStopsAWritableMountThatIsNotTheReportsFolder(t *t
 	} {
 		join := good()
 		c.change(&join)
-		if err := p.check(join); !hasStop(err, c.want) {
+		if err := p.check(join, nil); !hasStop(err, c.want) {
 			t.Errorf("%s: returned %v, want %q", c.name, err, c.want)
 		}
 	}

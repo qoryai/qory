@@ -302,11 +302,11 @@ type hookSpecParts struct {
 // hookJoinSpec is the spec of the join of the agent hook whose home is home, from p: the
 // run's spec with the hook's launch, the hook's home bound read-only in place of session
 // n's, and none of session n's own mounts. The checkout and the workspace are read-only:
-// on a runtime with a review guard, see [render.ReviewGuard], as [readOnlyJoin] makes them,
-// with the guard's tools; on any other, as [readOnlyCheckout] makes them. The session gets
+// on a runtime with a [render.CommandGuard], see [render.ReviewGuard], as [readOnlyJoin] makes
+// them, with the guard's tools; on any other, as [readOnlyCheckout] makes them. The session gets
 // the model key of session n, no variable of the run, the machine or the server, no session
-// secret, no After command, and the time limit limit. The caller adds the writable mount
-// of the reports folder.
+// secret, no After command, and the time limit limit. The caller adds the writable mount of the
+// reports folder.
 func hookJoinSpec(p hookSpecParts, home hookHome, limit time.Duration) (runSpec, error) {
 	s := p.spec
 	s.Mounts = slices.DeleteFunc(slices.Clone(s.Mounts), func(m wall.Mount) bool {
@@ -323,7 +323,7 @@ func hookJoinSpec(p hookSpecParts, home hookHome, limit time.Duration) (runSpec,
 	s.After, s.AfterTimeout, s.AfterResultExit = nil, 0, 0
 	s.Timeout = limit
 	rt, _ := render.Lookup(p.runtime)
-	if _, ok := render.ReviewGuard(rt); ok {
+	if guard, _ := render.ReviewGuard(rt); guard.Review != nil {
 		return readOnlyJoin(s, p.root, p.workflow, p.runtime)
 	}
 	if err := readOnlyCheckout(&s, p.root, p.workflow, startedReview); err != nil {

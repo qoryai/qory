@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,15 +32,15 @@ const HomeInWall = "/var/lib/qory-codex-home"
 
 // SystemDir is the folder of [WriteWalledHome] that a walled run binds read-only at the
 // first folder of [render.WalledRun.System], in place of a file or a folder the image has
-// at that path; SystemDir-2 is bound at the second, and so on. Each contains hooks.json
-// alone, see [WalledHooks]. Codex 0.170.0 on Linux reads its
-// system settings, config.toml and hooks.json, in /etc/codex
+// at that path; SystemDir-2 is bound at the second, and so on. Each contains hooks.json,
+// see [WalledHooks], and, for a limited session, the files of [guardFiles]. Codex 0.170.0 on
+// Linux reads its system settings, config.toml and hooks.json, in /etc/codex
 // (codex-rs/config/src/loader/mod.rs, SYSTEM_CONFIG_TOML_FILE_UNIX;
-// codex-rs/config/src/state.rs, config_folder), and runs a hook of that folder as
-// managed: with no stored hash, and also when a hooks.state entry sets enabled = false
-// (codex-rs/hooks/src/engine/discovery.rs, hook_trust_status and hook_enabled). The bind
-// goes to a link's target, so Forager stops a run whose image has a link there before
-// the agent's container starts.
+// codex-rs/config/src/state.rs, config_folder), and runs a hook of that folder as managed: with
+// no stored hash, and also when a hooks.state entry sets enabled = false
+// (codex-rs/hooks/src/engine/discovery.rs, hook_trust_status and hook_enabled). The bind goes to
+// a link's target, so Forager stops a run whose image has a link there before the agent's
+// container starts.
 const SystemDir = "etc-codex"
 
 // boundFiles are the files of a walled run's home that [WriteWalledHome] writes, and
@@ -99,15 +100,17 @@ func (codex) WriteWalledHome(dir, files string, run render.WalledRun) ([]render.
 // run.Read as [ReadRulesName], in place of any file of that name in dir's rules; for any
 // other access, rules/ is the copy alone. It also writes the folder [SystemDir], and one
 // more for each further folder of run.System, mode 0755, with the hooks of dir's
-// hooks.json and config.toml in its hooks.json, mode 0644, see [WalledHooks]. It fails,
-// and writes nothing, when run.System is empty. A mount with a target may share no path
-// on this machine with another mount, so nothing is bound from dir itself, which the run
-// mounts as the harness home. The skills are a copy outside the harness home, so the
-// harness finds no home in the folders above them: WriteWalledHome also writes
-// [render.HarnessHomeFile] with run.HarnessHome, see [render.WriteHarnessHomeFile], and
-// fails when that fails. It writes no auth.json. It returns the binds, files first, [render.HarnessHomeFile]
-// the last of them, then the folders of the home, then a folder of system settings at
-// each folder of run.System, in its order.
+// hooks.json and config.toml in its hooks.json, mode 0644, see [WalledHooks]. With
+// run.Guard, that folder also gets [guardFiles], config.toml the settings of [guardConfig],
+// each PreToolUse hook the form of [keepInput], and no reviewer the shell, see
+// [withoutShell]. It fails, and writes nothing, when run.System is empty. A mount with a target
+// may share no path on this machine with another mount, so nothing is bound from dir itself,
+// which the run mounts as the harness home. The skills are a copy outside the harness home, so
+// the harness finds no home in the folders above them: WriteWalledHome also writes
+// [render.HarnessHomeFile] with run.HarnessHome, see [render.WriteHarnessHomeFile], and fails
+// when that fails. It writes no auth.json. It returns the binds, files first,
+// [render.HarnessHomeFile] the last of them, then the folders of the home, then a folder of
+// system settings at each folder of run.System, in its order.
 //
 // The skills disabled are every name, other than run.Skills, of a skill in the copy of
 // dir's skills and in run.Checkouts, by [skillNames], and every skill of run.Checkouts
@@ -214,6 +217,19 @@ func WriteWalledHome(dir, files string, run render.WalledRun) ([]render.Bound, e
 	if err != nil {
 		return nil, err
 	}
+	if run.Guard != nil {
+		for _, name := range run.Guard.Reviewers {
+			if err := withoutShell(filepath.Join(files, "agents", name+".toml")); err != nil {
+				return nil, err
+			}
+		}
+		if hooks, err = keepInput(hooks); err != nil {
+			return nil, err
+		}
+		if config, err = guardConfig(config, *run.Guard); err != nil {
+			return nil, err
+		}
+	}
 	agents, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -251,12 +267,22 @@ func WriteWalledHome(dir, files string, run render.WalledRun) ([]render.Bound, e
 		if err := os.Chmod(system, 0o755); err != nil {
 			return nil, err
 		}
-		p := filepath.Join(system, "hooks.json")
-		if err := writeNew(p, hooks, 0o644); err != nil {
-			return nil, err
+		settings := map[string][]byte{"hooks.json": hooks}
+		if run.Guard != nil {
+			guard, err := guardFiles(*run.Guard, dir)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(settings, guard)
 		}
-		if err := os.Chmod(p, 0o644); err != nil {
-			return nil, err
+		for file, data := range settings {
+			p := filepath.Join(system, file)
+			if err := writeNew(p, data, 0o644); err != nil {
+				return nil, err
+			}
+			if err := os.Chmod(p, 0o644); err != nil {
+				return nil, err
+			}
 		}
 		dirs = append(dirs, render.Bound{Path: name, Source: system, Target: dir, Dir: true})
 	}
@@ -783,8 +809,9 @@ func writeCopy(in io.Reader, dst string, perm os.FileMode, limit int64) (int64, 
 // features.unified_exec_tty = false, as Render does, so a shell with a terminal takes no
 // command through write_stdin, which runs no PreToolUse hook, and web_search =
 // "disabled", as Render does, whatever value config has for the key. A --config flag
-// and a trusted project's .codex can set them again; projects are untrusted here, and
-// the bind at /etc/codex has no config.toml or requirements.toml.
+// and a trusted project's .codex can set them again, but not unified_exec_tty in a limited
+// session, see [guardRules]; projects are untrusted here, and the bind at /etc/codex has no
+// config.toml.
 func WalledConfig(config []byte, projects, disabled, disabledPaths []string) ([]byte, error) {
 	m := map[string]any{}
 	if _, err := toml.NewDecoder(bytes.NewReader(config)).Decode(&m); err != nil {

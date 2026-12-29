@@ -14,7 +14,7 @@ import (
 )
 
 // reviewDirs are the folders of the review join in these tests, for Claude Code.
-var reviewDirs = reviewFolders{inputs: "/runs/in-1/review-session", reports: "/runs/in-1/review-reports-2", guard: claudeGuard()}
+var reviewDirs = reviewFolders{inputs: "/runs/in-1/review-session", reports: "/runs/in-1/review-reports-2", guard: render.Guard{Review: claudeGuard()}}
 
 // claudeGuard is the review step of Claude Code.
 func claudeGuard() render.CommandGuard {
@@ -27,6 +27,39 @@ func claudeGuard() render.CommandGuard {
 func ruleAllows(rule, command string) bool {
 	prefix, ok := strings.CutSuffix(strings.TrimPrefix(rule, "Bash("), " *)")
 	return ok && (command == prefix || strings.HasPrefix(command, prefix+" "))
+}
+
+// TestTheRulesOfALimitedSessionLeaveOutTheFilesOfSecrets: the rules of a review and of the
+// session that writes the locked checks have the names of the harness's list, and none for a
+// harness with no list.
+func TestTheRulesOfALimitedSessionLeaveOutTheFilesOfSecrets(t *testing.T) {
+	guard, err := homeGuardOf("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := render.Guard{Home: guard}
+	home := t.TempDir()
+	list := filepath.Join(home, filepath.FromSlash(render.SecretFilesFolder), "secret-files.txt")
+	if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range [][]string{nil, {".env*", "*.pem"}} {
+		if want != nil {
+			writeFor(t, list, strings.Join(want, "\n")+"\n")
+		}
+		for name, f := range map[string]reviewFolders{
+			"a review":         {inputs: "/in", reports: "/reports", guard: limits},
+			"the check writer": {writer: &checkWriter{guard: limits, in: "/in", artifacts: []string{"/a"}, write: []string{"/w"}}},
+		} {
+			rules, err := guardRules("/work", home, f, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(rules.Excluded, want) {
+				t.Errorf("%s leaves %q out, want %q", name, rules.Excluded, want)
+			}
+		}
+	}
 }
 
 func TestReviewRulesAllowTheReviewCommandsAndDenyTheRest(t *testing.T) {

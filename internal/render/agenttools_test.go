@@ -3,6 +3,7 @@ package render_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/qoryai/qory/internal/compose"
@@ -17,7 +18,8 @@ import (
 // writes: no Bash in tools and disallowedTools with Bash and Agent first and once, a
 // member with no
 // tools gets disallowedTools alone, a member with a disallowedTools keeps its entry, and
-// explorer stays as written.
+// explorer stays as written. On codex, a member keeps the shell: an agent hook can run as
+// one, and only the home of a review session has another way to read files.
 func TestBuildWritesNoBashIntoReviewGroupAgents(t *testing.T) {
 	hermetic(t)
 	file, err := filepath.Abs("../../contracts/harness/v1/fixtures/workflow-review-group/qory.yaml")
@@ -37,7 +39,7 @@ func TestBuildWritesNoBashIntoReviewGroupAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := filepath.Join(t.TempDir(), ".qory", "harness")
-	if err := render.Build(res, home, lookup(t, "claude")); err != nil {
+	if err := render.Build(res, home, lookup(t, "claude"), lookup(t, "codex")); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
@@ -55,6 +57,11 @@ func TestBuildWritesNoBashIntoReviewGroupAgents(t *testing.T) {
 			if string(got) != text {
 				t.Errorf("%s/%s.md:\n%s\nwant:\n%s", dir, name, got, text)
 			}
+		}
+	}
+	for name := range want {
+		if got, err := os.ReadFile(filepath.Join(home, "codex", "agents", name+".toml")); err != nil || strings.Contains(string(got), "shell_tool") {
+			t.Errorf("codex/agents/%s.toml: %v\n%s\nwant the shell", name, err, got)
 		}
 	}
 }

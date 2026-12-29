@@ -32,6 +32,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- Codex can run a review session and the session that writes the locked checks. qory checks
+  each command, read and write of such a session before it runs, as it does on Claude Code,
+  and gives the session the file tools of `qory_review`. A short test run before each such
+  session checks that the installed Codex keeps these limits, and the session does not start
+  if it does not. These sessions need Codex 0.180.0 or later. See A limited session on Codex in
+  `docs/run.md`.
 - `qory run` reads `unfinished_held` of the run documents. With `true`, a session that does
   not succeed, or a run that ends with a fault, pushes neither what the agent left nor the
   commits since the last push.

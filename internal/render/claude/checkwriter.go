@@ -1,8 +1,6 @@
 package claude
 
 import (
-	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,14 +99,8 @@ func gitFolderRules(dir string) []string {
 // checkout. A permissions that is no object, and an allow, a deny or an
 // additionalDirectories that is no array, stop it.
 func (claude) CheckWriterSettings(settings map[string]any, shown string, p render.CheckWriterPlaces) ([]byte, error) {
-	for _, v := range slices.Concat([]string{p.Home}, p.Artifacts, []string{p.Inputs, p.Workflow}, p.Locks, p.ChangeRequests) {
-		if strings.Contains(v, "*") {
-			return nil, fmt.Errorf("remove the * from %s: a Bash rule reads it as any text, so the run does not start", v)
-		}
-	}
-	if p.Inputs == "" || len(p.Artifacts) == 0 || slices.Contains(p.Artifacts, "") || len(p.Write) == 0 || slices.Contains(p.Write, "") ||
-		slices.Contains(p.ChangeRequests, "") {
-		return nil, errors.New("give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start")
+	if err := p.Check(); err != nil {
+		return nil, err
 	}
 	commands, denied := render.CheckWriterCommands(p, checkWriterSkills(p.Home))
 	allow, deny := bashRules(commands), bashRules(denied)

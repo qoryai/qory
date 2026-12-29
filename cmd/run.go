@@ -58,6 +58,7 @@ import (
 	"github.com/qoryai/qory/internal/runtimeinstall"
 	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/secretmask"
+	"github.com/qoryai/qory/internal/sessionguard"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/statusfd"
@@ -941,6 +942,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// walledFrom is what a walled run writes its home from, set by the compose, see
 			// [walledHome].
 			var walledFrom walledParts
+			// limits are those of the session that joins next, for a runtime whose walled home has
+			// them, see [guardRules]; nil for a session with none.
+			var limits *sessionguard.Rules
 			// hookHomes are the homes of the agent hooks of the session composed last, see
 			// [buildHookHomes]; hookLaunchOf makes the launch of such a hook's session against
 			// its home, set by prepareLaunch; sessionAgent is the member qory of the inputs.json
@@ -1560,6 +1564,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					sessionWorkflow, deliver = fromCode.workflow, fromCode.deliver
 				}
 				checks.setWithheld(workflows, sessionWorkflow, deliver, accessOf(fromCode, workflows) != stack.AccessWrite)
+				// Each session gets its limits anew: a session of another kind keeps none.
+				limits = nil
+				if folders != nil && folders.limits().Home != nil {
+					readRoot := at.root
+					if review != nil {
+						readRoot = review.copy.Commit()
+					}
+					if limits, err = guardRules(readRoot, at.home, *folders, c.walled.reviewers); err != nil {
+						return false, err
+					}
+				}
 				if s, ok := renderer.(render.SettingsInliner); ok {
 					readRoot := ""
 					if readOnly || reviewJoin || reading {
@@ -1583,6 +1598,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if launchArgs, err = walledArgs(renderer, launchArgs, at.home); err != nil {
 						return false, err
 					}
+				}
+				// A review join adds the arguments of its guard itself, see [readSessionSpec].
+				if folders != nil && folders.writer != nil {
+					launchArgs = folders.writer.guard.Args(launchArgs)
 				}
 				// A walled run given a run key takes the model's credential and a forge token
 				// only through the gateway that its run key points to, so neither --env nor
@@ -1614,6 +1633,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if p, ok := walledPreparer(name, walled); ok {
 					spec.LaunchFixed, spec.LaunchDefaults = withWalledHome(p, spec.LaunchFixed, spec.LaunchDefaults)
 					walledFrom = c.walled
+					if limits != nil {
+						spec.LaunchFixed = append(spec.LaunchFixed, folders.limits().Home.GuardVariables()...)
+						slices.Sort(spec.LaunchFixed)
+					}
 				}
 				// The session of an agent hook after this session starts the hook's agent with the
 				// hook's prompt, from the hook's home, with the settings of the runtime's review
@@ -1633,8 +1656,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					extra := starter.HookArgs(render.AddressOf(renderer)("agents", agent), hookPrompt, in)
 					args := append(slices.Clone(launch.Args), extra...)
 					if s, ok := renderer.(render.SettingsInliner); ok {
-						guard, ok := render.ReviewGuard(renderer)
-						if !ok {
+						guard, _ := render.ReviewGuard(renderer)
+						if guard.Review == nil {
 							return render.Launch{}, nil, noReviewGuard(name)
 						}
 						folders := &reviewFolders{inputs: in, reports: reports, guard: guard}
@@ -2148,7 +2171,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					})
 					walledRoot = d.Root()
 				}
-				mounts, err := walledHome(p, walledRoot, at.home, checkout, spec.Dir, spec.Args, readOnly || reading, walledFrom, systemConfig(spec.Runtime))
+				parts := walledFrom
+				parts.limits = limits
+				mounts, err := walledHome(p, walledRoot, at.home, checkout, spec.Dir, spec.Args, readOnly || reading, parts, systemConfig(spec.Runtime))
 				if err != nil {
 					return &runLineError{codeLine(err)}
 				}
@@ -2644,9 +2669,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return err
 				}
 				if p, ok := walledPreparer(name, walled); ok && (n > 1 || walledRoot != "") {
-					return walledHomeWork(p)
-				}
-				if walled {
+					if err := walledHomeWork(p); err != nil {
+						return err
+					}
+				} else if walled {
 					checkout := at.root
 					if copied != nil {
 						checkout = copied.dir.Work()
@@ -3148,8 +3174,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					joinSpec, joinErr = reviewJoinSpec(spec, at.root, fromCode.workflow, name, review.workspace())
 					// The last checks, on the final bind list and the places the join may write.
 					if joinErr == nil {
-						joinErr = review.check(joinSpec)
+						joinErr = review.check(joinSpec, walledMounts)
 					}
+				}
+				if limits != nil && joinErr == nil {
+					joinSpec, joinErr = throughProof(joinSpec, name)
 				}
 				if joinErr == nil {
 					func() {

@@ -1,6 +1,9 @@
 package render
 
-import "github.com/qoryai/qory/internal/compose"
+import (
+	"github.com/qoryai/qory/internal/compose"
+	"github.com/qoryai/qory/internal/sessionguard"
+)
 
 // WalledPreparer is a [Runtime] whose program reads its home from a variable and writes
 // into that home, such as Codex. A walled run writes such a home on this machine before
@@ -64,6 +67,9 @@ type WalledRun struct {
 	// Read are the places of a run whose access is read, which the home limits the session
 	// to.
 	Read ReadPlaces
+	// Guard are the limits of the session that starts on the home, for a [HomeGuard], nil
+	// for a session with none.
+	Guard *sessionguard.Rules
 	// LinkRoots are the folders, besides the composed home, that a link in the composed
 	// home may lead into for the copy of its skills, rules and agents: every folder the
 	// compose read a module from and qory's module cache, compose.Result.SourceDirs. A

@@ -86,6 +86,16 @@ var realCodexSums = map[string]string{
 	"arm64": "9892e6e5e89afc672e902ad17d51276150f974e5c613b726a5df5d27f8b191288a89fcc300f686abcdd9126c15864dcfc5b7533d448b4699d765029b352e47a0",
 }
 
+// limitsCodexVersion is the Codex of [TestARealCodexKeepsTheLimitsOfASession], the first
+// checked one that knows onFailure of a hook, which the limits need. limitsCodexSums are as
+// realCodexSums.
+const limitsCodexVersion = "0.180.0"
+
+var limitsCodexSums = map[string]string{
+	"amd64": "27834356eb39a264c22bea2737e6bc28551c5e63f675d737141fc53e292b1907c8539789c8c67fe60bb96efa78f7ef696dbbf1d98c0ee950ccaa64fe6ab73242",
+	"arm64": "f1b881aa3e572eb8df0753ca079fd69598ca506850f24a110558b908847083ded95e571dd37f6f8b327780e7ebff7cffd2c51a23ef51c7c19512d4be7ec439b0",
+}
+
 // systemSkillsLine is the text of the error that Codex 0.170.0 logs when it fails to
 // install the system skills: "failed to install system skills: <cause>".
 const systemSkillsLine = "install system skills"
@@ -190,6 +200,7 @@ type upstreamEntry struct {
 	Path    string   `json:"path"`
 	Bearer  string   `json:"bearer"`
 	Account string   `json:"account"`
+	Agent   bool     `json:"agent"`
 	Texts   []string `json:"texts"`
 	Outputs []string `json:"outputs"`
 }
