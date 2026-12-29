@@ -14,7 +14,7 @@ import (
 )
 
 // reviewDirs are the folders of the review join in these tests, for Claude Code.
-var reviewDirs = reviewFolders{inputs: "/runs/in-1/review-session", reports: "/runs/in-1/review-reports-2", guard: claudeGuard()}
+var reviewDirs = reviewFolders{inputs: "/runs/in-1/review-session", reports: "/runs/in-1/review-reports-2", guard: render.Guard{Review: claudeGuard()}}
 
 // claudeGuard is the review step of Claude Code.
 func claudeGuard() render.CommandGuard {

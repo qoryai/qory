@@ -71,6 +71,9 @@ type Server struct {
 	// Instructions is the text for the client's model in the result of initialize; ""
 	// leaves it out.
 	Instructions string
+	// Refusal is the error of every request, so the client's start fails with it; "" for a
+	// server that serves.
+	Refusal string
 	// Tools are the tools, in the order tools/list lists them.
 	Tools []Tool
 	// Call returns the result of tools/call for its parameters. A server with no tools
@@ -125,6 +128,10 @@ func (s *Server) handle(raw json.RawMessage) (response, bool) {
 		return response{}, false
 	}
 	resp := response{JSONRPC: "2.0", ID: m.ID}
+	if s.Refusal != "" {
+		resp.Error = &Error{codeInvalidRequest, s.Refusal}
+		return resp, true
+	}
 	switch m.Method {
 	case "initialize":
 		resp.Result = s.initialize(m.Params)

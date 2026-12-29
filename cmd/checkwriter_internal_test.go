@@ -47,18 +47,15 @@ func TestLockTypesAreTheArtifactsThatAPushedBySelects(t *testing.T) {
 	}
 }
 
-// TestACheckWriterSessionStopsOnARuntimeWithNoGuard: Codex, a runtime that inlines settings
+// TestACheckWriterSessionStopsOnARuntimeWithNoGuard: a runtime that inlines settings
 // with no check-writer guard, and one that inlines no settings stop the session before it
-// starts, with the line that names the runtime, exactly as qory run prints it. Claude Code
-// gets the folders, with the checkout on the machine and in the wall.
+// starts, with the line that names the runtimes with a guard and this one, exactly as qory
+// run prints it. Claude Code and Codex get the folders, with the checkout on the machine and
+// in the wall.
 func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
-	codexRT, err := render.Lookup("codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, rt := range map[string]render.Runtime{"codex": codexRT, "fake": inlinerOnly{}, "plain": guardOnly{}} {
+	for name, rt := range map[string]render.Runtime{"fake": inlinerOnly{}, "plain": guardOnly{}} {
 		folders, err := checkWriterFoldersOf(rt, name, []string{"check-lock"}, "/work", "/in", "write-checks", false, nil)
-		want := "qory run: Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; " + name + " has no such limit."
+		want := "qory run: Use Claude Code or Codex for this workflow. Only on Claude Code or Codex can qory limit the commands of the session that writes the locked checks; " + name + " has no such limit."
 		if folders != nil || err == nil || "qory run: "+err.Error() != want {
 			t.Errorf("%s: folders %v and %v, want the line %q", name, folders, err, want)
 		}
@@ -69,6 +66,13 @@ func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
 	claudeRT, err := render.Lookup("claude")
 	if err != nil {
 		t.Fatal(err)
+	}
+	codexRT, err := render.Lookup("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folders, err := checkWriterFoldersOf(codexRT, "codex", []string{"check-lock"}, "/work", "/in", "write-checks", false, nil); err != nil || folders.limits().Home == nil {
+		t.Errorf("codex: %+v, %v", folders, err)
 	}
 	folders, err := checkWriterFoldersOf(claudeRT, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false, nil)
 	if err != nil || folders == nil || folders.writer == nil || !slices.Equal(folders.writer.write, []string{"/work", workspaceInWall}) ||

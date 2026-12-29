@@ -27,7 +27,7 @@ func checkWriterGuard(t *testing.T) render.CheckWriterGuard {
 	if !ok {
 		t.Fatal("claude has no check-writer guard")
 	}
-	return guard
+	return guard.CheckWriter
 }
 
 // The places of the tests: the harness's home, the artifact folder, the inputs folder and

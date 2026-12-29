@@ -63,7 +63,7 @@ type received struct {
 func serve(t *testing.T, root string, messages ...string) ([]received, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := Serve([]string{root}, []string{".env*"}, strings.NewReader(strings.Join(messages, "\n")+"\n"), &out)
+	err := Serve([]string{root}, []string{".env*"}, "", strings.NewReader(strings.Join(messages, "\n")+"\n"), &out)
 	var responses []received
 	for line := range strings.Lines(out.String()) {
 		var r received
@@ -374,7 +374,7 @@ func TestSeveralFolders(t *testing.T) {
 	ask := func(name, args string) string {
 		var out bytes.Buffer
 		message := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
-		if err := Serve(folders, nil, strings.NewReader(message+"\n"), &out); err != nil {
+		if err := Serve(folders, nil, "", strings.NewReader(message+"\n"), &out); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()

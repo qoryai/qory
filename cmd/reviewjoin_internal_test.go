@@ -40,8 +40,8 @@ func TestReadSessionSpec(t *testing.T) {
 }
 
 func TestReadSessionSpecRefusesOtherRuntimes(t *testing.T) {
-	if _, err := readSessionSpec(session.SessionSpec{}, "codex"); flatStop(err) != "qory has no argument that limits a review session's tools on codex, so the review did not start; the code is used" {
-		t.Errorf("codex returned %v", err)
+	if _, err := readSessionSpec(session.SessionSpec{}, "gemini"); flatStop(err) != "qory cannot limit the tools of a review session on gemini, so the review did not start Use Claude Code or Codex for this workflow; the code is used" {
+		t.Errorf("gemini returned %v", err)
 	}
 }
 
@@ -75,7 +75,7 @@ func (guardOnly) ReviewSettings(map[string]any, string, render.ReviewPlaces) ([]
 // Code passes.
 func TestReadSessionSpecStopsAGuardThatCannotApplyItsSettings(t *testing.T) {
 	_, err := readSessionSpecOf(session.SessionSpec{}, "fake", guardOnly{})
-	if want := "qory has no argument that limits a review session's tools on fake, so the review did not start; the code is used"; flatStop(err) != want {
+	if want := "qory cannot limit the tools of a review session on fake, so the review did not start Use Claude Code or Codex for this workflow; the code is used"; flatStop(err) != want {
 		t.Errorf("a guard with no settings flag returned %v, want %q", err, want)
 	}
 	if _, ok := render.ReviewGuard(guardOnly{}); ok {

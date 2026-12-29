@@ -62,9 +62,10 @@ const (
 // Serve serves the tools on folders until in ends, reading requests from in and writing
 // responses to out. A folder that is not there yet, such as the one that artifact pull
 // makes, is one with no file until it is. exclude are the names of the files that no tool
-// reads, each a pattern of [path.Match]. It returns nil at the end of in, and an error when
+// reads, each a pattern of [path.Match]. With refusal, every request gets it as its error. It
+// returns nil at the end of in, and an error when
 // a folder is no absolute path, when a message is not JSON, or when a write to out fails.
-func Serve(folders, exclude []string, in io.Reader, out io.Writer) error {
+func Serve(folders, exclude []string, refusal string, in io.Reader, out io.Writer) error {
 	s := &server{exclude: exclude}
 	for _, dir := range folders {
 		if !filepath.IsAbs(dir) {
@@ -85,6 +86,7 @@ func Serve(folders, exclude []string, in io.Reader, out io.Writer) error {
 		Name:         ServerID,
 		Version:      "1",
 		Instructions: "Read-only file tools. Give absolute paths, inside " + strings.Join(s.folders, ", ") + ".",
+		Refusal:      refusal,
 		Tools:        tools(),
 		Call:         s.call,
 	}).Serve(in, out)

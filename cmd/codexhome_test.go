@@ -2,6 +2,7 @@ package cmd_test
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -366,7 +367,23 @@ func TestForagerBindsQorysFolderOverEtcCodex(t *testing.T) {
 // saw of the Codex home in seen.
 func codexWriteFromCode(t *testing.T, seen *[]seenHome, before func(root string)) codeRun {
 	t.Helper()
-	t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) { *seen = append(*seen, sawHome(t, s)) }))
+	return codexFromCode(t, seen, before, declares("write"), nil)
+}
+
+// codexFromCode is [codexWriteFromCode] with the stack file that stack makes, and the files
+// extra in the harness. Each of joined gets the session's spec while the join runs.
+func codexFromCode(t *testing.T, seen *[]seenHome, before func(root string), stack func(string) string, extra map[string]string, joined ...func(session.SessionSpec)) codeRun {
+	t.Helper()
+	files := map[string]string{
+		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
+	}
+	maps.Copy(files, extra)
+	t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) {
+		*seen = append(*seen, sawHome(t, s))
+		for _, f := range joined {
+			f(s)
+		}
+	}))
 	return runFromCodeLinks(t, func(string) []string {
 		root, err := os.Getwd()
 		if err != nil {
@@ -379,11 +396,9 @@ func codexWriteFromCode(t *testing.T, seen *[]seenHome, before func(root string)
 		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
 			"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  image: "+readImage+"\n")
 		return nil
-	}, []string{"--home", filepath.Join(tempDir(t), "home")}, declares("write"), func(d map[string]any) {
+	}, []string{"--home", filepath.Join(tempDir(t), "home")}, stack, func(d map[string]any) {
 		d["run_settings"] = map[string]any{"runtime": "codex"}
-	}, map[string]string{
-		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
-	}, nil)
+	}, files, nil)
 }
 
 // TestAWalledCodexWriteRunFromACodeWithTheCacheInItsCheckoutStops is a walled Codex write

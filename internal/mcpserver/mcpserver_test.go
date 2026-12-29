@@ -29,3 +29,16 @@ func TestAServerWithNoTools(t *testing.T) {
 		t.Errorf("the responses are\n%s\nwant\n%s", out.String(), want)
 	}
 }
+
+// TestARefusalAnswersEveryRequest: a server with a refusal gives it as the error of the first
+// request, so a client that requires the server does not start.
+func TestARefusalAnswersEveryRequest(t *testing.T) {
+	var out bytes.Buffer
+	in := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
+	if err := (&Server{Name: "x", Version: "1", Refusal: "Not here."}).Serve(strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Count(got, `"message":"Not here."`) != 2 || strings.Contains(got, `"result"`) {
+		t.Errorf("got %s", got)
+	}
+}

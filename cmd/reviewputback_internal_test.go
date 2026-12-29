@@ -259,12 +259,12 @@ func TestThePutBackFileListsTheChangeOfEachRepository(t *testing.T) {
 		Mounts: []wall.Mount{{Path: p.work, ReadOnly: true}, {Path: runCopy.Commit(), ReadOnly: true}, {Path: p.reports}}}
 	results := p.stepResults
 	p.stepResults = ""
-	if err := p.check(join); !hasStop(err, "Report a qory bug at github.com/qoryai/qory/issues: the review has no read-only copy of a further repository. "+
+	if err := p.check(join, nil); !hasStop(err, "Report a qory bug at github.com/qoryai/qory/issues: the review has no read-only copy of a further repository. "+
 		"The copy is "+strconv.Quote(copyOfAPI)+", so the review did not start"+codeUsed) {
 		t.Errorf("a join with no mount of the further copy returned %v", err)
 	}
 	join.Mounts = append(join.Mounts, wall.Mount{Path: copyOfAPI, ReadOnly: true})
-	if err := p.check(join); err != nil {
+	if err := p.check(join, nil); err != nil {
 		t.Errorf("a join that mounts the further copy read-only returned %v", err)
 	}
 	p.stepResults = results

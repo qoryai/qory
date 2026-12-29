@@ -27,6 +27,7 @@ import (
 	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/runtimelist"
+	"github.com/qoryai/qory/internal/sessionguard"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/ui"
@@ -807,6 +808,12 @@ type walledParts struct {
 	skills     map[string][]string
 	sourceDirs []string
 	readDenied [][]string
+	// reviewers are the names of the agents of the harness's reviews, see
+	// [render.IsReviewAgent].
+	reviewers []string
+	// limits are those of the one session that the home is for, see [guardRules], which no
+	// compose sets; nil for a session with none.
+	limits *sessionguard.Rules
 }
 
 // composeHome is [runCompose] returning what it composed; nil after a check or a dry
@@ -898,6 +905,11 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 		}
 	}
 	parts := walledParts{skills: skills, sourceDirs: res.SourceDirs(), readDenied: res.ReadDeniedCommands}
+	for _, e := range res.Entries {
+		if render.IsReviewAgent(res, e) {
+			parts.reviewers = append(parts.reviewers, e.Name)
+		}
+	}
 	return &composed{rep: rep, targets: targets, warnings: pr.warnings, harness: harnessSources(res, o.named()), workflows: workflows, runtimes: runtimes, pinFile: pinFile, checkoutOnly: checkoutOnly, submitProgram: res.SubmitProgramFor(at.home), walled: parts, res: res, conf: pr.conf, hookHomes: hookHomes}, nil
 }
 

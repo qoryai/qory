@@ -1126,8 +1126,10 @@ func (p *reviewJoinPlan) stageFile(ctx context.Context, index *runapi.Index, dir
 // read-only. The copy and the working folder are the only mounts of the join that the run
 // did not bind, both read-only, and no mount but the reports folder's is writable. The
 // reports folder keeps the rules of [checkReviewReports] against the mounts and against
-// Written.
-func (p *reviewJoinPlan) check(join session.SessionSpec) error {
+// Written. walled are the mounts of the session's walled home, see [walledHome]: the runtime
+// writes its state in the writable one, a new folder of the session.
+func (p *reviewJoinPlan) check(join session.SessionSpec, walled []wall.Mount) error {
+	join.Mounts = slices.DeleteFunc(slices.Clone(join.Mounts), func(m wall.Mount) bool { return !m.ReadOnly && slices.Contains(walled, m) })
 	if !join.WorkspaceReadOnly || join.Dir != p.work {
 		return reviewStop("The review's working folder is not the empty folder qory made, so the review did not start",
 			fmt.Sprintf("The working folder is %s", strconv.Quote(join.Dir)))

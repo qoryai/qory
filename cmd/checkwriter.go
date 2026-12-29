@@ -17,8 +17,9 @@ import (
 )
 
 // textNoCheckWriterGuard is the stop of the session that writes the locked checks on a
-// runtime with no [render.CheckWriterGuard], with the runtime's name.
-const textNoCheckWriterGuard = "Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; %s has no such limit."
+// runtime with no guard, see [render.CheckWriterGuardOf], with [guardedTitles] and the
+// runtime's name.
+const textNoCheckWriterGuard = "Use %[1]s for this workflow. Only on %[1]s can qory limit the commands of the session that writes the locked checks; %[2]s has no such limit."
 
 // textCloneRefused is the cause of a push of a lock type whose clone the check refuses, see
 // [runPushChecks.lockClone], with the repository and the clone's cause.
@@ -40,13 +41,13 @@ func lockTypes(workflows map[string]stack.Workflow, name string) []string {
 }
 
 // checkWriter is what the settings of the session that writes the locked checks need:
-// guard, the runtime's [render.CheckWriterGuard]; locks, the types of [lockTypes]; write,
+// guard, the runtime's guard, see [render.CheckWriterGuardOf]; locks, the types of [lockTypes]; write,
 // the folders of the checkout that the session edits; artifacts, the folders where
 // artifact pull may write in the session; in, the run's inputs folder, at the same path in
 // the wall; workflow, the session's workflow; and requests, the names of the run's change
 // request folders other than ".", see [requestFolderNames].
 type checkWriter struct {
-	guard                             render.CheckWriterGuard
+	guard                             render.Guard
 	locks, write, artifacts, requests []string
 	in, workflow                      string
 }
@@ -55,8 +56,8 @@ type checkWriter struct {
 // checks of the types locks on rt, the runtime named runtime, whose checkout is at root on
 // the machine and at [workspaceInWall] for a run whose policy names its image by its
 // reference, whose inputs folder is in, and whose change request folders other than "." are
-// requests, by name. A runtime with no [render.CheckWriterGuard],
-// or one that inlines no settings, stops the session before it starts, with
+// requests, by name. A runtime with no guard, see
+// [render.CheckWriterGuardOf], stops the session before it starts, with
 // [textNoCheckWriterGuard]: qory cannot limit its commands.
 //
 // The artifact folders are those of [openArtifactStore] in the session: with readOnly, a
@@ -72,7 +73,7 @@ func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, roo
 	readOnly bool, requests []string) (*reviewFolders, error) {
 	guard, ok := render.CheckWriterGuardOf(rt)
 	if !ok {
-		return nil, &runLineError{fmt.Errorf(textNoCheckWriterGuard, runtime)}
+		return nil, &runLineError{fmt.Errorf(textNoCheckWriterGuard, guardedTitles(render.CheckWriterGuardOf), runtime)}
 	}
 	write := []string{root}
 	if root != workspaceInWall {
@@ -89,16 +90,21 @@ func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, roo
 	return &reviewFolders{writer: writer}, nil
 }
 
+// places are the places of the session, with the harness's home at home.
+func (w checkWriter) places(home string) render.CheckWriterPlaces {
+	return render.CheckWriterPlaces{
+		Home: home, Artifacts: w.artifacts, Locks: w.locks, Write: w.write,
+		Inputs: w.in, Workflow: w.workflow, ChangeRequests: w.requests,
+	}
+}
+
 // checkWriterRules is the settings of the session that writes the locked checks, the JSON
 // that the guard of f.writer makes of object, the runtime's settings, see
 // [render.CheckWriterGuard]: the session runs only its commands, reads and writes the
 // artifact folders of f.writer, where artifact pull writes, see [checkWriterFoldersOf], and
 // edits the folders of f.writer but no git folder. The error of the guard stops the run.
 func checkWriterRules(object map[string]any, shown, home string, f reviewFolders) ([]byte, error) {
-	data, err := f.writer.guard.CheckWriterSettings(object, shown, render.CheckWriterPlaces{
-		Home: home, Artifacts: f.writer.artifacts, Locks: f.writer.locks, Write: f.writer.write,
-		Inputs: f.writer.in, Workflow: f.writer.workflow, ChangeRequests: f.writer.requests,
-	})
+	data, err := f.writer.guard.CheckWriter.CheckWriterSettings(object, shown, f.writer.places(home))
 	if err != nil {
 		return nil, input(err)
 	}
