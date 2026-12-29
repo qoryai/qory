@@ -55,8 +55,10 @@ const (
 	MaxMatches = 200
 	// MaxMatchText is the most characters of a matching line that search_in_files returns.
 	MaxMatchText = 500
-	// noteBytes is the room that a list or a search leaves for the note of a cut.
-	noteBytes = 100
+	// maxSkipped is the most files that a search names as not searched.
+	maxSkipped = 10
+	// noteBytes is the room that a list or a search leaves for its notes.
+	noteBytes = 4 << 10
 	// binaryProbe is how many bytes from a file's start a NUL marks it as no text.
 	binaryProbe = 8000
 )
@@ -317,7 +319,7 @@ func readText(p string, f file) ([]byte, error) {
 		return nil, pathError("Read a regular file.", p, "is no regular file")
 	}
 	if info.Size() > MaxFileBytes {
-		return nil, pathError(fmt.Sprintf("Read a file of at most %d bytes, or search it.", MaxFileBytes), p,
+		return nil, pathError(fmt.Sprintf("Read a file of at most %d bytes.", MaxFileBytes), p,
 			fmt.Sprintf("has %d bytes", info.Size()))
 	}
 	r, err := f.root.Open(f.rel)
@@ -330,7 +332,7 @@ func readText(p string, f file) ([]byte, error) {
 		return nil, openError(p, err)
 	}
 	if len(data) > MaxFileBytes {
-		return nil, pathError(fmt.Sprintf("Read a file of at most %d bytes, or search it.", MaxFileBytes), p, "grew past the limit")
+		return nil, pathError(fmt.Sprintf("Read a file of at most %d bytes.", MaxFileBytes), p, "grew past the limit")
 	}
 	if bytes.IndexByte(data[:min(len(data), binaryProbe)], 0) >= 0 {
 		return nil, pathError("Read a text file.", p, "has a NUL byte, so it is no text")
@@ -455,8 +457,9 @@ func (s *server) listDirectory(p string) (string, error) {
 
 // searchInFiles is search_in_files: each line of a text file below at that matches pattern,
 // as path:line:text, at most [MaxMatches]; with no at, in every folder that is there. It
-// follows no link, reads no file over [MaxFileBytes], and passes over a file that the server
-// leaves out.
+// follows no link, reads no git folder but one that at is in, and passes over a file that the
+// server leaves out and one that is no text. Its last lines name each other file that it did
+// not search, one over [MaxFileBytes] or one that it cannot read.
 func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 	if pattern == "" {
 		return "", errors.New("Give search_in_files a pattern: an RE2 regular expression or literal text.")
@@ -474,6 +477,7 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 		places = s.folders
 	}
 	var b strings.Builder
+	var skipped []string
 	matches := 0
 	for _, place := range places {
 		f, err := s.resolve(place)
@@ -490,7 +494,7 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		cut, err := s.search(&b, &matches, f, re, takes)
+		cut, err := s.search(&b, &matches, &skipped, f, re, takes)
 		f.root.Close()
 		if err != nil {
 			return "", openError(place, err)
@@ -500,29 +504,53 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 		}
 	}
 	if matches == 0 {
-		return "[no line matches]", nil
+		b.WriteString("[no line matches]")
+		if len(skipped) > 0 {
+			b.WriteString("\n")
+		}
+	}
+	for i, file := range skipped {
+		if i == maxSkipped {
+			fmt.Fprintf(&b, "[not searched: %d more files]\n", len(skipped)-i)
+			break
+		}
+		b.WriteString("[not searched: " + file + "]\n")
 	}
 	return b.String(), nil
 }
 
-// search writes the lines below f that match re to b, and adds their count to matches. It
+// search writes the lines below f that match re to b, and adds their count to matches and
+// the files that it did not search, each with the cause, to skipped. It
 // reports whether it stopped at [MaxMatches] or [MaxTextBytes].
-func (s *server) search(b *strings.Builder, matches *int, f file, re *regexp.Regexp, takes func(string) bool) (cut bool, err error) {
+func (s *server) search(b *strings.Builder, matches *int, skipped *[]string, f file, re *regexp.Regexp, takes func(string) bool) (cut bool, err error) {
 	files := f.root.FS()
 	err = fs.WalkDir(files, f.rel, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+		skip := func(why string) error {
+			*skipped = append(*skipped, shown(filepath.Join(f.dir, p))+" "+why)
 			return nil
+		}
+		if err != nil {
+			return skip("cannot be read")
+		}
+		if p != f.rel && d.IsDir() && strings.EqualFold(d.Name(), ".git") {
+			return fs.SkipDir
 		}
 		if !d.Type().IsRegular() || !takes(p) || sessionguard.Excludes(s.exclude, p) {
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil || info.Size() > MaxFileBytes {
-			return nil
+		r, err := files.Open(p)
+		if err != nil {
+			return skip("cannot be read")
 		}
-		data, err := fs.ReadFile(files, p)
-		if err != nil || bytes.IndexByte(data[:min(len(data), binaryProbe)], 0) >= 0 {
+		defer r.Close()
+		data, err := io.ReadAll(io.LimitReader(r, MaxFileBytes+1))
+		switch {
+		case err != nil:
+			return skip("cannot be read")
+		case bytes.IndexByte(data[:min(len(data), binaryProbe)], 0) >= 0:
 			return nil
+		case len(data) > MaxFileBytes:
+			return skip(fmt.Sprintf("has over %d bytes", MaxFileBytes))
 		}
 		for n, line := range strings.Split(strings.ToValidUTF8(string(data), "�"), "\n") {
 			if !re.MatchString(line) {

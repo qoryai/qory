@@ -365,6 +365,47 @@ func TestAGlobTakesTheFilesThatRipgrepTakes(t *testing.T) {
 	}
 }
 
+// TestSearchNamesTheFilesThatItDoesNotSearch: a large text file and one that cannot be read
+// are named, after the matches and with none, but not a large file that is no text. The git
+// folder is passed over, unless the search is in it.
+func TestSearchNamesTheFilesThatItDoesNotSearch(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"a.txt": "needle\n", "big.txt": strings.Repeat("needle\n", MaxFileBytes/7+1), "big.bin": "\x00" + strings.Repeat("x", MaxFileBytes),
+		".git/config": "needle\n", "sub/.git/config": "needle\n", "closed.txt": "needle\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(root, "closed.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+	note := fmt.Sprintf("[not searched: %q has over %d bytes]\n", root+"/big.txt", MaxFileBytes)
+	if os.Getuid() != 0 {
+		note += fmt.Sprintf("[not searched: %q cannot be read]\n", root+"/closed.txt")
+	}
+	for name, c := range map[string]struct {
+		args map[string]any
+		want string
+	}{
+		"matches":       {map[string]any{"pattern": "needle", "glob": "!closed.txt"}, root + "/a.txt:1:needle\n" + strings.SplitAfter(note, "\n")[0]},
+		"no match":      {map[string]any{"pattern": "absent"}, "[no line matches]\n" + note},
+		"in git's":      {map[string]any{"pattern": "needle", "path": ".git"}, root + "/.git/config:1:needle\n"},
+		"a file of git": {map[string]any{"pattern": "needle", "path": "sub/.git/config"}, root + "/sub/.git/config:1:needle\n"},
+	} {
+		if text, bad := call(t, root, "search_in_files", c.args); bad || text != c.want {
+			t.Errorf("%s: %q, want %q", name, text, c.want)
+		}
+	}
+	if text, bad := call(t, root, "read_file", map[string]any{"path": "big.txt"}); !bad || strings.Contains(text, "search") {
+		t.Errorf("a read of the large file: %q", text)
+	}
+}
+
 func TestSearchInFilesKeepsToItsLimit(t *testing.T) {
 	root := t.TempDir()
 	long := strings.Repeat("y", MaxMatchText+10)
