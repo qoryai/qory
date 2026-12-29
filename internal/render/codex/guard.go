@@ -36,10 +36,10 @@ import (
 // cell reaches no file, program or address but through a tool, which the hook sees.
 const guardRules = "qory-guard.json"
 
-// The limits of time of the hook: qory refuses the call by itself after GuardDeadline, and
+// The limits of time of the hook: qory refuses the call by itself after guardDeadline, and
 // Codex stops the hook after guardTimeout seconds, which onFailure = "block" makes a refusal.
 const (
-	GuardDeadline = 10 * time.Second
+	guardDeadline = 10 * time.Second
 	guardTimeout  = 20
 )
 
@@ -86,6 +86,9 @@ func (codex) GuardVariables() []string { return []string{"ZDOTDIR=" + requiremen
 
 // requirementsFolder is where Codex on Linux reads requirements.toml.
 const requirementsFolder = "/etc/codex"
+
+// Deadline is guardDeadline.
+func (codex) Deadline() time.Duration { return guardDeadline }
 
 // Call is the refusal of call, the input of a PreToolUse hook of Codex. A tool that it does
 // not know is refused, so a new tool of a newer Codex is no way past the limits.

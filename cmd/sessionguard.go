@@ -19,7 +19,6 @@ import (
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/sessionguard"
 )
 
@@ -33,7 +32,7 @@ const textGuardLate = "Try the call again: qory did not check it in time, so it 
 // runs in the session's container for each call: it reads the call from standard input, asks
 // the [render.HomeGuard] of the runtime with the [sessionguard.Rules] of the file, prints
 // nothing for a call that may run, and ends with [exitRefused] and the refusal on standard
-// error for any other, for one that it cannot read, and after [codex.GuardDeadline].
+// error for any other, for one that it cannot read, and after [render.HomeGuard.Deadline].
 func newSessionGuard() *cobra.Command {
 	return &cobra.Command{
 		Use:         "session-guard runtime rules",
@@ -42,14 +41,12 @@ func newSessionGuard() *cobra.Command {
 		Annotations: map[string]string{inWall: "session-guard"},
 		Args:        exactArgs(2, "a runtime and the file of the session's rules"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			errOut := cmd.ErrOrStderr()
-			timer := time.AfterFunc(codex.GuardDeadline, func() {
-				fmt.Fprintln(errOut, textGuardLate)
-				os.Exit(exitRefused)
-			})
-			defer timer.Stop()
-			if err := checkCall(args[0], args[1], cmd.InOrStdin()); err != nil {
-				fmt.Fprintln(errOut, err)
+			guard, err := homeGuardOf(args[0])
+			if err == nil {
+				err = checkInTime(guard, args[1], cmd.InOrStdin())
+			}
+			if err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), err)
 				return reported(&exitError{code: exitRefused})
 			}
 			return nil
@@ -57,13 +54,21 @@ func newSessionGuard() *cobra.Command {
 	}
 }
 
-// checkCall is the refusal of the call that in has, on the runtime name, with the rules in
-// the file at path; nil when it may run.
-func checkCall(name, path string, in io.Reader) error {
-	guard, err := homeGuardOf(name)
-	if err != nil {
+// checkInTime is [checkCall], or the refusal textGuardLate after [render.HomeGuard.Deadline].
+func checkInTime(guard render.HomeGuard, path string, in io.Reader) error {
+	done := make(chan error, 1)
+	go func() { done <- checkCall(guard, path, in) }()
+	select {
+	case err := <-done:
 		return err
+	case <-time.After(guard.Deadline()):
+		return errors.New(textGuardLate)
 	}
+}
+
+// checkCall is the refusal by guard of the call that in has, with the rules in the file at
+// path; nil when it may run.
+func checkCall(guard render.HomeGuard, path string, in io.Reader) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err

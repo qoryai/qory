@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/qoryai/qory/internal/sessionguard"
 )
@@ -33,6 +34,9 @@ type HomeGuard interface {
 	// Call returns the refusal of call, the hook's input as the runtime writes it, nil when
 	// rules let it run.
 	Call(rules sessionguard.Rules, call []byte) error
+	// Deadline is how long qory may take for a call, before the runtime ends the hook. qory
+	// refuses the call after it.
+	Deadline() time.Duration
 	// Prove runs program, the runtime's program in the session's container with the session's
 	// arguments args, and returns an error, with the fix first, unless it asked qory about
 	// each kind of call that the limits are about and refused what qory refused. It knows no

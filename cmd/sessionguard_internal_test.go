@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/forager/session"
 
@@ -56,6 +58,30 @@ func TestSessionGuardEndsWithARefusalForWhatItCannotCheck(t *testing.T) {
 				t.Errorf("exit %d, %q, %q, want 2 and %q", ExitCode(err), out.String(), errOut.String(), c.want)
 			}
 		})
+	}
+}
+
+// lateGuard is a guard with a short deadline.
+type lateGuard struct{ render.HomeGuard }
+
+func (lateGuard) Deadline() time.Duration { return 10 * time.Millisecond }
+
+// TestSessionGuardRefusesACallThatItDoesNotCheckInTime: a call that never comes to its end is
+// refused at the deadline of the guard, which is before the end of the hook on Codex.
+func TestSessionGuardRefusesACallThatItDoesNotCheckInTime(t *testing.T) {
+	rules := filepath.Join(t.TempDir(), "rules.json")
+	writeFor(t, rules, "{}")
+	guard, err := homeGuardOf("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := guard.Deadline(); d <= 0 || d >= 20*time.Second {
+		t.Errorf("the deadline is %v, want one before the 20 seconds of the hook", d)
+	}
+	in, w := io.Pipe()
+	defer w.Close()
+	if err := checkInTime(lateGuard{guard}, rules, in); err == nil || err.Error() != textGuardLate {
+		t.Errorf("got %v, want %q", err, textGuardLate)
 	}
 }
 
