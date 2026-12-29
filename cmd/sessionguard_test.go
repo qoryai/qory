@@ -1,7 +1,9 @@
 package cmd_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,23 +13,26 @@ import (
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/sessionguard"
 )
 
 // seenGuard is what a join saw of the guard of its session: the rules and requirements.toml
-// of the folder bound at /etc/codex, nil and "" for none, and the arguments and the fixed
-// variables of the session.
+// of the folder bound at /etc/codex, nil and "" for none, the arguments and the fixed
+// variables of the session, and whether it starts after the test run of its limits.
 type seenGuard struct {
 	rules        *sessionguard.Rules
 	requirements string
 	args, fixed  []string
+	tested       bool
 }
 
 // sawGuard reads the guard that spec mounts, while the join runs.
 func sawGuard(t *testing.T, spec session.SessionSpec) seenGuard {
 	t.Helper()
 	seen := seenGuard{args: spec.Args, fixed: spec.LaunchFixed}
+	seen.tested = spec.Command == wall.HelperPath && len(spec.Args) > 4 && slices.Equal(spec.Args[:3], []string{"limited-session", "codex", "--"})
 	for _, m := range spec.Mounts {
 		if m.Target != "/etc/codex" {
 			continue
@@ -47,7 +52,7 @@ func sawGuard(t *testing.T, spec session.SessionSpec) seenGuard {
 }
 
 // checkGuarded fails the test unless the session of seen has a guard, or none, as want says:
-// its rules, the hook of requirements.toml, --strict-config once and ZDOTDIR.
+// its rules, the hook of requirements.toml, --strict-config once, ZDOTDIR and the test run.
 func checkGuarded(t *testing.T, name string, seen seenGuard, want bool) {
 	t.Helper()
 	strict := 0
@@ -56,9 +61,9 @@ func checkGuarded(t *testing.T, name string, seen seenGuard, want bool) {
 			strict++
 		}
 	}
-	got := []bool{seen.rules != nil, strings.Contains(seen.requirements, "session-guard codex /etc/codex/qory-guard.json"), strict == 1, slices.Contains(seen.fixed, "ZDOTDIR=/etc/codex")}
-	if !reflect.DeepEqual(got, []bool{want, want, want, want}) || !want && strict != 0 {
-		t.Errorf("%s: rules, hook, --strict-config and ZDOTDIR are %v, want each %v; arguments %q", name, got, want, seen.args)
+	got := []bool{seen.rules != nil, strings.Contains(seen.requirements, "session-guard codex /etc/codex/qory-guard.json"), strict == 1, slices.Contains(seen.fixed, "ZDOTDIR=/etc/codex"), seen.tested}
+	if !reflect.DeepEqual(got, []bool{want, want, want, want, want}) || !want && strict != 0 {
+		t.Errorf("%s: rules, hook, --strict-config, ZDOTDIR and the test run are %v, want each %v; arguments %q", name, got, want, seen.args)
 	}
 }
 
@@ -115,6 +120,23 @@ func TestEachSessionOfACodexRunHasItsOwnGuard(t *testing.T) {
 	}
 }
 
+// TestAContinuedReviewOnCodexHasItsGuard is a run on Codex that starts at a review, whose home
+// qory makes once before it knows the review: the review has its guard, and the session that
+// writes after it has none.
+func TestAContinuedReviewOnCodexHasItsGuard(t *testing.T) {
+	l := &liveLedger{}
+	r, joins, p := reviewRunWith(t, reviewCfg{setup: startsOnCodex, green: true, paused: 2, findings: l.get, postFindings: l.post},
+		onCodex(answerFor(2, "review-changes")), onCodex(answerFor(2, "hello")))
+	pausedInReview(t, r, joins, p)
+	var seen []seenGuard
+	r, _ = continueAtReview(t, p, func(spec session.SessionSpec) { seen = append(seen, sawGuard(t, spec)) })
+	if len(seen) != 2 {
+		t.Fatalf("%d joins, want the review and a writing session\n%s", len(seen), r.out)
+	}
+	checkGuarded(t, "the continued review", seen[0], true)
+	checkGuarded(t, "the session after it", seen[1], false)
+}
+
 // TestACodexSessionThatWritesTheLockedChecksHasItsGuard is the run of
 // [TestASessionThatWritesTheLockedChecksGetsTheWallsSettings] on Codex: the session writes in
 // the checkout and in the artifact folder, in no git folder, and runs the commands of the
@@ -162,4 +184,34 @@ func TestACodexSessionThatWritesTheLockedChecksHasItsGuard(t *testing.T) {
 			t.Errorf("an edit of %s is allowed", p)
 		}
 	}
+}
+
+// TestAGuardFollowsTheWorkflowThatStartsAfterATestedMerge is a run on Codex that pushes
+// nothing and whose base moved: qory tests its merge commit, for which it makes the home of
+// the workflow hello, and the answer to the first request then starts the workflow that writes
+// the locked checks. That session has its guard.
+func TestAGuardFollowsTheWorkflowThatStartsAfterATestedMerge(t *testing.T) {
+	const skill = "---\nname: workflow-%s\ndescription: Work.\n---\n\nWork.\n"
+	p, _ := sharedPushRepoWith(t, map[string]string{
+		"modules/hello/skills/workflow-other/SKILL.md":  fmt.Sprintf(skill, "other"),
+		"modules/hello/skills/workflow-verify/SKILL.md": fmt.Sprintf(skill, "verify"),
+	}, map[string]any{
+		"hello": map[string]any{"access": "write-no-push"}, "other": map[string]any{"access": "write-no-push"},
+		"verify": map[string]any{"access": "write-no-push", "before_session": map[string]any{
+			"artifact": "check-lock", "member": "step_manifest", "pinned_by": map[string]any{"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "other"}},
+	})
+	p.noOutput = true
+	startsOnCodex(p)
+	suiteServed(t, p, nil)
+	tests := 0
+	suiteAfter(t, func() string { return p.h.runDir }, suiteEnd{}, func(session.AfterSpec) { tests++ })
+	moveMain(t, p, map[string]string{"base.txt": "base\n"})
+	p.sessionZero = func(context.Context, []byte) ([]byte, error) { return []byte(onCodex(firstAnswer("other"))), nil }
+	var seen []seenGuard
+	p.mountsOf = func(spec session.SessionSpec) { seen = append(seen, sawGuard(t, spec)) }
+	r := p.run(t, nil, numbered())
+	if len(seen) != 1 || tests == 0 {
+		t.Fatalf("%d joins after %d tests, want 1 after the tests of the merge\n%s", len(seen), tests, r.out)
+	}
+	checkGuarded(t, "the check writer", seen[0], true)
 }
