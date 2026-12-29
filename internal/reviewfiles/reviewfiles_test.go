@@ -238,21 +238,21 @@ func TestReadFileKeepsToItsLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, bad := call(t, root, "read_file", map[string]any{"path": "long.txt"})
-	if bad || len(text) > MaxReadBytes {
+	if bad || len(text) > MaxTextBytes {
 		t.Fatalf("a long file: %v, %d bytes", bad, len(text))
 	}
 	last := text[strings.LastIndex(strings.TrimSuffix(text, "\n"), "\n")+1:]
-	if !strings.HasPrefix(last, fmt.Sprintf("[cut at %d bytes: read on with start_line ", MaxReadBytes)) {
+	if !strings.HasPrefix(last, fmt.Sprintf("[cut at %d bytes: read on with start_line ", MaxTextBytes)) {
 		t.Errorf("the last line is %q", last)
 	}
 }
 
 // TestReadFileReturnsAtMostTheLimit is the edge of read_file's limit: a line of exactly
-// MaxReadBytes with its number is returned whole, and one byte more is cut to at most
-// MaxReadBytes with the note of the cut.
+// MaxTextBytes with its number is returned whole, and one byte more is cut to at most
+// MaxTextBytes with the note of the cut.
 func TestReadFileReturnsAtMostTheLimit(t *testing.T) {
 	root := copyRoot(t)
-	line := strings.Repeat("x", MaxReadBytes-len("1\t\n"))
+	line := strings.Repeat("x", MaxTextBytes-len("1\t\n"))
 	for name, text := range map[string]string{"edge.txt": line + "\n", "over.txt": line + "x\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
@@ -260,12 +260,12 @@ func TestReadFileReturnsAtMostTheLimit(t *testing.T) {
 	}
 	text, bad := call(t, root, "read_file", map[string]any{"path": "edge.txt"})
 	if bad || text != "1\t"+line+"\n" {
-		t.Errorf("a read of %d bytes: %v, %d bytes", MaxReadBytes, bad, len(text))
+		t.Errorf("a read of %d bytes: %v, %d bytes", MaxTextBytes, bad, len(text))
 	}
 	text, bad = call(t, root, "read_file", map[string]any{"path": "over.txt"})
-	note := fmt.Sprintf("[cut at %d bytes: read on with start_line 2]\n", MaxReadBytes)
-	if bad || len(text) > MaxReadBytes || !strings.HasSuffix(text, note) || !strings.HasPrefix(text, "1\txxx") {
-		t.Errorf("a read of %d bytes: %v, %d bytes, ending %q", MaxReadBytes+1, bad, len(text), text[max(0, len(text)-80):])
+	note := fmt.Sprintf("[cut at %d bytes: read on with start_line 2]\n", MaxTextBytes)
+	if bad || len(text) > MaxTextBytes || !strings.HasSuffix(text, note) || !strings.HasPrefix(text, "1\txxx") {
+		t.Errorf("a read of %d bytes: %v, %d bytes, ending %q", MaxTextBytes+1, bad, len(text), text[max(0, len(text)-80):])
 	}
 }
 
@@ -368,7 +368,7 @@ func TestAGlobTakesTheFilesThatRipgrepTakes(t *testing.T) {
 func TestSearchInFilesKeepsToItsLimit(t *testing.T) {
 	root := t.TempDir()
 	long := strings.Repeat("y", MaxMatchText+10)
-	if err := os.WriteFile(filepath.Join(root, "many.txt"), []byte(strings.Repeat("hit "+long+"\n", MaxMatches+5)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "many.txt"), []byte("hit "+long+"\n"+strings.Repeat("hit\n", MaxMatches+5)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "hit"})
@@ -378,6 +378,24 @@ func TestSearchInFilesKeepsToItsLimit(t *testing.T) {
 	}
 	if want := root + "/many.txt:1:" + string([]rune("hit " + long)[:MaxMatchText]) + "…"; lines[0] != want {
 		t.Errorf("the first line has %d characters", len(lines[0]))
+	}
+}
+
+// TestAListAndASearchKeepToTheLimitOfText: a text of few long lines is cut too, before a
+// runtime cuts it, and its last line says so.
+func TestAListAndASearchKeepToTheLimitOfText(t *testing.T) {
+	root := t.TempDir()
+	for n := range 400 {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("%d-%s", n, strings.Repeat("x", 200))), []byte("hit "+strings.Repeat("y", MaxMatchText)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for tool, args := range map[string]map[string]any{"list_directory": {"path": "."}, "search_in_files": {"pattern": "hit"}} {
+		text, bad := call(t, root, tool, args)
+		lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+		if bad || len(text) > MaxTextBytes || len(text) < MaxTextBytes/2 || !strings.HasPrefix(lines[len(lines)-1], fmt.Sprintf("[cut at %d ", len(lines)-1)) {
+			t.Errorf("%s: %d bytes in %d lines, the last %q", tool, len(text), len(lines), lines[len(lines)-1])
+		}
 	}
 }
 

@@ -46,14 +46,17 @@ var ToolNames = []string{ReadFile, ListDirectory, SearchInFiles}
 const (
 	// MaxFileBytes is the largest file that read_file reads and search_in_files searches.
 	MaxFileBytes = 8 << 20
-	// MaxReadBytes is the most bytes of text that one read_file returns.
-	MaxReadBytes = 256 << 10
+	// MaxTextBytes is the most bytes of text that one call returns: Codex cuts the middle out
+	// of a longer output, at about 40 KB, with the line that says how to read on.
+	MaxTextBytes = 32 << 10
 	// MaxEntries is the most entries that one list_directory returns.
 	MaxEntries = 2000
 	// MaxMatches is the most lines that one search_in_files returns.
 	MaxMatches = 200
 	// MaxMatchText is the most characters of a matching line that search_in_files returns.
 	MaxMatchText = 500
+	// noteBytes is the room that a list or a search leaves for the note of a cut.
+	noteBytes = 100
 	// binaryProbe is how many bytes from a file's start a NUL marks it as no text.
 	binaryProbe = 8000
 )
@@ -112,7 +115,7 @@ func tools() []mcpserver.Tool {
 			Name: ReadFile,
 			Description: fmt.Sprintf("Read a text file, each line with its number and a tab before it. "+
 				"start_line and end_line select lines, from 1. A file over %d bytes is not read, and one read returns at most %d bytes.",
-				MaxFileBytes, MaxReadBytes),
+				MaxFileBytes, MaxTextBytes),
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"path"},
@@ -127,7 +130,7 @@ func tools() []mcpserver.Tool {
 		},
 		{
 			Name:        ListDirectory,
-			Description: fmt.Sprintf("List a folder: one entry per line, marked [file] or [directory], at most %d.", MaxEntries),
+			Description: fmt.Sprintf("List a folder: one entry per line, marked [file] or [directory], at most %d entries and %d bytes.", MaxEntries, MaxTextBytes),
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"path"},
@@ -141,7 +144,7 @@ func tools() []mcpserver.Tool {
 		{
 			Name: SearchInFiles,
 			Description: fmt.Sprintf("Search text files for a pattern, an RE2 regular expression; a pattern "+
-				"that is no valid expression is searched as literal text. Returns path:line:text, at most %d lines.", MaxMatches),
+				"that is no valid expression is searched as literal text. Returns path:line:text, at most %d lines and %d bytes.", MaxMatches, MaxTextBytes),
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"pattern"},
@@ -376,15 +379,15 @@ func (s *server) readFile(p string, start, end *int) (string, error) {
 		rows = append(rows, row)
 		size += len(row)
 	}
-	if size <= MaxReadBytes {
+	if size <= MaxTextBytes {
 		return strings.Join(rows, ""), nil
 	}
-	// The rows and the note of the cut make at most MaxReadBytes: the room for the rows
+	// The rows and the note of the cut make at most MaxTextBytes: the room for the rows
 	// leaves space for a note with the largest line number.
 	note := func(n int) string {
-		return fmt.Sprintf("[cut at %d bytes: read on with start_line %d]\n", MaxReadBytes, n)
+		return fmt.Sprintf("[cut at %d bytes: read on with start_line %d]\n", MaxTextBytes, n)
 	}
-	room := MaxReadBytes - len(note(math.MaxInt64))
+	room := MaxTextBytes - len(note(math.MaxInt64))
 	var b strings.Builder
 	for i, row := range rows {
 		n := first + i
@@ -425,10 +428,6 @@ func (s *server) listDirectory(p string) (string, error) {
 	}
 	var b strings.Builder
 	for i, e := range entries {
-		if i == MaxEntries {
-			fmt.Fprintf(&b, "[cut at %d entries: the folder has %d]\n", MaxEntries, len(entries))
-			break
-		}
 		mark := "[other]"
 		switch {
 		case e.Type()&fs.ModeSymlink != 0:
@@ -441,6 +440,10 @@ func (s *server) listDirectory(p string) (string, error) {
 		name := e.Name()
 		if strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			name = strconv.Quote(name)
+		}
+		if i == MaxEntries || b.Len()+len(mark+name) > MaxTextBytes-noteBytes {
+			fmt.Fprintf(&b, "[cut at %d entries: the folder has %d]\n", i, len(entries))
+			break
 		}
 		b.WriteString(mark + " " + name + "\n")
 	}
@@ -503,7 +506,7 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 }
 
 // search writes the lines below f that match re to b, and adds their count to matches. It
-// reports whether it stopped at [MaxMatches].
+// reports whether it stopped at [MaxMatches] or [MaxTextBytes].
 func (s *server) search(b *strings.Builder, matches *int, f file, re *regexp.Regexp, takes func(string) bool) (cut bool, err error) {
 	files := f.root.FS()
 	err = fs.WalkDir(files, f.rel, func(p string, d fs.DirEntry, err error) error {
@@ -525,17 +528,18 @@ func (s *server) search(b *strings.Builder, matches *int, f file, re *regexp.Reg
 			if !re.MatchString(line) {
 				continue
 			}
-			if *matches == MaxMatches {
-				fmt.Fprintf(b, "[cut at %d lines: give a narrower pattern, path or glob]\n", MaxMatches)
-				cut = true
-				return fs.SkipAll
-			}
-			*matches++
 			line = strings.TrimSuffix(line, "\r")
 			if utf8.RuneCountInString(line) > MaxMatchText {
 				line = string([]rune(line)[:MaxMatchText]) + "…"
 			}
-			fmt.Fprintf(b, "%s:%d:%s\n", filepath.Join(f.dir, p), n+1, line)
+			line = fmt.Sprintf("%s:%d:%s\n", filepath.Join(f.dir, p), n+1, line)
+			if *matches == MaxMatches || b.Len()+len(line) > MaxTextBytes-noteBytes {
+				fmt.Fprintf(b, "[cut at %d lines: give a narrower pattern, path or glob]\n", *matches)
+				cut = true
+				return fs.SkipAll
+			}
+			*matches++
+			b.WriteString(line)
 		}
 		return nil
 	})
