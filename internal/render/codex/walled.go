@@ -100,10 +100,10 @@ func (codex) WriteWalledHome(dir, files string, run render.WalledRun) ([]render.
 // run.Read as [ReadRulesName], in place of any file of that name in dir's rules; for any
 // other access, rules/ is the copy alone. It also writes the folder [SystemDir], and one
 // more for each further folder of run.System, mode 0755, with the hooks of dir's
-// hooks.json and config.toml in its hooks.json, mode 0644, see [WalledHooks]. With run.Guard, that folder also gets
-// [guardFiles], config.toml the settings of [guardConfig], and each PreToolUse hook the form of
-// [keepInput]. It fails,
-// and writes nothing, when run.System is empty. A mount with a target may share no path
+// hooks.json and config.toml in its hooks.json, mode 0644, see [WalledHooks]. With
+// run.Guard, that folder also gets [guardFiles], config.toml the settings of [guardConfig],
+// each PreToolUse hook the form of [keepInput], and no reviewer the shell, see
+// [withoutShell]. It fails, and writes nothing, when run.System is empty. A mount with a target may share no path
 // on this machine with another mount, so nothing is bound from dir itself, which the run
 // mounts as the harness home. The skills are a copy outside the harness home, so the
 // harness finds no home in the folders above them: WriteWalledHome also writes
@@ -218,6 +218,11 @@ func WriteWalledHome(dir, files string, run render.WalledRun) ([]render.Bound, e
 		return nil, err
 	}
 	if run.Guard != nil {
+		for _, name := range run.Guard.Reviewers {
+			if err := withoutShell(filepath.Join(files, "agents", name+".toml")); err != nil {
+				return nil, err
+			}
+		}
 		if hooks, err = keepInput(hooks); err != nil {
 			return nil, err
 		}

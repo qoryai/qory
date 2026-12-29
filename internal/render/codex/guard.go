@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -239,6 +240,29 @@ func guardConfig(config []byte, rules sessionguard.Rules) ([]byte, error) {
 	m["mcp_servers"] = servers
 	m["approval_policy"] = "never"
 	return render.EncodeTOML(m)
+}
+
+// withoutShell turns the shell off in the agent file at p, that of a reviewer, which reads
+// files with qory_review. A reviewer that the home does not have is passed over.
+func withoutShell(p string) error {
+	role := map[string]any{}
+	switch _, err := toml.DecodeFile(p, &role); {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	}
+	features, _ := role["features"].(map[string]any)
+	if features == nil {
+		features = map[string]any{}
+	}
+	features["shell_tool"] = false
+	role["features"] = features
+	data, err := render.EncodeTOML(role)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, data, 0o644)
 }
 
 // guardFiles are the files of a limited session in the folder system of the wall, by name.

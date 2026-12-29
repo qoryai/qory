@@ -126,7 +126,10 @@ func checkCall(t *testing.T, dir string, call map[string]any, want string) {
 func guardedHome(t *testing.T, config, hooks string, rules *sessionguard.Rules) (string, error) {
 	t.Helper()
 	dir, files := t.TempDir(), filepath.Join(t.TempDir(), "fixed")
-	for name, text := range map[string]string{"config.toml": config, "hooks.json": hooks} {
+	if err := os.Mkdir(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"config.toml": config, "hooks.json": hooks, "agents/reader.toml": "name = \"reader\"\n", "agents/other.toml": "name = \"other\"\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +141,8 @@ func guardedHome(t *testing.T, config, hooks string, rules *sessionguard.Rules) 
 // TestTheHomeOfALimitedSession: requirements.toml has the hook for every tool, which
 // refuses when it fails, and keeps hooks on, other hooks out and unified_exec_tty off; the
 // rules are beside it; config.toml requires the file server, in place of a server of that
-// name, and asks no person. A session with no limits gets none of it.
+// name, and asks no person; and the reviewer has no shell. A session with no limits gets
+// none of it, and its reviewer keeps the shell, as an agent hook that runs as one needs.
 func TestTheHomeOfALimitedSession(t *testing.T) {
 	rules := limits("/workspace")
 	config := composed + "\n[mcp_servers.qory_review]\n  command = \"/bin/other\"\n"
@@ -195,11 +199,17 @@ func TestTheHomeOfALimitedSession(t *testing.T) {
 		!slices.Equal(server.Args, []string{"review-files", "--exclude", ".env*", "/workspace"}) {
 		t.Errorf("config.toml: %+v", c)
 	}
+	if reader, other := read("agents/reader.toml"), read("agents/other.toml"); !strings.Contains(reader, "shell_tool = false") || !strings.Contains(reader, `name = "reader"`) || strings.Contains(other, "shell_tool") {
+		t.Errorf("the reviewer:\n%s\nthe other agent:\n%s", reader, other)
+	}
 	if files, err = guardedHome(t, composed, "{}", nil); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(files, "etc-codex")); err != nil || len(entries) != 1 {
 		t.Errorf("a session with no limits has %v, %v, want hooks.json alone", entries, err)
+	}
+	if text := read("agents/reader.toml"); strings.Contains(text, "shell_tool") {
+		t.Errorf("the reviewer of a session with no limits has no shell:\n%s", text)
 	}
 	if text := read("config.toml"); strings.Contains(text, "qory_review") || strings.Contains(text, "approval_policy") {
 		t.Errorf("a session with no limits has the settings of one:\n%s", text)

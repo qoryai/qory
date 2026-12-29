@@ -251,8 +251,8 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 // roleOf is the table of agents/<name>.toml for e, a composed agent: its name, its
 // description, its body as developer_instructions, the model and effort of its tier when
 // the tier has a map, and features.shell_tool = false when it declares no tool that needs
-// the shell, see [keepsShell], and for a reviewer of a review session, which reads files with
-// qory_review, see [guardServer].
+// the shell, see [keepsShell]. A reviewer keeps it here, since an agent hook can run as one,
+// and loses it in the home of a limited session, see [withoutShell].
 func roleOf(res *compose.Result, e compose.Entry) (map[string]any, error) {
 	doc, err := render.ReadDocument(res, render.Bare, e)
 	if err != nil {
@@ -273,12 +273,11 @@ func roleOf(res *compose.Result, e compose.Entry) (map[string]any, error) {
 			role[effortKey] = t.Effort
 		}
 	}
-	reviewer := render.IsReviewAgent(res, e)
-	if reviewer {
+	if render.IsReviewAgent(res, e) {
 		// The hook of a limited session knows a reviewer by this name, see [sessionguard.Rules].
 		role["name"] = e.Name
 	}
-	if reviewer || !keepsShell(doc.Front) {
+	if !keepsShell(doc.Front) {
 		role["features"] = map[string]any{"shell_tool": false}
 	}
 	return role, nil
