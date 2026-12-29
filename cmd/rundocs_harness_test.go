@@ -1047,8 +1047,8 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 		{"a base that extends another stack", codeHarness{stack: func(s string) string {
 			return s + "extends: {git: \"" + toolsURL + "\", ref: " + toolsRef + ", path: secret-folder-3}\n"
 		}}, workspaceHarness + ": Only the harness section of a checkout's qory.yaml or harness.yaml extends a stack.\n  extends is in qory-stack.yaml in " + workspaceBase},
-		{"the documents' base by its export", web(codeHarness{}), "It is at line 20 of qory-stack.yaml in " + workspaceBase + "; the code is used"},
-		{"the checkout's base by its export", web(codeHarness{checkout: true}), "It is at line 20 of qory-stack.yaml in " + checkoutBase + "; the code is used"},
+		{"the documents' base by its export", web(codeHarness{}), "It is at line 22 of qory-stack.yaml in " + workspaceBase + "; the code is used"},
+		{"the checkout's base by its export", web(codeHarness{checkout: true}), "It is at line 22 of qory-stack.yaml in " + checkoutBase + "; the code is used"},
 		{"an exported module with a manifest qory cannot read", tools("secret-folder-8", map[string]string{"qory-module.yaml": "name: [\n", "AGENTS.md": "# Tools\n"}),
 			workspaceHarness + ": Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module tools; the code is used"},
 		{"an exported module without a manifest", tools("secret-folder-8", map[string]string{"AGENTS.md": "# Tools\n"}),

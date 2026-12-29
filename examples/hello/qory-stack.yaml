@@ -9,6 +9,8 @@ name: hello
 # A harness section may extend this stack, as a Qory Apiary test run's does. The block
 # lists nothing, so a module that the extending section adds may ship nothing.
 extending: {}
+# Codex behind a wall loads only the skills in this list.
+allowed_skills: [workflow-hello, greet]
 modules:
   - name: hello
     source: {path: modules/hello}

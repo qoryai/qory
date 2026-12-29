@@ -82,25 +82,33 @@ func agent(tools string) string {
 	return front
 }
 
-// TestARoleWithoutAShellToolGetsNoShell composes agents that list tools without a shell,
-// with a shell, and with no tools key. Only the first kind gets [features] shell_tool =
-// false; a Bash rule such as Bash(git:*) and PowerShell count as a shell.
-func TestARoleWithoutAShellToolGetsNoShell(t *testing.T) {
+// TestARoleWithNoToolThatNeedsTheShellGetsNoShell composes agents that list a shell, a tool
+// that reads files, neither, and no tools key. Only an agent whose list has neither gets
+// [features] shell_tool = false; a rule such as Bash(git:*) or Read(./x) counts as its tool.
+func TestARoleWithNoToolThatNeedsTheShellGetsNoShell(t *testing.T) {
 	cases := []struct {
 		name  string
 		tools string
 		off   bool
 	}{
-		{"no-shell-list", "tools: [Read, Grep]\n", true},
-		{"no-shell-string", "tools: Read, Grep\n", true},
+		{"web-list", "tools: [WebFetch]\n", true},
+		{"edit-string", "tools: Edit, Write\n", true},
 		{"empty-list", "tools: []\n", true},
-		{"bash-list", "tools: [Read, Bash]\n", false},
-		{"bash-string", "tools: Read, Bash\n", false},
-		{"bash-rule", "tools: [Read, \"Bash(git:*)\"]\n", false},
-		{"bash-rule-space", "tools: [Read, \"Bash (git *)\"]\n", false},
-		{"bash-padded-string", "tools: Read,  Bash  ,Grep\n", false},
-		{"bash-padded-list", "tools: [Read, \" Bash \"]\n", false},
+		{"read-list", "tools: [Read]\n", false},
+		{"read-string", "tools: WebFetch, Read\n", false},
+		{"read-rule", "tools: [\"Read(./x)\"]\n", false},
+		{"grep", "tools: [Grep]\n", false},
+		{"glob", "tools: [Glob]\n", false},
+		{"bash-list", "tools: [Edit, Bash]\n", false},
+		{"bash-string", "tools: Edit, Bash\n", false},
+		{"bash-rule", "tools: [Edit, \"Bash(git:*)\"]\n", false},
+		{"bash-rule-space", "tools: [Edit, \"Bash (git *)\"]\n", false},
+		{"bash-padded-string", "tools: Edit,  Bash  ,Write\n", false},
+		{"bash-padded-list", "tools: [Edit, \" Bash \"]\n", false},
 		{"powershell", "tools: [PowerShell]\n", false},
+		{"bash-disallowed", "tools: [Read, Bash]\ndisallowedTools: [Bash]\n", true},
+		{"bash-disallowed-alone", "disallowedTools: Edit, Bash\n", true},
+		{"edit-disallowed", "tools: [Read]\ndisallowedTools: [Edit]\n", false},
 		{"no-tools-key", "", false},
 		{"null-tools", "tools: ~\n", false},
 		{"empty-tools-value", "tools:\n", false},
@@ -395,12 +403,12 @@ func hookAgentConfig(t *testing.T, tools string) map[string]any {
 // TestAHookHomesConfigRunsAsTheAgent builds the home of a session that runs as the agent
 // reviewer: config.toml has reviewer's body as developer_instructions, its tier's model
 // and effort at the top level, and features.shell_tool = false beside unified_exec_tty
-// only when reviewer lists no shell tool.
+// only when reviewer lists no tool that needs the shell.
 func TestAHookHomesConfigRunsAsTheAgent(t *testing.T) {
 	for _, c := range []struct {
 		tools string
 		shell bool
-	}{{"tools: [Read, Grep]\n", false}, {"tools: [Read, Bash]\n", true}} {
+	}{{"tools: [WebFetch]\n", false}, {"tools: [Read, Grep]\n", true}} {
 		m := hookAgentConfig(t, c.tools)
 		for key, want := range map[string]any{"developer_instructions": "Review the change.", "model": "example-mid-model", "model_reasoning_effort": "medium"} {
 			if m[key] != want {

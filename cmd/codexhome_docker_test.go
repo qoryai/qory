@@ -60,18 +60,18 @@ if mv /etc/codex /etc/codex-moved 2>/dev/null; then echo "stub: renamed /etc/cod
 const imageEtcCodex = "RUN mkdir -p /etc/codex && echo 'model = \"image\"' > /etc/codex/config.toml && echo '' > /etc/codex/requirements.toml\n"
 
 // TestARealWalledCodexReadRunHasItsHomeBound is a walled Codex run from a run code that
-// only reads, behind a real wall on this machine's engine, with a stub of Codex in the
-// image. Codex sees CODEX_HOME at /var/lib/qory-codex-home and the prompt mentions the
-// skill by its path there; a write into each file and folder that the run binds
-// read-only fails, and so do a move and a removal of each; a write of a session file in the
-// home passes; the home has the harness's skill, the read run's read-access.rules, and a
-// config.toml that marks a project untrusted. The image has a folder /etc/codex, and the
-// agent sees qory's folder there in its place: hooks.json and none of the image's files,
-// and a write, a rename and a replacement of hooks.json fail, as do a new file and a
-// rename of the folder. qory-harness-home in the home is a regular file of one line, the
-// value of the session's QORY_HARNESS_HOME, and the session cannot write, move, remove or
-// replace it. The run's folder is gone once the run ends. It runs only with
-// QORY_TEST_DOCKER=1 and docker on the PATH.
+// only reads, of the hello example as it is, behind a real wall on this machine's engine,
+// with a stub of Codex in the image. Codex sees CODEX_HOME at /var/lib/qory-codex-home
+// and the prompt mentions the skill by its path there; a write into each file and folder
+// that the run binds read-only fails, and so do a move and a removal of each; a write of
+// a session file in the home passes; the home has the harness's skill, the read run's
+// read-access.rules, and a config.toml that marks a project untrusted. The image has a
+// folder /etc/codex, and the agent sees qory's folder there in its place: hooks.json and
+// none of the image's files, and a write, a rename and a replacement of hooks.json fail,
+// as do a new file and a rename of the folder. qory-harness-home in the home is a regular
+// file of one line, the value of the session's QORY_HARNESS_HOME, and the session cannot
+// write, move, remove or replace it. The run's folder is gone once the run ends. It runs
+// only with QORY_TEST_DOCKER=1 and docker on the PATH.
 func TestARealWalledCodexReadRunHasItsHomeBound(t *testing.T) {
 	if os.Getenv("QORY_TEST_DOCKER") != "1" {
 		t.Skip("QORY_TEST_DOCKER=1 runs it")
@@ -83,16 +83,14 @@ func TestARealWalledCodexReadRunHasItsHomeBound(t *testing.T) {
 	atGateway(t)
 	codeReal = true
 	t.Cleanup(func() { codeReal = false })
-	r := runFromCodeLinks(t, func(string) []string {
+	r := runFromCodeWith(t, func(string) []string {
 		machineConfig(t, "harness:\n  launch:\n    codex:\n      command: /usr/local/bin/codex\n")
 		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
 			"wall:\n  adapter: docker\n  helper: "+helper+"\n  user: \"1000:1000\"\n  image: "+image+"\n")
 		return nil
 	}, []string{"--home", filepath.Join(tempDir(t), "home")}, declares("read"), func(d map[string]any) {
 		d["run_settings"] = map[string]any{"runtime": "codex"}
-	}, map[string]string{
-		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
-	}, nil)
+	})
 	if !r.joined || r.err != nil {
 		record, _ := os.ReadFile(filepath.Join(r.open.RunsDir, r.open.RunID, "session.jsonl"))
 		t.Fatalf("%v (exit %d), want the join and exit 0\n%s\n%s", r.err, cmd.ExitCode(r.err), r.out, record)

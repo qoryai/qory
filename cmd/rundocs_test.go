@@ -424,7 +424,7 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 // document that extends the stack examples/hello at a commit, the workflow hello and a
 // model: qory composes the fetched harness with the model, prints which workflow of
 // which harness starts, and starts the
-// command hello, by the name Claude Code registers it under, with the path of
+// skill workflow-hello, by the name Claude Code registers it under, with the path of
 // inputs.json, which contains the documents' inputs as they came and the member qory that
 // qory adds, with the run's id and no harness extensions, mode 0600 in a folder
 // of mode 0700, which the agent may read and qory removes once the run ends. The
@@ -448,7 +448,7 @@ func TestARunCodeStartsItsWorkflow(t *testing.T) {
 	if r.inputDir == "" {
 		t.Fatalf("no --add-dir in %q", r.spec.Args)
 	}
-	tail := []string{"--output-format", "stream-json", "--verbose", "--add-dir", r.inputDir, "-p", "/harness:hello " + filepath.Join(r.inputDir, "inputs.json")}
+	tail := []string{"--output-format", "stream-json", "--verbose", "--add-dir", r.inputDir, "-p", "/harness:workflow-hello " + filepath.Join(r.inputDir, "inputs.json")}
 	if got := r.spec.Args[len(r.spec.Args)-len(tail):]; !slices.Equal(got, tail) {
 		t.Errorf("the arguments end %q, want %q\n%q", got, tail, r.spec.Args)
 	}
@@ -504,7 +504,7 @@ func TestARunCodeOfAnySubjectStartsItsWorkflow(t *testing.T) {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
 			wants(t, r.out, "qory run: the run "+keyRunID+" starts the workflow hello of the workspace's harness on claude"+c.line+"\n")
-			if i := slices.Index(r.spec.Args, "-p"); i < 0 || i+1 >= len(r.spec.Args) || !strings.HasPrefix(r.spec.Args[i+1], "/harness:hello ") {
+			if i := slices.Index(r.spec.Args, "-p"); i < 0 || i+1 >= len(r.spec.Args) || !strings.HasPrefix(r.spec.Args[i+1], "/harness:workflow-hello ") {
 				t.Errorf("the session does not start the workflow hello: %q", r.spec.Args)
 			}
 		})
