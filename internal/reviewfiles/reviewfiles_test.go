@@ -269,6 +269,22 @@ func TestReadFileReturnsAtMostTheLimit(t *testing.T) {
 	}
 }
 
+// TestAResultFullOfQuotesFitsAsJSON: a read and a search of a file with a
+// quote in every second character stay below the output that Codex cuts, also as JSON.
+func TestAResultFullOfQuotesFitsAsJSON(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.json"), []byte(strings.Repeat(strings.Repeat(`"a":"b",`, 10)+"\n", 2000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for tool, args := range map[string]map[string]any{"read_file": {"path": "a.json"}, "search_in_files": {"pattern": "a"}} {
+		text, bad := call(t, root, tool, args)
+		data, err := json.Marshal(map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}})
+		if err != nil || bad || !strings.Contains(text, "[cut at ") || len(data) >= 40000 {
+			t.Errorf("%s: %v, %v, %d bytes of text, %d as JSON, want under 40000", tool, bad, err, len(text), len(data))
+		}
+	}
+}
+
 func TestListDirectory(t *testing.T) {
 	root := copyRoot(t)
 	text, bad := call(t, root, "list_directory", map[string]any{"path": "."})
@@ -407,7 +423,12 @@ func TestSearchNamesTheFilesThatItDoesNotSearch(t *testing.T) {
 }
 
 func TestSearchInFilesKeepsToItsLimit(t *testing.T) {
-	root := t.TempDir()
+	// A short path, so that the limit of lines comes before that of bytes.
+	root, err := os.MkdirTemp("/tmp", "qory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
 	long := strings.Repeat("y", MaxMatchText+10)
 	if err := os.WriteFile(filepath.Join(root, "many.txt"), []byte("hit "+long+"\n"+strings.Repeat("hit\n", MaxMatches+5)), 0o644); err != nil {
 		t.Fatal(err)

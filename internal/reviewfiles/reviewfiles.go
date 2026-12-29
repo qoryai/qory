@@ -47,8 +47,9 @@ const (
 	// MaxFileBytes is the largest file that read_file reads and search_in_files searches.
 	MaxFileBytes = 8 << 20
 	// MaxTextBytes is the most bytes of text that one call returns: Codex cuts the middle out
-	// of a longer output, at about 40 KB, with the line that says how to read on.
-	MaxTextBytes = 32 << 10
+	// of a longer output, at about 40 KB, with the line that says how to read on. A cell of
+	// code mode can print the result as JSON, which has one more byte for each quote.
+	MaxTextBytes = 24 << 10
 	// MaxEntries is the most entries that one list_directory returns.
 	MaxEntries = 2000
 	// MaxMatches is the most lines that one search_in_files returns.
