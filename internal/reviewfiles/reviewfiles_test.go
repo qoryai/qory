@@ -297,7 +297,7 @@ func TestSearchInFiles(t *testing.T) {
 	if bad || text != want {
 		t.Errorf("needle: %q", text)
 	}
-	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": `^func \w+\(\)`, "path": "src", "glob": "*.go"}); text != "src/lib/needle.go:4:func needle() {}\nsrc/main.go:3:func main() { needle() }\n" {
+	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": `^func \w+\(\)`, "path": "src", "glob": "*.go"}); text != below(root, "src/lib/needle.go:4:func needle() {}\nsrc/main.go:3:func main() { needle() }\n") {
 		t.Errorf("a regular expression with a glob: %q", text)
 	}
 	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "needle", "glob": "src/lib/*"}); text != below(root, "src/lib/needle.go:3:// needle is a needle.\nsrc/lib/needle.go:4:func needle() {}\n") {
