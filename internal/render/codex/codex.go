@@ -319,9 +319,13 @@ var shellTools = []string{"Bash", "PowerShell", "Read", "Grep", "Glob"}
 // keepsShell reports whether a role keeps Codex's shell tool. A role with no tools key
 // keeps it, since Claude Code gives an agent with no tools key every tool. A role whose
 // tools key lists tools keeps it only when a listed tool is in [shellTools], alone or
-// with a rule such as Bash(git:*). Codex has no setting for any other tool of a role, and
-// a role's file cannot set its sandbox.
+// with a rule such as Bash(git:*). A role whose disallowedTools key lists Bash loses it in
+// each case. Codex has no setting for any other tool of a role, and a role's file cannot
+// set its sandbox.
 func keepsShell(front map[string]any) bool {
+	if slices.Contains(module.ToolsOf(map[string]any{"tools": front["disallowedTools"]}), "Bash") {
+		return false
+	}
 	if v, ok := front["tools"]; !ok || v == nil {
 		return true
 	}

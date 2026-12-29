@@ -1015,9 +1015,9 @@ A Codex agent with no tier gets no model and no effort from its file.
 
 An agent's `tools` key limits what the agent can use on Claude Code. An agent with no `tools` key can use every tool.
 
-On Codex, qory writes `[features]` with `shell_tool = false` into the agent's file `agents/<name>.toml` when the agent has a `tools` key that lists none of `Read`, `Grep`, `Glob`, `Bash` and `PowerShell`. That agent has no shell. An agent with no `tools` key keeps the shell. Codex 0.149.0 or later reads this setting.
+On Codex, qory writes `[features]` with `shell_tool = false` into the agent's file `agents/<name>.toml` when the agent has a `tools` key that lists none of `Read`, `Grep`, `Glob`, `Bash` and `PowerShell`. That agent has no shell. An agent with no `tools` key keeps the shell. An agent whose `disallowedTools` key lists `Bash` has no shell either, so it reads no files on Codex. Codex 0.149.0 or later reads this setting.
 
-Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can also run commands on Codex. A rule such as `Read(./docs/**)` or `Bash(git:*)` does not limit it there. What limits the agent is the same as for the session that starts it: behind a wall, the container, the read-only checkout of a run that only reads, and the harness's hooks; without a wall, Codex's sandbox and the harness's hooks.
+Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can also run commands on Codex. A rule such as `Read(./docs/**)` or `Bash(git:*)` does not limit it there. What limits the agent is the same as for the session that starts it: behind a wall, the container, the read-only checkout of a run or an agent hook that only reads, and the harness's hooks; without a wall, Codex's sandbox and the harness's hooks.
 
 Codex has no setting for any other tool of an agent. An agent without `Write` or `Edit` in its `tools` key can still write files with Codex's `apply_patch` tool, because Codex cannot turn that tool off for one agent. An agent's file [cannot set the agent's sandbox](https://learn.chatgpt.com/docs/agent-configuration/subagents) either.
 

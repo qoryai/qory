@@ -1165,8 +1165,9 @@ release may change what an existing document does, and states it under Upgrading
 - On Codex, an agent whose `tools` key lists none of `Read`, `Grep`, `Glob`, `Bash` and
   `PowerShell` gets `[features]` `shell_tool = false` in its agent file, so it has no shell.
   Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can
-  also run commands there. An agent with no `tools` key keeps the shell. An agent without write tools can still write files through Codex's
-  `apply_patch` tool.
+  also run commands there. An agent with no `tools` key keeps the shell, and one whose
+  `disallowedTools` key lists `Bash` has none. An agent without write tools can still
+  write files through Codex's `apply_patch` tool.
 - A run of a work item works on the branch `qory/<work item id>`, at the head of the
   version of the target's artifact that its stage starts from. The harness still comes from
   `target_version`. A commit on the branch reaches a run's harness after you merge the

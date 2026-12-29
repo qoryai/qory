@@ -2986,8 +2986,8 @@ Per runtime, the files written into its directory:
   `developer_instructions`, with the tier as `model` and `model_reasoning_effort` in a
   home composed for codex alone, with `[features]` `shell_tool = false` when the agent's
   `tools` key lists none of `Read`, `Grep`, `Glob`, `Bash` and `PowerShell` (Codex reads
-  files through its shell; an agent with no `tools` key keeps the shell; Codex 0.149.0 or
-  later reads this setting), and for a launch the skills copied
+  files through its shell; an agent with no `tools` key keeps the shell), or when its
+  `disallowedTools` key lists `Bash` (Codex 0.149.0 or later reads this setting), and for a launch the skills copied
   under `skills/` as folders and regular files, since Codex 0.167.2 skips a `SKILL.md`
   that is a link, and the instructions as `AGENTS.md`, neither linked into the checkout
   (§Launching). Codex passes its environment to every command it runs. Codex 0.76.0 or
