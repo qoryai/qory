@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/gateway"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -652,19 +653,23 @@ func TestARunCodeWithFullSuiteSetsTheAfterStep(t *testing.T) {
 			t.Cleanup(func() { codeRunAPI = "" })
 			codeTarget = "example-org/hello"
 			t.Cleanup(func() { codeTarget = "" })
+			var after session.AfterSpec
+			t.Cleanup(cmd.SetRunAfter(func(_ context.Context, spec session.AfterSpec) (*session.AfterResult, error) {
+				after = spec
+				return &session.AfterResult{State: event.StateFailed, ExitCode: 1}, nil
+			}))
+			t.Cleanup(cmd.SetJoinResult(func(session.SessionSpec) (*session.Result, error) {
+				return &session.Result{Session: 1, State: event.StateSucceeded}, nil
+			}))
 			r := runFromCodeLinks(t, behindAWall(t), nil, writesHello, c.change, map[string]string{"qory.yaml": "commands:\n  test: make test\n"}, nil)
 			if !r.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
-			if got := len(r.spec.After) > 0; got != c.after {
-				t.Fatalf("After = %q, want it set: %v", r.spec.After, c.after)
+			if got := len(after.Command) > 0; got != c.after {
+				t.Fatalf("the after step is %q, want one: %v", after.Command, c.after)
 			}
-			if c.after {
-				if r.spec.AfterTimeout != 60*time.Minute || r.spec.After[4] != "make test" {
-					t.Errorf("After = %q, AfterTimeout = %v", r.spec.After, r.spec.AfterTimeout)
-				}
-			} else if r.spec.AfterTimeout != 0 {
-				t.Errorf("AfterTimeout = %v with no After", r.spec.AfterTimeout)
+			if c.after && (after.Timeout != 60*time.Minute || after.Command[4] != "make test") {
+				t.Errorf("the after step is %q with the limit %v", after.Command, after.Timeout)
 			}
 		})
 	}
@@ -854,12 +859,20 @@ func TestARunWithFullSuiteRunsTheTestCommandWhateverItsWriteAccess(t *testing.T)
 		t.Run(c.name, func(t *testing.T) {
 			codeTarget = "example-org/hello"
 			t.Cleanup(func() { codeTarget = "" })
+			var after session.AfterSpec
+			t.Cleanup(cmd.SetRunAfter(func(_ context.Context, spec session.AfterSpec) (*session.AfterResult, error) {
+				after = spec
+				return &session.AfterResult{State: event.StateFailed, ExitCode: 1}, nil
+			}))
+			t.Cleanup(cmd.SetJoinResult(func(session.SessionSpec) (*session.Result, error) {
+				return &session.Result{Session: 1, State: event.StateSucceeded}, nil
+			}))
 			r := runFromCodeLinks(t, behindAWall(t), nil, declares(c.declared), c.change, map[string]string{"qory.yaml": "commands:\n  test: make test\n"}, nil)
 			if !r.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
-			if got := len(r.spec.After) > 4 && r.spec.After[4] == "make test"; got != c.after {
-				t.Errorf("After = %q, want the test command: %v", r.spec.After, c.after)
+			if got := len(after.Command) > 4 && after.Command[4] == "make test"; got != c.after {
+				t.Errorf("the after step is %q, want the test command: %v", after.Command, c.after)
 			}
 		})
 	}

@@ -308,6 +308,7 @@ func fetchTargetBranch(ctx context.Context, git gitRunner, dir, system, path, ta
 // The words of a push to a person's branch that moved while the run worked.
 const (
 	textMovedMerged   = "qory run: merged the new commits on %s and pushed again."
+	textMovedTaken    = "qory run: merged the new commits on %s."
 	textMovedConflict = "qory run: Merge %s by hand: its new commits conflict with this run's."
 	textMovedAgain    = "qory run: Merge %s by hand: it moved again during the push."
 	textMovedRefused  = "qory run: Merge %s by hand: it has new commits."
@@ -386,7 +387,7 @@ func (b *WorkBranch) catchUp(ctx context.Context, dir string, base []string, i i
 	if r.conflict.open {
 		return fallback(textMovedConflict)
 	}
-	result, err := mergeInto(ctx, dir, base, b, i, read, ref, false)
+	result, err := mergeInto(ctx, dir, base, b, i, read, mergeOf{ref: ref})
 	if errors.Is(err, errQoryMoved) {
 		return fallback(textQoryChanged, shortCommit(cmp.Or(changed.Expected, r.Commit)))
 	}
@@ -419,6 +420,37 @@ func (b *WorkBranch) catchUp(ctx context.Context, dir string, base []string, i i
 	}
 	fmt.Fprintf(report, textMovedMerged+"\n", shownPath(ref))
 	return merged, commits, nil
+}
+
+// takeMoved merges the commits that a person pushed to the branch of the folder i, a listed change
+// request, since the run's last push, so that the tests before the push run on them, and reports
+// whether it did. The branch's head is then the commit that the next push starts from. Where it
+// cannot read the head or merge it, it changes nothing: the push meets the same head, and
+// [WorkBranch.catchUp] ends it.
+func (b *WorkBranch) takeMoved(ctx context.Context, dir string, base []string, i int, folder string, read proxygit.Proxy, report io.Writer) bool {
+	r := &b.Repositories[i]
+	if !r.Listed || r.Grouped || r.conflict.open {
+		return false
+	}
+	head, err := remoteHead(ctx, stepGit(&read, ""), folder, b.system, r.Path, b.RefOf(*r))
+	if err != nil || head == "" || head == r.Commit {
+		return false
+	}
+	result, err := mergeInto(ctx, dir, base, b, i, read, mergeOf{ref: b.RefOf(*r), tip: head, clean: true})
+	if err != nil || result.State != MergeMerged {
+		return false
+	}
+	out, err := stepGit(noRemote, "")(ctx, folder, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return false
+	}
+	// The checkout is at the merge, with the run's .qory. A held merge of the base is below it.
+	r.Commit, r.qoryAt = head, strings.TrimSpace(out)
+	if r.Held() {
+		r.held = r.qoryAt
+	}
+	fmt.Fprintf(report, textMovedTaken+"\n", shownPath(b.RefOf(*r)))
+	return true
 }
 
 // FallbackOf is the branch that the push of the folder r goes to when its change request's

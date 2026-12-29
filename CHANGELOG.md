@@ -38,6 +38,9 @@ release may change what an existing document does, and states it under Upgrading
   session checks that the installed Codex keeps these limits, and the session does not start
   if it does not. These sessions need Codex 0.180.0 or later. See A limited session on Codex in
   `docs/run.md`.
+- `qory run` reads `unfinished_held` of the run documents. With `true`, a session that does
+  not succeed, or a run that ends with a fault, pushes neither what the agent left nor the
+  commits since the last push.
 - `contracts/harness/v1/verification.schema.json`: a matrix row may have `stand_ins`, the
   outside systems that a stand-in replaced in every check that shows the criterion.
 - A Claude Code plugin is a module: a module's source may lead to a folder with
@@ -1762,6 +1765,21 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- `qory run` runs the full suite and the hooks at a session's end on the commit that it
+  pushes: after it committed what the agent left and merged the base, and before the push.
+  Before, they ran before that commit and that merge, so a merge that breaks the suite was
+  pushed with no test. A session with no commit whose merge brings the base in runs the
+  suite on the merge. When the merge has conflicts, the suite runs on the session's commit.
+  The suite is a step of kind `after` outside the session. A review no longer stops because
+  the agent of a session with a suite left changes uncommitted.
+- `qory run` no longer pushes its merge of the base by itself in a run that writes. The merge
+  goes out with the next tested push, and the next-session request has `base` and
+  `base_version` from then on. In a run whose sessions push nothing, qory runs the project's
+  test command on the merge before the first session, also with `full_suite` false. When the
+  tests fail, it pushes nothing, starts no session and returns the work item with the verdict
+  `changes-requested`. Before, qory pushed each of these merges with no test.
+- `qory run` merges the commits that a person pushed to a change request during a session before
+  the full suite and the hooks run. Before, it merged them at the push, after the tests.
 - A run from a run code with the workflow `hello` of `examples/hello` works on Codex as on
   Claude Code. It starts the skill `workflow-hello`; the command `/hello` is for a person at
   a terminal.
@@ -3425,6 +3443,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- Before the first session of a run whose sessions push nothing, qory pushed a merge with
+  conflict markers when the base merged into one folder and conflicted in another. It now pushes
+  neither.
 - When signal KILL stops the app during the checks before Verify, the line now says `Check how
   much memory the app uses, or give the run more: signal KILL stopped it during the checks.`
   Before, it said `Fix the app: signal KILL stopped it during the checks.`, although Docker

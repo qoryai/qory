@@ -226,7 +226,7 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 	if stack == "" {
 		stack = verifyStack
 	}
-	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: stack, joined: v.joined,
+	cfg := reviewCfg{green: true, findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: stack, joined: v.joined,
 		onSetCheck: v.onSetCheck, paused: v.paused,
 		setup: func(p *pushRepo) {
 			if v.work != nil {

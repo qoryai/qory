@@ -175,7 +175,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 			return nil, nil, err
 		}
 		source := filepath.Join(sources, strconv.Itoa(i))
-		repo, commits := stepCloneRepository(r, source), putBackBases(m, r)
+		repo, commits := stepCloneRepository(r.AtCheckout(), source), putBackBases(m, r)
 		if base := s.branch.BaseIn(i); base != nil {
 			// A merge of the base moves the branch's base, and a locked check may name the
 			// one that the branch had when the checks were locked.
@@ -186,7 +186,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 			repo.Bases = append([]string{base.Commit}, before...)
 			commits = append(commits, repo.Bases...)
 		}
-		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, commits...); err != nil {
+		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r.AtCheckout(), h.proxy, source, commits...); err != nil {
 			return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
 		}
 		repos = append(repos, repo)

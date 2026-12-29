@@ -588,10 +588,8 @@ func TestAGreenSuiteSendsTheBaseAlone(t *testing.T) {
 // or paused, and when the agent runs with no wall. The name of a case has no comma: the
 // scope check refuses a path with one.
 func TestARunWithNoSuiteAndNoReviewSendsTheBaseAlone(t *testing.T) {
-	paused := func(func() string) func() (*session.Result, error) {
-		return func() (*session.Result, error) {
-			return &session.Result{State: event.StatePaused, Session: 1}, nil
-		}
+	paused := func() (*session.Result, error) {
+		return &session.Result{State: event.StatePaused, Session: 1}, nil
 	}
 	oneSession := func(p *pushRepo) {
 		change := p.change

@@ -2556,14 +2556,15 @@ target, `build`, with the places of the images at a registry. qory runs the step
 what the run is for: its `kind`, such as `work_item` or `ticket`, its `id`, and, when
 Qory Apiary has them, its `url` and `title`. The documents may also contain a `trigger`,
 what started the run, such as `take_in`; qory reads it and changes nothing for it.
-The documents of the step `workflow` can also contain `shared_run`, `base_held`,
+The documents of the step `workflow` can also contain `shared_run`, `base_held`, `unfinished_held`,
 `session_access` and `type_settings`, the
 settings of the workspace type, whose schema the workspace type's `process.yaml` registers.
 With `full_suite` true in `type_settings`, the session runs the full test suite when it
 ends, see [The full suite](#the-full-suite). With `shared_run` true, the run has more than
 one session, see [A run of several sessions](#a-run-of-several-sessions). With `base_held`
 true, qory merges no base before the first session, see [The merge of the
-base](#the-merge-of-the-base). `session_access` lowers the first session alone, see [Read
+base](#the-merge-of-the-base). With `unfinished_held` true, qory pushes no unfinished work, see
+[The push step of a write run](#the-push-step-of-a-write-run). `session_access` lowers the first session alone, see [Read
 workflows](#read-workflows). qory checks no
 member of `type_settings`: Qory Apiary checks them against that schema when it writes the
 documents.
@@ -4108,14 +4109,36 @@ for a folder other than the working folder; a conflict there prints `qory run: C
 with <base> in <folder>: <files>.` (see [Work on a person's change
 request](#work-on-a-persons-change-request)):
 
-- before the first session, after the compose. A merge commit that it makes is pushed in a
-  step of kind `push`, with no scope check;
+- before the first session, after the compose;
 - after each session that pushes, between the commit and the push. Items 1 to 4 of [The push
   step of a write run](#the-push-step-of-a-write-run), the commit and its checks, are then a
   step of kind `commit`, named `commit to <branch>`, and the step of kind `push` pushes the
-  session's commits and qory's merge commit;
-- after a review join or a reading session in a write run. Neither pushes anything, and a
-  merge commit that qory makes is pushed in a step of kind `push`.
+  session's commits and qory's merge commit. The full suite and the hooks at the session's end
+  run between the merge and the push, on that merge commit. When the merge has conflicts, they
+  run on the session's commit, and qory pushes it before it leaves the merge in progress for
+  the next session;
+- after a review join or a reading session in a write run.
+
+In a run that writes, qory never pushes a merge commit by itself. The merge before the first
+session, or after a session that pushes nothing, stays in the working folder until the next
+push after a session. That push carries it out when the session has a commit, or when the full
+suite ran on the merge to its end. With no such push in the run, the merge commit is not pushed.
+
+In a run whose sessions push nothing, such as Verify's, qory runs the project's test command on
+the merge commit before the first session, also with `full_suite` false:
+
+- green: qory pushes the merge commit in a step of kind `push`, with no scope check, and the
+  sessions start;
+- red: qory pushes nothing and starts no session. It prints `qory run: The tests failed after
+  main was merged in, so no agent starts.`, with the name of the base's branch, and the work item
+  goes back with the verdict `changes-requested` and the point of the full suite. qory sends the
+  request before the first session, then the verdict, then the request after session 1;
+- when the tests cannot run, qory pushes nothing, and the run fails as with a suite that did
+  not run;
+- with no test command, qory pushes the merge commit untested.
+
+Each folder runs the test command of its file. While the merge of one folder has conflicts, qory
+runs no tests and pushes no merge commit of any folder.
 
 With `base_held` true, qory skips a merge: the value in the documents skips the merge before
 the first session, and the value in each next-session answer skips the merge after the
@@ -4124,14 +4147,19 @@ session that the answer starts. The step of kind `commit` still comes before the
 The next-session request of a run that pushes a repository or merges the base has the facts of
 the work branch, each listed in its `must_understand`:
 
-- `draft_version`, in each request after a session: the work branch's head before the merge;
+- `draft_version`, in each request after a session: the work branch's head before the merge, or
+  its pushed head while a merge commit of qory is not pushed;
 - `base` and `base_version`, after a merge step: `current` when the work branch has the
   base's head already, `merged` after a merge with no conflict, or `conflicted` after a merge
-  with conflicts, and the base's head that qory merged or tried to merge.
+  with conflicts, and the base's head that qory merged or tried to merge. While a merge commit
+  is not pushed, the request has neither. The first request after the push that carries it out
+  has `merged`, also when a newer merge is not pushed yet. When a newer merge has conflicts, that
+  request has `conflicted`, and the first one after the conflicts are resolved has `merged` with
+  the base that the pushed branch has.
 
 With no merge, because `base_held` is true, the target has no default branch, or the session
-is one of a `write-no-push` run, a request after a session has `draft_version` alone, and the request before the first session has none
-of the three.
+is one of a `write-no-push` run, a request after a session has `draft_version` alone, and the
+request before the first session has none of the three.
 
 A merge with conflicts ends its step succeeded, and prints `qory run: Conflicts with <base>
 in: <files>.`, with at most 10 files, then `and <n> more`. The merge stays in progress in the
@@ -4194,7 +4222,7 @@ common, when the fetched history does not reach a commit that both have, when th
 git's merge differs from the one that qory worked out. Each such line starts with its fix. A merge that
 fails ends its step failed, and the run closes `failed` with `repository_check_failed`, or with
 `forge_unreachable` when reading the base failed. After a session, the session's commits are
-pushed and its outputs stored first.
+tested and pushed, and its outputs stored, first.
 
 A commit step that fails aborts a merge still in progress, in that step. A run that ends with
 a merge in progress aborts it with no step, also after a stop. When that abort fails, qory
@@ -4329,8 +4357,7 @@ target version. The `.qory` of the working folder's branch must be the same:
   then `qory keeps the files of the run in .qory.` indented by two spaces.
 - A branch that did not, and is only behind its base, is checked out. The merge of the base
   before the first session brings the newer `.qory`, and qory then compares it with the
-  target version's. When they still differ, the run stops before qory pushes the merge and
-  before the first session: `qory run: After the merge of <base>, branch <branch> has
+  target version's. When they still differ, the run stops before the first session: `qory run: After the merge of <base>, branch <branch> has
   another .qory than commit <c>; the code is used`, then `qory keeps the files of the run
   in .qory.` indented by two spaces. `<c>` is the target version.
 - A run that merges no base before its first session stops such a branch at the checkout,
@@ -4348,7 +4375,8 @@ hidden character in their text is written as `<U+XXXX>`. Each entry also has, fo
 what the top-level members say of the working folder: `merge_start`,
 `unfinished_merge_commits` and `branch_base`, where the folder's branch meets its base. Each is
 absent when empty. Each entry also has `harness_extensions`: the `harness.extensions` of the
-folder's `qory.yaml` or `harness.yaml` at the folder's start commit, `{}` when that commit has
+folder's `qory.yaml` or `harness.yaml` at the commit that the folder is at before session 1,
+qory's merge of the base included, `{}` when that commit has
 neither, and for `.` the top-level `harness_extensions`. Each entry also has `commands`, the
 `commands` section of the same file, read the same way, and for `.` the top-level `commands`. A folder's value is its file alone,
 without the keys of a stack that the file extends; `.` has the composed keys. qory reads each
@@ -4381,9 +4409,11 @@ base or the default branch, and the push creates it. A branch that moved while t
 The push step checks each folder that has new commits with the scope rule of the session's
 plan (see [The scope check before the push](#the-scope-check-before-the-push)) and pushes
 it to its branch alone, as a fast-forward with no lease. When a person pushed to the branch
-while the run worked, qory merges the branch's new head into the folder, as it merges a base,
-and pushes once more, plainly. It prints `qory run: merged the new commits on <branch> and
-pushed again.` The commits that the run records leave out the person's. When qory cannot do
+while the session worked, qory merges the branch's new head into the folder, as it merges a
+base. In a session that runs the full suite or a hook, it does so before them, and prints `qory run: merged the new commits on <branch>.` In any other
+session, and for commits that arrive while the suite or a hook runs, it does so at the push and
+pushes once more, plainly, with no test of the merge. It then prints `qory run: merged the new
+commits on <branch> and pushed again.` The commits that the run records leave out the person's. When qory cannot do
 that, it pushes the run's commits to a branch of its own instead: `write_place.ref` for
 the working folder, `<write_place.ref>-<name>` for any other folder. A folder with a shallow
 history fetches all of it first, so the forge takes that branch also when the person's
@@ -4444,7 +4474,10 @@ pushed and a person did not cancel, when that commit descends from the commit of
 version. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
 next session or the run's close. A setup container is gone by then: qory removes it before the step, in the wall step `remove the setup
 container`, so no process in it writes the working folder after the check. Its kind is `push` and its name is `push <write_place.ref> to <system>/<path>`. In a run that merges the base, a step of kind `commit` and a step
-of kind `merge` come first, see [The merge of the base](#the-merge-of-the-base). A read target of the documents is fetched and not pushed: the step
+of kind `merge` come first, see [The merge of the base](#the-merge-of-the-base). A walled run
+that runs the full suite or a hook after the session has the step of kind `commit` too, and
+runs them between items 4 and 5 below, so on the commit that it pushes, unless a person pushes to the branch of a change request while
+they run (see [Work on a person's change request](#work-on-a-persons-change-request)). A read target of the documents is fetched and not pushed: the step
 checks, commits and pushes no read target, and the version it stores has no entry of one.
 When the agent made commits in a read target, the step prints, once in the run and before
 the push of the target, which goes on:
@@ -4469,6 +4502,13 @@ the same checks as one that succeeded, and stores no output. The commit keeps it
 and gets the body line `The run ended <state>: <reason>.` `<reason>` is `exit <code>` for
 a session with no reason. A session that succeeded has no such line, except after a fault:
 see [A fault file of the harness](#a-fault-file-of-the-harness).
+
+With `unfinished_held` true in the documents, qory pushes no unfinished work: neither what the
+agent left nor the commits since the last push. That is so after a session that did not
+succeed, with a fault file, with a suite that cannot run, when a check refuses a commit, and
+when the merge of the base fails. The step prints `qory run: The work is not finished, so qory
+did not push it.` It is a step of kind `push` with the name `Not pushed: the run did not
+finish`, or the commit step when the check refuses a commit. When a later session of the run succeeds, its push has the work.
 
 A run has no step in these cases, and what the agent left stays in the working folder only:
 
@@ -4547,6 +4587,12 @@ each read target's checkout as the agent left it: no check, commit or push.
    heads that the push would leave, see [The outputs of a
    session](#the-outputs-of-a-session): an output that fails stops the step before any push,
    and the run closes `failed` with the end code `outputs_invalid`.
+   With the full suite or a hook after the session, the step of kind `commit` ends here, and
+   the step of kind `push` starts after them: qory checks the target as in item 1 again, and
+   pushes the commit that `HEAD` had before them, whatever `HEAD` names by then. What they
+   leave in the working folder is in no commit, now or after a later session, until an agent
+   changes it. A key or scope check that refuses a commit runs neither: the commits before the
+   refused one are pushed in the step of kind `commit`, and the run ends.
 5. When `HEAD` is past the commit the run expected, qory checks the head of the branch on the
    forge: see [The head check](#the-head-check). A failure stops the step before the push.
 6. qory pushes the target to `refs/heads/<write_place.ref>`, through the run's push proxy:
@@ -4989,8 +5035,7 @@ exited 2: install the test runner in the stack's image.", "module": "core"}`. Th
 session starts with an empty outbox.
 
 qory reads the file once the session ends, before the full suite and the hooks at the
-session's end. With the file there, qory reads no result of the full suite and posts no
-verdict for it, runs no hook at the session's end, stores no output and starts no later
+session's end. With the file there, qory runs no full suite, runs no hook at the session's end, stores no output and starts no later
 session of the run. The push step commits what the agent left, runs the check for keys and
 the scope check, merges the base in a run that does so, and pushes, as after a session that
 timed out. After a session that succeeded, the commit's body line is `The run ended failed:
@@ -5041,9 +5086,10 @@ outbox that is not a folder or that is a link has no fault file. A review sessio
 outbox, so qory reads no fault file after it.
 
 A full suite that did not start or did not run, with a cause the agent cannot fix, ends the
-run the same way, whatever the agent's verdict: qory posts no verdict for the suite, and the
-suite's line, such as `The full suite did not run: the run closed before the
-after step.`, takes the place of both lines above. A run with findings has posted the suite's
+run the same way, whatever the agent's verdict, but the commit of what the agent left has no such
+body line, since qory made it before the suite: qory posts no verdict for the suite, and the
+suite's line, such as `The full suite did not start, because its container did not
+start.`, takes the place of both lines above. A run with findings has posted the suite's
 finding by then.
 
 A run with neither a run code nor a run key that has a submit program reads the file in its
@@ -6266,8 +6312,10 @@ channel `qory_host`.
 
 ### The full suite
 
-qory runs the repository's full test suite after a session, in the session's after step, and
-posts a verdict for a suite that did not pass. A session runs the suite when the run documents
+qory runs the repository's full test suite after a session, in a step of kind `after`, and
+posts a verdict for a suite that did not pass. The step is outside the session: its events
+have no session. In a session that pushes, it runs after qory committed what the agent left and
+merged the base, and before the push, so the suite runs on the commit that is pushed. A session runs the suite when the run documents
 have `full_suite` true in `type_settings`, the run has a wall, the run may write, and the
 checkout's `qory.yaml` or `harness.yaml` sets `commands.test`. A session of such a run runs none
 when HEAD is the commit that the run has a suite result for, or the session's start commit: a
@@ -6370,10 +6418,10 @@ working folder's file sets no `test`, the working folder runs no suite, its mark
 **Access.** A workflow with `write` or `write-no-push` access runs the suite. A run that only
 reads the checkout runs none.
 
-**Where it runs.** After the agent's container is removed, Forager starts a new container of the run's
+**Where it runs.** Once the agent's container and the setup container are removed, Forager starts a new container of the run's
 image with the workspace mounted for writing, on the run's network, with the run's
-egress policy, none of the run's variables and no route to qory. The container runs a script
-of qory:
+egress policy, none of the run's variables and no route to qory. When Forager cannot remove
+that container, qory pushes nothing, and the run fails. The container runs a script of qory:
 
 1. It deletes `.git/qory-suite` in the workspace and makes it again, with an empty file
    `git-error` in it. When it cannot, it exits 70. When qory reads a fault file for the
@@ -6431,7 +6479,8 @@ of qory:
    unset, so the command's git has no limit on its transports. A file that the agent left
    untracked or ignored in the workspace is not in the clone.
 6. It exits with the command's exit status, and 1 when that status is 3. When HEAD is qory's
-   merge of the base that the session started from, so the session made no commit, it writes
+   merge of the base that the session started from, or that qory made after a session with no
+   commit, it writes
    `exit <status>` to the status file and exits 3 for any status but 0. qory takes the
    suite as red from the exit status 3, and shows the status of that line.
 
@@ -6440,7 +6489,7 @@ script, not part of its text, and the script is an argument of `sh -c`, so sh re
 file that the suite can write. The suite's code runs with the workspace
 mounted for writing, so it can write the files of `.git/qory-suite`, or move HEAD or a ref in the
 workspace. qory reads the files with a read that stays below the workspace, and removes the folder
-before the copy step and the push step. The status file can have a commit that the suite
+before the copy step and the step of kind `push`. The status file can have a commit that the suite
 ran on, written by the suite's code, so a review session trusts the marker line instead:
 the script prints it before the command runs and before anything else reaches standard
 output. qory reads only the `dev.qory.run.log` events of the after step whose `stream` is
@@ -6495,15 +6544,13 @@ or whose step reached its limit before the script wrote `ran <commit>`:
 
 A suite that did not start or did not run, with a cause the agent cannot fix: the after step
 could not run or the script ended before the command (exit 70, 71, 72 or another status, or -1),
-the session's folder has no `.git` folder, qory could not read the start commit, or the session succeeded and its after step did not run
-because the run closed. Whatever the agent's verdict, qory posts nothing for it, and the run
+the session's folder has no `.git` folder, qory could not read the start commit, or the session succeeded and its after step did not run. Whatever the agent's verdict, qory posts nothing for it, and the run
 ends as after a fault file of the harness, with the suite's line as the reason (see [A fault
 file of the harness](#a-fault-file-of-the-harness)). So does a run in which any suite of a
 change request folder has such a cause.
 
-A session that left a fault file in the outbox gets no suite verdict: qory reads no result of
-the suite, prints no suite line and posts nothing for it, also when the after step ran the
-command (see [A fault file of the harness](#a-fault-file-of-the-harness)).
+A session that left a fault file in the outbox gets no after step, no suite line and no suite
+verdict (see [A fault file of the harness](#a-fault-file-of-the-harness)).
 
 An `escalate` has no `go_back` point: in each `escalate` that qory posts with the agent's
 points, a `go_back` point has the action `run_again`, with its `text` and `fix`. A point
@@ -6530,8 +6577,8 @@ worked. qory checks each verdict against the verdict format before it posts it.
 The point has a text and, for a red suite, sometimes a fix, each on one line. The text is, in this
 order of preference:
 
-- For a session whose after step did not run, `The full suite did not run: the run closed before
-  the after step.`
+- For a session whose after step did not run, `The full suite did not run.`; the line before it
+  has the cause.
 - For a suite that did not start, `The full suite did not start: <cause>.` The causes at the launch
   are `the session's folder has no .git folder` and
   `qory could not read the commit the session started at`. For a script that ended before the
@@ -6604,7 +6651,8 @@ in the home. A run from a run code reads that file before each session's join an
 of the session's workflow:
 
 - a hook at a point with `at: end` runs after the agent exited and the suite's verdict is posted,
-  before the push step, so its result counts before the session's verdict does;
+  on the commit that is pushed, before the push, so its result counts before the session's
+  verdict does;
 - a hook at a point with `at: start`, such as `before-matrix`, runs in session 1, the first
   session of the run: the start hooks of session 1's workflow, and those of every workflow of
   the run's stage, a loop's body included. qory finds the stage by the id in the documents'
@@ -8480,8 +8528,8 @@ A workflow declared `write-no-push` with `access: read` gives a read run.
 A `write-no-push` run has a writable checkout, no push step, no outbox, and stores no
 output: qory pushes no commit of its sessions and creates no branch on the forge. This holds
 also for a run whose documents have `access: write` and whose workflow is declared
-`write-no-push`. When such a run sets `shared_run`, qory merges the base into the work branch
-and pushes the merge commit before the first session (see [The merge of the
+`write-no-push`. When such a run sets `shared_run`, qory merges the base into the work branch,
+tests the merge commit and pushes it before the first session (see [The merge of the
 base](#the-merge-of-the-base)). With no wall, such a run stops with `write_needs_wall`, as a write run does.
 
 A session below `write` cannot push a type that `deliver` of the documents lists. `qory
@@ -8785,10 +8833,10 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   before the join, `failed`, and the first line of the error is the cause. A later session
   that starts reviewers and is no review join gets no `qory.review_session`. A review join
   in a run at `write-no-push` reads no suite, see [A review after Verify](#a-review-after-verify).
-- The full suite runs in the after step of the session that wrote, before its push step.
-  The push step commits what the agent left uncommitted, as `Changes left by run <n>`,
-  after the suite. A pushed head with such a commit has no suite, and the review join stops
-  with `The agent left changes uncommitted, so the suite did not run on the pushed commit
+- The full suite runs after the session that wrote, on the commit that is pushed: with what
+  the agent left uncommitted, committed as `Changes left by run <n>`, and the merge of the
+  base. After a session that ran no suite, a pushed head with such a commit has none, and the
+  review join stops with `The agent left changes uncommitted, so the suite did not run on the pushed commit
   and the review did not start`, with the pushed head and the suite's commit on line 2, or
   the session's start commit when the session made no commit and ran no suite.
 - A write run has one repository that it pushes, the target in the working folder. The
@@ -9004,7 +9052,7 @@ prints the line `qory run: a download failed; trying again for up to 2 minutes`.
 ### A review after Verify
 
 Verify takes two sessions of one run at `write-no-push`. Before them, qory merges the base
-into the work branch and pushes the merge commit (see [The merge of the
+into the work branch, tests the merge commit and pushes it (see [The merge of the
 base](#the-merge-of-the-base)), so the locked checks, the Verify session and the review have
 that commit. A base that moves during the run is not merged. The Verify session writes its
 checkout, pushes nothing, runs no full suite and starts no reviewer. Give Verify's

@@ -412,11 +412,11 @@ func TestAConflictStaysOpenAcrossTwoSessions(t *testing.T) {
 }
 
 // TestARequestBeforeTheFirstSessionThatEndsTheRunStartsNone is a run whose base moved before
-// it: qory merges the base, pushes its merge commit, and the answer to the request before the
-// first session ends the run, which closes succeeded with no session.
+// it: qory merges the base, and the answer to the request before the first session ends the
+// run, which closes succeeded with no session and no push.
 func TestARequestBeforeTheFirstSessionThatEndsTheRunStartsNone(t *testing.T) {
 	p, bodies := mergeRepo(t)
-	base := moveMain(t, p, map[string]string{"base.txt": "base\n"})
+	moveMain(t, p, map[string]string{"base.txt": "base\n"})
 	p.sessionZero = func(context.Context, []byte) ([]byte, error) { return []byte(`{"next":"end"}`), nil }
 	joins := 0
 	r := p.run(t, func(string) { joins++ }, numbered())
@@ -425,11 +425,8 @@ func TestARequestBeforeTheFirstSessionThatEndsTheRunStartsNone(t *testing.T) {
 		t.Errorf("%d joins and %d requests after a session, want none", joins, len(bodies()))
 	}
 	wants(t, r.out, "qory run: No session to run.\n")
-	if got, want := hostSteps(r), []string{"merge succeeded 0", "push succeeded 0"}; !slices.Equal(got, want) {
-		t.Errorf("the steps are %q, want %q", got, want)
-	}
-	if parents := parentsOf(t, p, p.branchHead(t)); !slices.Equal(parents, []string{p.first, base}) {
-		t.Errorf("the branch's head has the parents %v, want %s %s", parents, p.first, base)
+	if got, want := hostSteps(r), []string{"merge succeeded 0"}; !slices.Equal(got, want) || p.branchHead(t) != "" {
+		t.Errorf("the steps are %q and the forge has the branch at %q, want %q and none", got, p.branchHead(t), want)
 	}
 }
 
@@ -702,12 +699,13 @@ func TestAFailedRequestBeforeTheFirstSessionEndsTheRun(t *testing.T) {
 	wants(t, r.out, "qory run: The request before the first session failed.\n  Qory Apiary returned 404: Example text.\n")
 }
 
-// TestAMergeAfterAReviewJoinPushesQorysMergeCommitAlone is a run of three sessions whose base
-// moves while session 2, a review join, runs: after the review join, a merge step merges the
-// base, and a push step pushes qory's merge commit, whose parents are session 1's commit and
-// the base's head. The request after session 2 has session 1's commit as the draft version,
-// base merged and the base's head, and session 3 starts from the merge commit.
-func TestAMergeAfterAReviewJoinPushesQorysMergeCommitAlone(t *testing.T) {
+// TestAMergeAfterAReviewJoinWaitsForTheNextPush is a run of three sessions whose base moves
+// while session 2, a review join, runs: after the review join, a merge step merges the base, and
+// no push follows. The request after session 2 has session 1's commit as the draft version and
+// no base. Session 3 starts from qory's merge commit, whose parents are session 1's commit and
+// the base's head, its push carries that commit out, and the request after it has base merged
+// and the base's head.
+func TestAMergeAfterAReviewJoinWaitsForTheNextPush(t *testing.T) {
 	var base string
 	var mu sync.Mutex
 	var bodies []map[string]any
@@ -735,7 +733,7 @@ func TestAMergeAfterAReviewJoinPushesQorysMergeCommitAlone(t *testing.T) {
 		},
 	}, answerFor(2, "review-changes"), answerFor(3, "hello"))
 	r.wantsClose(t, event.StateSucceeded, 0)
-	want := []string{"merge succeeded 0", "commit succeeded 0", "merge succeeded 0", "push succeeded 0", "merge succeeded 0", "push succeeded 0", "commit succeeded 0", "merge succeeded 0", "push succeeded 0"}
+	want := []string{"merge succeeded 0", "commit succeeded 0", "merge succeeded 0", "push succeeded 0", "merge succeeded 0", "commit succeeded 0", "merge succeeded 0", "push succeeded 0"}
 	if got := hostSteps(r); !slices.Equal(got, want) {
 		t.Errorf("the steps are %q, want %q\n%s", got, want, r.out)
 	}
@@ -744,10 +742,10 @@ func TestAMergeAfterAReviewJoinPushesQorysMergeCommitAlone(t *testing.T) {
 	if len(bodies) != 3 {
 		t.Fatalf("%d requests after a session, want 3", len(bodies))
 	}
-	first, after := bodies[0], bodies[1]
-	if after["draft_version"] != first["draft_version"] || after["base"] != "merged" || after["base_version"] != base {
-		t.Errorf("the request after session 2 is %v, want the draft %v, base merged at %s", after, first["draft_version"], base)
-	}
+	first := bodies[0]
+	draft, _ := first["draft_version"].(string)
+	wantsFacts(t, "after session 2", bodies[1], draft, "", "")
+	wantsFacts(t, "after session 3", bodies[2], p.branchHead(t), "merged", base)
 	merge := strings.TrimSpace(proxygittest.Git(t, p.bare, "rev-list", "--merges", "-n", "1", p.branchHead(t)))
 	if parents := parentsOf(t, p, merge); len(parents) != 2 || parents[0] != first["draft_version"] || parents[1] != base {
 		t.Errorf("the merge commit %s has the parents %v, want %v %s", merge, parents, first["draft_version"], base)
@@ -959,43 +957,5 @@ func TestAnAnswerBeforeTheFirstSessionWithTheSameWorkflowSetsSession1(t *testing
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if len(limits) != 1 || limits[0] != 30*time.Minute {
 		t.Errorf("session 1 ran with the limits %v, want 30m", limits)
-	}
-}
-
-// TestASignalDuringThePushAfterAReviewJoinLetsItLand is a run whose base moves while session
-// 2, a review join, runs, and whose forge holds each push for 2 seconds: a signal during the
-// push of qory's merge commit after the review join leaves the push its time after a signal,
-// so the merge commit, with the base's head as a parent, reaches the branch.
-func TestASignalDuringThePushAfterAReviewJoinLetsItLand(t *testing.T) {
-	var base string
-	joined := 0
-	var p *pushRepo
-	_, _, p = reviewRunWith(t, reviewCfg{
-		setup: func(q *pushRepo) {
-			p = q
-			hook := filepath.Join(q.bare, "hooks", "pre-receive")
-			writeFile(t, hook, "#!/bin/sh\nsleep 2\nexit 0\n")
-			if err := os.Chmod(hook, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			pushes := 0
-			q.pushStarted = func() {
-				if pushes++; pushes == 2 {
-					go func() {
-						time.Sleep(500 * time.Millisecond)
-						term(t)
-					}()
-				}
-			}
-		},
-		joined: func(session.SessionSpec) {
-			if joined++; joined == 2 {
-				base = moveMain(t, p, map[string]string{"base.txt": "base\n"})
-			}
-		},
-	}, answerFor(2, "review-changes"), answerFor(3, "hello"))
-	merge := strings.TrimSpace(proxygittest.Git(t, p.bare, "rev-list", "--merges", "-n", "1", p.branchHead(t)))
-	if parents := parentsOf(t, p, merge); len(parents) != 2 || parents[1] != base {
-		t.Errorf("the branch's last merge commit %q has the parents %v, want the base %s", merge, parents, base)
 	}
 }

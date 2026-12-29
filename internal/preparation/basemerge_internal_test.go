@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -189,7 +190,7 @@ func TestABaseInTheHistoryIsCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (MergeResult{State: MergeCurrent, BaseVersion: id(1), DraftVersion: id(2)}); got != want {
+	if want := (MergeResult{State: MergeCurrent, BaseVersion: id(1), DraftVersion: id(2)}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if after := state(t, dir); after != before {
@@ -206,7 +207,7 @@ func TestABaseThatMovedIsMerged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (MergeResult{State: MergeMerged, BaseVersion: tip, DraftVersion: draft}); got != want {
+	if want := (MergeResult{State: MergeMerged, BaseVersion: tip, DraftVersion: draft}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if parents := run(t, dir, "show", "--no-patch", "--format=%P", "HEAD"); parents != draft+" "+tip {
@@ -232,7 +233,7 @@ func TestAConflictStaysInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (MergeResult{State: MergeConflicted, BaseVersion: tip, DraftVersion: draft}); got != want {
+	if want := (MergeResult{State: MergeConflicted, BaseVersion: tip, DraftVersion: draft, Conflicts: []string{"conflict.txt"}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if head := run(t, dir, "rev-parse", "HEAD"); head != draft {
@@ -597,7 +598,7 @@ func TestAForgeThatDoesNotAnswerChangesNothing(t *testing.T) {
 		t.Errorf("the checkout changed:\n%s\nwant\n%s", after, before)
 	}
 	b.Repositories[0].DefaultBranch = ""
-	if got, err := mergeBase(dir, b); got != (MergeResult{}) || err != nil {
+	if got, err := mergeBase(dir, b); !reflect.DeepEqual(got, MergeResult{}) || err != nil {
 		t.Errorf("with no default branch: %+v, %v", got, err)
 	}
 }

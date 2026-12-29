@@ -262,7 +262,7 @@ func listedReviews(branch *preparation.WorkBranch, cwd string) ([]listedReview, 
 			return nil, err
 		}
 		l := listedReview{name: r.Name, dir: r.Dir, path: r.Path, commit: r.Commit, base: r.Start, source: source}
-		if cut := branch.BaseIn(i); cut != nil {
+		if cut := branch.PushedBaseIn(i); cut != nil {
 			l.base, l.cut = cut.Commit, cut.Commit
 		}
 		out = append(out, l)
@@ -484,8 +484,8 @@ func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, syst
 	p.found = found
 	if base := ledgerBase(found, s.findings.target, ""); base != "" {
 		p.base, p.fromLedger = base, true
-		if s.branch.Base != nil {
-			p.cut = s.branch.Base.Commit
+		if cut := s.branch.PushedBaseIn(0); cut != nil {
+			p.cut = cut.Commit
 		}
 	}
 	for i := range p.listed {

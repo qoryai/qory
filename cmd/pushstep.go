@@ -60,6 +60,8 @@ const (
 	textCutPushLimit    = "the step reached its limit of %s"
 	textCutSignal       = "qory run got %s, and " + textCutPushLimit
 	textRunEnded        = "The run ended %s: %s."
+	textHoldStep        = "Not pushed: the run did not finish"
+	textUnfinishedHeld  = "qory run: The work is not finished, so qory did not push it."
 )
 
 // The bounds of the requests that store a version of an output:
@@ -190,7 +192,7 @@ type sessionPush struct {
 	stderr  io.Writer
 	branch  *preparation.WorkBranch
 	// dir is the working folder, runID the run's id and runNumber its number in the work
-	// item, as [pushWork] takes them.
+	// item.
 	dir, runID string
 	runNumber  int
 	// agentStopped is whether the stop of the session's agent is proven, see
@@ -209,6 +211,18 @@ type sessionPush struct {
 	// merge is the merge of the base after the session's commit and checks, see
 	// [baseMerge.inPush]; nil for a run that merges no base.
 	merge *baseMerge
+	// tests, of a walled run, runs the full suite and the hooks of the session on the commits that the push
+	// pushes, between the merge and the push, with no step of the run open. It returns the
+	// session's outcome after them, the error of a full suite that could not run, and whether
+	// the push follows. nil for a session with neither.
+	tests func() (out session.Outcome, fault error, push bool)
+	// tested reports, after tests, whether the full suite ran on the commit of the folder dir,
+	// see [preparation.PreparedPush.Push]; nil for a session with no suite.
+	tested func(dir string) bool
+	// unfinishedHeld is the documents' unfinished_held: after a session that did not succeed, or
+	// with an error known before the push, nothing is pushed, see [sessionPush.holdBack]. held
+	// is whether the last [sessionPush.after] did so.
+	unfinishedHeld, held bool
 	// ended is the line that says the report of pushed commits found the run over, Qory
 	// Apiary's run_ended or the gateway's 410, see [runEndedLine]: no later push and no later
 	// session of the run goes on. It is "" while the run goes on. A loop over the run's
@@ -216,14 +230,24 @@ type sessionPush struct {
 	ended string
 }
 
-// after is the push step after a session that ended with out: [removeThenPush] under
-// [pushContext], so the step has the run's time limit, and at least [pushTimes] after the
+// after is the push step after a session that ended with out, once [openedRun.RemoveSetup]
+// removed the setup container, under [pushContext], so the step has the run's time limit, and at
+// least [pushTimes] after the
 // limit or a signal. The step commits what the agent left, pushes the commits that the
 // session made past the branch's tip, and stores a version of each output in the outbox;
-// with no new commit, it pushes nothing and still stores the outputs. A later call of the same run pushes from the tip that the
+// with no new commit, it pushes nothing and still stores the outputs. With tests, the commit and
+// the merge of the base are steps before them, and the push one after them, see
+// [sessionPush.prepare]. A later call of the same run pushes from the tip that the
 // earlier call left, see [preparation.Push]. after sets ending's state of the step, and
-// returns the outcome the run closes with: out, or [pushEnding.outcome] of the step's
-// error, with that error.
+// returns the outcome the run closes with: out, the outcome after the tests, or
+// [pushEnding.outcome] of the step's error, with that error. With p.unfinishedHeld, the commit is
+// a step before the push also with no tests, and unfinished work is not pushed: the work of a
+// session that did not succeed or that left a fault, commits that the check refuses or whose
+// merge failed, and commits whose tests ended the session so.
+//
+// A process in the setup container can write the working folder, so the check of the step is
+// valid only once the container is gone. After a failed removal [openedRun.PushProxy] fails and
+// [openedRun.StartStep] still works, so this check alone stops the push, and the run has no step.
 func (p *sessionPush) after(ending *pushEnding, out session.Outcome) (session.Outcome, error) {
 	if p.ended != "" {
 		return out, nil
@@ -236,9 +260,51 @@ func (p *sessionPush) after(ending *pushEnding, out session.Outcome) (session.Ou
 		}
 	}
 	ctx, cancel := pushContext(p.ctx, p.again, p.limit, pushTimes.limit, pushTimes.signal)
-	defer cancel()
-	var err error
-	ending.noStep, err = removeThenPush(ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs, p.fault, p.merge)
+	defer func() { cancel() }()
+	holds := p.unfinishedHeld && p.branch != nil
+	unfinished := func() bool { return holds && p.end(out) != "" }
+	err := p.run.RemoveSetup(ctx)
+	switch {
+	case err != nil:
+		ending.noStep, err = true, fmt.Errorf(textSetupStays, shownError(err))
+	case p.tests == nil && !holds:
+		err = p.work(ctx, out, nil)
+	default:
+		var w *preparation.PreparedPush
+		if !unfinished() {
+			if w, err = p.prepare(ctx, out); err != nil {
+				break
+			}
+		}
+		if p.tests != nil {
+			// The time that a signal before the tests leaves the step goes on over the push.
+			stopped := p.ctx.Err() != nil
+			var push bool
+			out, p.fault, push = p.tests()
+			ending.session = out
+			if !push {
+				return out, nil
+			}
+			// Forager returns no error for a container of the tests that it could not remove.
+			if err := agentStopProof(true, p.run.ContainerKept(), "qory pushed nothing"); err != nil {
+				if p.fault != nil {
+					err = &runLineError{withPush(p.fault, err)}
+				}
+				ending.noStep = true
+				ending.settle(p.stopNow())
+				return ending.outcome(err), err
+			}
+			if !stopped {
+				cancel()
+				ctx, cancel = pushContext(p.ctx, p.again, p.limit, pushTimes.limit, pushTimes.signal)
+			}
+		}
+		if unfinished() || holds && p.merge != nil && p.merge.err != nil {
+			err = p.holdBack(ctx)
+			break
+		}
+		err = p.work(ctx, out, w)
+	}
 	ending.settle(p.stopNow())
 	ending.cut = ctx.Err() != nil
 	if p.ended != "" {
@@ -260,120 +326,216 @@ var pushAfterSession = func(p *sessionPush, ending *pushEnding, out session.Outc
 	return p.after(ending, out)
 }
 
-// removeThenPush removes the setup container of a run that gets the push step, then runs
-// [pushWork], with ctx as the bound of both. A process in that container can write the
-// working folder, so the check of the step is valid only once the container is gone. After a
-// failed removal [openedRun.PushProxy] fails and [openedRun.StartStep] still works, so this
-// check alone stops the push, and the run has no step.
-func removeThenPush(ctx context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) (noStep bool, err error) {
-	if err := run.RemoveSetup(ctx); err != nil {
-		return true, fmt.Errorf(textSetupStays, shownError(err))
+// end is the line of the commit's message for a session that ended with out, "" for one that
+// succeeded: such a session alone stores its outputs. After a session that succeeded in a run
+// that ends with p.fault, it is the line of that end.
+func (p *sessionPush) end(out session.Outcome) string {
+	end := failedEnd(out)
+	if p.fault != nil && end == "" {
+		end = failedEnd(faultOutcome(out))
 	}
-	return false, pushWork(ctx, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs, fault, merge)
+	return end
 }
 
-// pushWork is the run's step of kind push: it pushes what the agent left, through the
+// client is the client of the run API that the step stores the outputs with.
+func (p *sessionPush) client() (*runapi.Client, error) {
+	httpClient, base, err := p.run.RunAPI()
+	if err != nil {
+		return nil, &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
+	}
+	client, err := runapi.New(base, httpClient)
+	if err != nil {
+		return nil, &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
+	}
+	return client, nil
+}
+
+// check is the check of [preparation.Push] on the commits after a session with the line end, see
+// [sessionPush.end]. Every push passes the scope check first. A session that did not succeed
+// stores nothing, so its push checks no output.
+func (p *sessionPush) check(ctx context.Context, end string) func([]preparation.Repository) error {
+	return func(version []preparation.Repository) error {
+		if err := p.checks.scopeCheck(ctx, p.branch, p.dir); err != nil || end != "" {
+			return err
+		}
+		return outputsBeforePush(p.outputs, p.branch.Ref, version)
+	}
+}
+
+// abortIn aborts the merge with conflicts that is still in progress in the commit step that
+// failed with err, whose lines w writes: that step keeps its own failure.
+func (p *sessionPush) abortIn(ctx context.Context, w io.Writer, err error) {
+	if err != nil && p.merge != nil && p.branch != nil && !p.merge.committed && ctx.Err() == nil {
+		p.merge.abortInStep(ctx, w)
+	}
+}
+
+// prepare is the part of the step before the tests: a step of kind [commitStepKind], which
+// commits what the agent left and checks the commits, then a merge step for each folder with a
+// base, see [baseMerge.inPush]. A merge that fails ends its step failed and is p.merge.err: the
+// session's commits are tested and pushed all the same, see [sessionPush.work]. When the check
+// refuses a commit, no test runs: the commits before it are pushed in the commit step, whose
+// failure is the refusal. With p.unfinishedHeld, they are not pushed.
+func (p *sessionPush) prepare(ctx context.Context, out session.Outcome) (prepared *preparation.PreparedPush, err error) {
+	cut := func() bool { return ctx.Err() != nil }
+	if p.merge != nil {
+		p.merge.start()
+	}
+	end := p.end(out)
+	err = inStep(p.run, p.stderr, commitStepKind, commitStepName(p.branch), cut, func(w io.Writer) (err error) {
+		defer func() { p.abortIn(ctx, w, err) }()
+		if _, err := p.client(); err != nil {
+			return err
+		}
+		proxies, err := openPushProxies(p.run, w)
+		if err != nil {
+			return err
+		}
+		defer proxies.close()
+		if lines, ok := w.(*stepLines); ok && p.merge != nil {
+			p.branch.Merge = p.merge.inPush(lines, cut, "")
+			defer func() { p.branch.Merge = nil }()
+		}
+		prepared, err = preparation.PreparePush(ctx, p.dir, os.Environ(), p.branch, commitMessage(p.runNumber, end), proxies.read.proxy, p.agentStopped, p.check(ctx, end), w)
+		switch {
+		case err != nil:
+			return &runLineError{err}
+		case prepared.Refusal() != nil && p.unfinishedHeld:
+			p.held = true
+			fmt.Fprintln(w, textUnfinishedHeld)
+			return &runLineError{prepared.Refusal()}
+		case prepared.Refusal() != nil:
+			p.ended, err = pushThen(ctx, p.run, p.branch, nil, proxies, func() error {
+				_, err := prepared.Push(ctx, proxies.read.proxy, proxies.push.proxy, nil, w)
+				return err
+			}, func() error { return nil })
+			return err
+		case p.merge != nil && p.merge.err != nil:
+			return &runLineError{p.merge.err}
+		}
+		return nil
+	})
+	if err != nil && p.merge != nil && p.merge.err != nil {
+		return prepared, nil
+	}
+	return prepared, err
+}
+
+// holdBack is the push step of unfinished work with p.unfinishedHeld: it pushes nothing, and says
+// so. The step ends with p.fault, and the run with the error of a merge that failed, as after
+// [sessionPush.work].
+func (p *sessionPush) holdBack(ctx context.Context) error {
+	p.held = true
+	err := inStep(p.run, p.stderr, event.StepPush, textHoldStep, func() bool { return ctx.Err() != nil }, func(w io.Writer) error {
+		fmt.Fprintln(w, textUnfinishedHeld)
+		if p.fault != nil {
+			return &runLineError{p.fault}
+		}
+		return nil
+	})
+	if err == nil && p.merge != nil && p.merge.err != nil {
+		err = &runLineError{p.merge.err}
+	}
+	return err
+}
+
+// work is the run's step of kind push: it pushes what the agent left, through the
 // run's push proxy, which it starts at the push, after [openedRun.RemoveSetup], and closes
 // when the push returns, and stores a version of each output of the stage that the session
 // wrote to the outbox, see [runOutputs]. A run with no branch, a run with no repository,
 // pushes nothing and needs no proxy: it stores its outputs alone. The step ends as [inStep]
 // ends it, cancelled when ctx ended. out is how the session ended, which the commit's
-// message gets for a session that did not succeed; agentStopped is whether the agent's stop
-// is proven, see [preparation.Push]. runNumber is the number in the commit's message, and
-// runID the run that the versions' checks read. checks checks each version before it is
+// message gets for a session that did not succeed, see [sessionPush.end]. p.checks checks each
+// version before it is
 // stored, see [checkOutputVersion]. After the push, the step reports what the push moved,
 // see [recordPushed], before it stores the versions, and that also when a later
 // repository's push failed: the repositories that landed are reported, and the push's
-// error stays the step's. *ended is set to the line of [runEndedLine] when the report found
+// error stays the step's. p.ended is set to the line of [runEndedLine] when the report found
 // the run over, Qory Apiary's run_ended or the gateway's 410, also when the push failed.
 // The step then stores no version, and ends with no error unless the push failed. A
-// session that did not succeed stores no version. fault, the fault file that the session left
+// session that did not succeed stores no version. p.fault, the fault file that the session left
 // in its outbox as [readFault] read it or the error of a full suite that could not run, makes
 // the step push as after a session that did not succeed, and then fails the step, whatever the
-// push did, see [withPush]. With merge, the merge of the base after a session that pushes a
-// branch, the step is of kind [commitStepKind] up to the merge, which moves its lines to a
+// push did, see [withPush].
+//
+// prepared is the commits of [sessionPush.prepare], which the step pushes. With nil, the step
+// commits and checks first. With p.merge, the merge of the base after a session that pushes a
+// branch, that step is of kind [commitStepKind] up to the merge, which moves its lines to a
 // merge step and then a push step, see [baseMerge.inPush].
-func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) error {
+func (p *sessionPush) work(ctx context.Context, out session.Outcome, prepared *preparation.PreparedPush) error {
 	cut := func() bool { return ctx.Err() != nil }
-	name, kind, stepName := pushStepName(branch, run.System()), event.StepPush, pushStepName(branch, run.System())
-	if merge != nil && branch != nil {
+	branch, merge := p.branch, p.merge
+	name, kind, stepName := pushStepName(branch, p.run.System()), event.StepPush, pushStepName(branch, p.run.System())
+	if merge != nil && branch != nil && prepared == nil {
 		kind, stepName = commitStepKind, commitStepName(branch)
-		merge.result, merge.err, merge.committed = preparation.MergeResult{}, nil, false
+		merge.start()
 	}
 	// mergeErr is the error of a merge that the push step ran, which the run ends with after
 	// the step: the push itself carries its result.
 	var mergeErr error
 	work := func(w io.Writer) error {
-		httpClient, base, err := run.RunAPI()
+		client, err := p.client()
 		if err != nil {
-			return &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
+			return err
 		}
-		client, err := runapi.New(base, httpClient)
-		if err != nil {
-			return &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
-		}
-		end := failedEnd(out)
-		if fault != nil && end == "" {
-			// The session succeeded, and the run ends with the fault.
-			end = failedEnd(faultOutcome(out))
-		}
+		end := p.end(out)
 		store := func() error {
 			if end != "" {
 				return nil
 			}
-			if err := outputs.store(ctx, w, client, runID, end, branch, checks); err != nil {
+			if err := p.outputs.store(ctx, w, client, p.runID, end, branch, p.checks); err != nil {
 				return &runLineError{err}
 			}
 			return nil
 		}
-		if branch != nil {
-			// Every push passes the scope check first. A session that did not succeed
-			// stores nothing, so its push checks no output.
-			check := func(version []preparation.Repository) error {
-				if err := checks.scopeCheck(ctx, branch, dir); err != nil || end != "" {
-					return err
-				}
-				return outputsBeforePush(outputs, branch.Ref, version)
-			}
-			// After the checks, the merge moves the lines from this step to a merge step, then
-			// to a push step, see [baseMerge.inPush].
-			if lines, ok := w.(*stepLines); ok && merge != nil {
-				branch.Merge = merge.inPush(lines, cut, name)
-				defer func() { branch.Merge = nil }()
-			}
-			runEnded, err := pushWorkBranch(ctx, run, w, branch, dir, runNumber, end, agentStopped, check, store)
-			*ended = runEnded
-			// A merge that failed, after a push that passed, ends the run, and leaves the push
-			// step succeeded: its step has the merge's failure. The session's outputs are
-			// stored first, unless the run is over; a store that fails is the step's error, and
-			// the run ends with it.
-			var line *runLineError
-			if merge != nil && merge.err != nil && errors.As(err, &line) && line.err == merge.err {
-				if runEnded == "" {
-					if err := store(); err != nil {
-						return err
-					}
-				}
-				mergeErr = err
-				return nil
-			}
+		if branch == nil {
+			return store()
+		}
+		// After the checks, the merge moves the lines from this step to a merge step, then
+		// to a push step, see [baseMerge.inPush].
+		if lines, ok := w.(*stepLines); ok && merge != nil && prepared == nil {
+			branch.Merge = merge.inPush(lines, cut, name)
+			defer func() { branch.Merge = nil }()
+		}
+		proxies, err := openPushProxies(p.run, w)
+		if err != nil {
 			return err
 		}
-		return store()
+		defer proxies.close()
+		p.ended, err = pushThen(ctx, p.run, branch, merge, proxies, func() error {
+			var err error
+			if prepared != nil {
+				_, err = prepared.Push(ctx, proxies.read.proxy, proxies.push.proxy, p.tested, w)
+			} else {
+				_, err = preparation.Push(ctx, p.dir, os.Environ(), branch, commitMessage(p.runNumber, end), proxies.read.proxy, proxies.push.proxy, p.agentStopped, p.check(ctx, end), w)
+			}
+			return err
+		}, store)
+		// A merge that failed, after a push that passed, ends the run, and leaves the push
+		// step succeeded: its step has the merge's failure. The session's outputs are
+		// stored first, unless the run is over; a store that fails is the step's error, and
+		// the run ends with it.
+		var line *runLineError
+		if merge != nil && merge.err != nil && errors.As(err, &line) && line.err == merge.err {
+			if p.ended == "" {
+				if err := store(); err != nil {
+					return err
+				}
+			}
+			mergeErr = err
+			return nil
+		}
+		return err
 	}
-	err := inStep(run, stderr, kind, stepName, cut, func(w io.Writer) error {
+	err := inStep(p.run, p.stderr, kind, stepName, cut, func(w io.Writer) error {
 		err := work(w)
-		if fault != nil {
+		if p.fault != nil {
 			if err == nil {
 				err = mergeErr
 			}
-			err = &runLineError{withPush(fault, err)}
+			err = &runLineError{withPush(p.fault, err)}
 		}
-		// A commit step that failed aborts the merge with conflicts that is still in
-		// progress, and keeps its own failure.
-		if err != nil && merge != nil && branch != nil && !merge.committed && !cut() {
-			merge.abortInStep(ctx, w)
-		}
+		p.abortIn(ctx, w, err)
 		return err
 	})
 	if err == nil {
@@ -382,36 +544,53 @@ func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *prep
 	return err
 }
 
-// pushWorkBranch pushes what the agent left on branch, as [pushWork] has it, and reports what
-// the push moved. check is the check of [preparation.Push] before the first push, nil for
-// none. runEnded is the line of [runEndedLine] when the report found the run over. After
-// the report, unless the push or the report failed or the run is over, it closes the read
-// proxy and calls store.
-func pushWorkBranch(ctx context.Context, run openedRun, w io.Writer, branch *preparation.WorkBranch, dir string, runNumber int, end string, agentStopped bool, check func([]preparation.Repository) error, store func() error) (runEnded string, err error) {
-	h, err := run.PushProxy()
-	if err != nil {
-		return "", &runLineError{pushProxyError(err)}
-	}
-	secretmask.Default().AddURLPassword(h.proxy.URL)
-	defer h.close()
-	// The head of the branch is read through the host proxy, with the read credential: the
-	// push proxy has the push credential alone, and git's ls-remote and fetch are
-	// requests that its push list does not have.
-	read, err := run.HostProxy()
-	if err != nil {
-		return "", &runLineError{fmt.Errorf(textPushNoReadProxy, shownError(err))}
-	}
-	secretmask.Default().AddURLPassword(read.proxy.URL)
-	defer read.close()
-	read.proxy.Notice = proxygit.NewNotice(w)
-	message := fmt.Sprintf(textChangesLeft, runNumber)
+// commitMessage is the message of the commit of what the agent of the run number left, with
+// end, the line of [failedEnd], "" for none.
+func commitMessage(number int, end string) string {
+	message := fmt.Sprintf(textChangesLeft, number)
 	if end != "" {
 		message += "\n\n" + end
 	}
-	_, pushErr := preparation.Push(ctx, dir, os.Environ(), branch, message, read.proxy, h.proxy, agentStopped, check, w)
+	return message
+}
+
+// pushProxies is the proxies of a push. The head of the branch is read through read, the host
+// proxy, with the read credential: the push proxy has the push credential alone, and git's
+// ls-remote and fetch are requests that its push list does not have.
+type pushProxies struct{ read, push hostProxy }
+
+// openPushProxies opens the proxies of a push whose lines w writes.
+func openPushProxies(run openedRun, w io.Writer) (*pushProxies, error) {
+	push, err := run.PushProxy()
+	if err != nil {
+		return nil, &runLineError{pushProxyError(err)}
+	}
+	secretmask.Default().AddURLPassword(push.proxy.URL)
+	read, err := run.HostProxy()
+	if err != nil {
+		push.close()
+		return nil, &runLineError{fmt.Errorf(textPushNoReadProxy, shownError(err))}
+	}
+	secretmask.Default().AddURLPassword(read.proxy.URL)
+	read.proxy.Notice = proxygit.NewNotice(w)
+	return &pushProxies{read: read, push: push}, nil
+}
+
+// close closes both proxies.
+func (p *pushProxies) close() {
+	p.read.close()
+	p.push.close()
+}
+
+// pushThen runs push, reports what it moved, and with merge makes the merges with conflicts that
+// the merge step left, see [baseMerge.leaveConflicts]. runEnded is the line of [runEndedLine]
+// when the report found the run over. After that, unless one of them failed or the run is over, it
+// closes the read proxy and calls store.
+func pushThen(ctx context.Context, run openedRun, branch *preparation.WorkBranch, merge *baseMerge, proxies *pushProxies, push, store func() error) (runEnded string, err error) {
+	pushErr := push()
 	// The push proxy ends with the push. The read proxy closes before the store, which does
 	// not use it.
-	h.close()
+	proxies.push.close()
 	runEnded, recordErr := recordPushed(ctx, run, branch)
 	switch {
 	case pushErr != nil && recordErr != nil:
@@ -423,8 +602,11 @@ func pushWorkBranch(ctx context.Context, run openedRun, w io.Writer, branch *pre
 	case runEnded != "":
 		return runEnded, nil
 	}
+	if err := merge.leaveConflicts(ctx, proxies.read.proxy); err != nil {
+		return "", &runLineError{err}
+	}
 	// The read credential is not open while the store waits.
-	read.close()
+	proxies.read.close()
 	if err := store(); err != nil {
 		return "", err
 	}

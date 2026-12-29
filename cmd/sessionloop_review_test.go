@@ -53,7 +53,9 @@ func answerFor(n int, workflow string) string {
 // inputs.json, and, for a session that has qory.review_session, what its files and the
 // reports folder were during the join.
 type reviewJoined struct {
-	spec    session.SessionSpec
+	spec session.SessionSpec
+	// after is the spec of the session's after step, zero for none.
+	after   session.AfterSpec
 	removed int
 	qory    map[string]any
 	seen    *reviewSeen
@@ -196,9 +198,10 @@ type reviewCfg struct {
 	// between, when set, is called with the number of the session that ended, when the run
 	// asks for the next session: no session runs then.
 	between func(n int)
-	// result, when set, is the result of each join in place of [suiteResultsIn]'s. It gets
-	// the run's events folder.
-	result func(runDir func() string) func() (*session.Result, error)
+	// result, when set, is the result of each join in place of [numbered]'s.
+	result func() (*session.Result, error)
+	// after, when set, is the result of each after step in place of [suiteAfter]'s.
+	after *session.AfterResult
 	// setup, when set, is called with the run's repository before the run starts, to change
 	// what the forge and the work item have. findings and postFindings are the run's
 	// Findings and PostFindings, see [cmd.Nowhere].
@@ -318,11 +321,9 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 		}
 		return nil
 	}
-	var current session.SessionSpec
 	p.mountsOf = func(spec session.SessionSpec) {
 		mu.Lock()
 		defer mu.Unlock()
-		current = spec
 		j := reviewJoined{spec: spec, removed: calls, qory: inputsOf(spec)}
 		// Every session of the run, a later session and a review join too, has session 1's
 		// run id in qory.run_id.
@@ -359,12 +360,28 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 		}
 	}
 	p.noOutput = true
-	results := suiteResultsIn(t, &current, func() string { return p.h.runDir })
+	end := suiteEnd{exit: 1}
 	if cfg.green {
-		results = suiteResultsEnding(t, &current, func() string { return p.h.runDir }, suiteEnd{})
+		end.exit = 0
 	}
+	afterSeen := func(spec session.AfterSpec) {
+		mu.Lock()
+		defer mu.Unlock()
+		// The tests of the merge before the first session are no session's.
+		if len(joins) > 0 {
+			joins[len(joins)-1].after = spec
+		}
+	}
+	suiteAfter(t, func() string { return p.h.runDir }, end, afterSeen)
+	if cfg.after != nil {
+		t.Cleanup(cmd.SetRunAfter(func(_ context.Context, spec session.AfterSpec) (*session.AfterResult, error) {
+			afterSeen(spec)
+			return cfg.after, nil
+		}))
+	}
+	results := numbered()
 	if cfg.result != nil {
-		results = cfg.result(func() string { return p.h.runDir })
+		results = cfg.result
 	}
 	if cfg.fail1 {
 		inner := results
@@ -569,12 +586,11 @@ func TestAReviewSessionJoinsReadOnlyBetweenTwoWriteSessions(t *testing.T) {
 			}
 		}
 	}
-	// The push step of session 1 removed the setup container, and the review join removed
-	// it once more before its own join; session 2 has no push step, so qory removes it a
-	// third time before the next-session request, and session 3's push step is the fourth
-	// call.
-	if joins[0].removed != 0 || joins[1].removed != 2 || joins[2].removed != 3 {
-		t.Errorf("RemoveSetup had been called %d, %d and %d times at the joins, want 0, 2 and 3", joins[0].removed, joins[1].removed, joins[2].removed)
+	// The push step of session 1 removed the setup container, and so did its full suite, before
+	// its own step; the review join removed it a third time before its own join; session 2 has
+	// no push step, so qory removes it a fourth time before the next-session request.
+	if joins[0].removed != 0 || joins[1].removed != 3 || joins[2].removed != 4 {
+		t.Errorf("RemoveSetup had been called %d, %d and %d times at the joins, want 0, 3 and 4", joins[0].removed, joins[1].removed, joins[2].removed)
 	}
 	if got := r.pushSteps(); len(got) != 2 || got[0] != event.StateSucceeded || got[1] != event.StateSucceeded {
 		t.Errorf("the push steps exited %v, want two succeeded", got)
@@ -655,12 +671,12 @@ func TestAReviewJoinComposesWithTheConfigurationOfSession1(t *testing.T) {
 }
 
 // TestAReviewJoinWhoseSetupRemovalFailsStopsTheRun is the run of
-// [TestAReviewSessionJoinsReadOnlyBetweenTwoWriteSessions] whose second call of
+// [TestAReviewSessionJoinsReadOnlyBetweenTwoWriteSessions] whose third call of
 // RemoveSetup, the review join's, fails: session 2 does not join, the run closes failed
 // with the reason read_needs_setup_removed, and session 1's push stays.
 func TestAReviewJoinWhoseSetupRemovalFailsStopsTheRun(t *testing.T) {
 	r, joins, p := reviewRun(t, func(call int) error {
-		if call == 2 {
+		if call == 3 {
 			return errors.New("the engine refused")
 		}
 		return nil
@@ -1018,31 +1034,26 @@ func TestTheLoopKeepsTheSuiteOfTheLastSessionForTheReview(t *testing.T) {
 	}
 }
 
-// TestAReviewJoinAfterChangesLeftUncommittedStopsWithTheirText is a run whose session 1
-// commits a file and leaves another uncommitted: the push step commits it as "Changes left
-// by run 1" on top of the commit that the suite ran on, so the pushed head is not the
-// suite's commit. The review session does not join; the run closes failed with the text
-// of changes left behind, whose line 1 wraps after its comma, with both commits on line 2.
-func TestAReviewJoinAfterChangesLeftUncommittedStopsWithTheirText(t *testing.T) {
-	var suiteCommit string
-	r, joins, p := reviewRunWith(t, reviewCfg{
-		writes: []int{1},
-		left: func(dir string, n int) {
-			suiteCommit = proxygittest.Git(t, dir, "rev-parse", "HEAD")
-			writeFile(t, filepath.Join(dir, "left.txt"), "left\n")
-		},
-	}, answerFor(2, "review-changes"))
-	if len(joins) != 1 {
-		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
-	}
-	r.wantsClose(t, event.StateFailed, 1)
-	if suiteCommit == "" || r.err == nil {
-		t.Fatalf("the run ended with %v and the suite's commit %q\n%s", r.err, suiteCommit, r.out)
-	}
-	head := p.branchHead(t)
-	want := "The agent left changes uncommitted,\n  so the suite did not run on the pushed commit and the review did not start\n" +
-		"  The push committed them as " + head + " on top of " + suiteCommit + ", the commit the suite ran on; the code is used"
-	if r.err.Error() != want {
-		t.Errorf("the error is %q, want %q", r.err.Error(), want)
+// TestAReviewJoinAfterChangesLeftUncommittedReadsTheirSuite is a run whose session 1 leaves a
+// file uncommitted, with and without a commit before it: qory commits the file, the suite runs
+// on that commit, and the review join of session 2 reads it with the suite's result.
+func TestAReviewJoinAfterChangesLeftUncommittedReadsTheirSuite(t *testing.T) {
+	for name, writes := range map[string][]int{"with a commit": {1}, "with no commit": {}} {
+		t.Run(name, func(t *testing.T) {
+			joined := 0
+			r, joins, p := reviewRunWith(t, reviewCfg{
+				writes: writes,
+				joined: func(spec session.SessionSpec) {
+					if joined++; joined == 1 {
+						writeFile(t, filepath.Join(spec.Dir, "left.txt"), "left\n")
+					}
+				},
+			}, answerFor(2, "review-changes"))
+			r.wantsClose(t, event.StateSucceeded, 0)
+			head := p.branchHead(t)
+			if seen := reviewSessionOf(t, joins, 1); seen.commit != head || !strings.Contains(seen.suite, "qory-suite-head "+head) {
+				t.Errorf("the review reads %s with the suite result %q, want both of %s", seen.commit, seen.suite, head)
+			}
+		})
 	}
 }

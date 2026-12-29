@@ -30,8 +30,8 @@ func launchFaultRun(t *testing.T, h helperRun, test string, noGit bool) {
 		run:      apiRun{api: h.api, dir: h.runDir}, spec: spec, runID: "r1", walled: true, fullSuite: true,
 		said: func(string) {},
 	})
-	if r == nil || r.fault == nil || len(spec.After) != 0 {
-		t.Fatalf("suite %v, After %q, want a fault and no After", r != nil, spec.After)
+	if r == nil || r.fault == nil || len(r.command) != 0 {
+		t.Fatalf("suite %+v, want a fault and no command", r)
 	}
 	r.said = func(string) {}
 	*h.suiteRun = *r

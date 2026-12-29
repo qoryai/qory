@@ -90,6 +90,9 @@ type MergeResult struct {
 	BaseVersion string
 	// DraftVersion is HEAD of the working folder before the merge, in full.
 	DraftVersion string
+	// Conflicts is the paths with conflicts of a [MergeConflicted], in the order git
+	// merge-tree lists them.
+	Conflicts []string
 }
 
 // mergeConflict is the merge with conflicts that [MergeBase] left in a repository: head and
@@ -160,6 +163,19 @@ func (b *WorkBranch) BaseIn(i int) *BranchBase {
 	return &base
 }
 
+// PushedBaseIn is the [WorkBranch.BaseIn] of the folder of the repository i of b as its branch at
+// the forge has it: without the merge that no push carried there yet, see [WorkRepository.Held].
+func (b *WorkBranch) PushedBaseIn(i int) *BranchBase {
+	if i >= len(b.Repositories) || !b.Repositories[i].Held() {
+		return b.BaseIn(i)
+	}
+	base := b.Repositories[i].pushedBase
+	if base.Commit == "" {
+		return nil
+	}
+	return &base
+}
+
 // setBaseIn sets the [WorkBranch.BaseIn] of the folder of the repository i of b to base.
 func (b *WorkBranch) setBaseIn(i int, base BranchBase) {
 	if i == 0 {
@@ -223,8 +239,8 @@ func (r *WorkRepository) dropMergeHistory() {
 // rebasing. It returns the state:
 //   - [MergeCurrent] when that head is in the history of HEAD, and no merge is made; [WorkBranch.Base]
 //     moves to it, as after a session that committed a merge;
-//   - [MergeMerged] when HEAD is qory's merge commit now, and [WorkBranch.Base] moves to the
-//     base's head;
+//   - [MergeMerged] when HEAD is qory's merge commit now, held until a push carries it to the
+//     branch, see [WorkRepository.Held], and [WorkBranch.Base] moves to the base's head;
 //   - [MergeConflicted] when the merge has conflicts: it stays in progress, with MERGE_HEAD at
 //     the base's head, and [WorkBranch.MergeStart] is set, with [MergeStartRef] at it.
 //
@@ -253,19 +269,52 @@ func MergeFolder(ctx context.Context, dir string, base []string, b *WorkBranch, 
 	if i >= len(b.Repositories) {
 		return MergeResult{}, nil
 	}
-	return mergeInto(ctx, dir, base, b, i, read, BaseOf(b.Repositories[i]), true)
+	return mergeInto(ctx, dir, base, b, i, read, mergeOf{ref: BaseOf(b.Repositories[i]), moves: true})
+}
+
+// MergeClean is [MergeFolder] that makes only a merge with no conflict. For a merge with
+// conflicts it returns the same result and leaves the folder as it was, so the checks of the
+// session's commit run on that commit: [MergeConflicts] then makes the merge.
+func MergeClean(ctx context.Context, dir string, base []string, b *WorkBranch, i int, read proxygit.Proxy) (MergeResult, error) {
+	if i >= len(b.Repositories) {
+		return MergeResult{}, nil
+	}
+	return mergeInto(ctx, dir, base, b, i, read, mergeOf{ref: BaseOf(b.Repositories[i]), moves: true, clean: true})
+}
+
+// MergeConflicts makes the merge with conflicts that [MergeClean] did not make, of the base
+// version of result, and leaves it in progress as [MergeFolder] does. It does nothing for any
+// other result, and while a merge with conflicts is in progress in the folder.
+func MergeConflicts(ctx context.Context, dir string, base []string, b *WorkBranch, i int, read proxygit.Proxy, result MergeResult) error {
+	if result.State != MergeConflicted || b.Repositories[i].conflict.open {
+		return nil
+	}
+	_, err := mergeInto(ctx, dir, base, b, i, read, mergeOf{ref: BaseOf(b.Repositories[i]), tip: result.BaseVersion, moves: true})
+	return err
+}
+
+// mergeOf is the merge that [mergeInto] makes.
+type mergeOf struct {
+	// ref is the branch that it merges, "" for none, and tip the commit of ref to merge, "" for
+	// the head that ref has at the forge.
+	ref, tip string
+	// moves is whether the merge moves the folder's [WorkBranch.BaseIn]: true for the
+	// folder's base, and false for the new commits of a person's branch, see
+	// [WorkBranch.catchUp].
+	moves bool
+	// clean is whether a merge with conflicts leaves the folder as it was, see [MergeClean].
+	clean bool
 }
 
 // errQoryMoved is the error of [mergeInto] for a merge of a person's new commits that would
 // change .qory in the working folder. Nothing has changed there.
 var errQoryMoved = errors.New("the new commits change .qory")
 
-// mergeInto is [MergeFolder] with the branch that it merges, ref, "" for none, and whether a
-// merge moves the folder's [WorkBranch.BaseIn], moves: true for the folder's base, and false
-// for the new commits of a person's branch, see [WorkBranch.catchUp]. Those must leave the
+// mergeInto is [MergeFolder] for the merge m. The new commits of a person's branch must leave the
 // .qory of the working folder, which the run was composed from, as the run has it: a merge
 // that would change it is [errQoryMoved], before any git writes the folder.
-func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i int, read proxygit.Proxy, ref string, moves bool) (MergeResult, error) {
+func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i int, read proxygit.Proxy, m mergeOf) (MergeResult, error) {
+	ref, tip, moves := m.ref, m.tip, m.moves
 	if ref == "" {
 		return MergeResult{}, nil
 	}
@@ -294,7 +343,7 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 		if err != nil {
 			return MergeResult{}, gitFailedWith(err)
 		}
-		return MergeResult{State: MergeConflicted, BaseVersion: c.base, DraftVersion: strings.TrimSpace(head)}, nil
+		return MergeResult{State: MergeConflicted, BaseVersion: c.base, DraftVersion: strings.TrimSpace(head), Conflicts: b.ConflictedPathsIn(i)}, nil
 	}
 	if err != nil || got != "" {
 		return MergeResult{}, failed(textMergeOpen)
@@ -305,9 +354,10 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 		return MergeResult{}, gitFailedWith(err)
 	}
 	head := strings.TrimSpace(out)
-	tip, err := remoteHead(ctx, stepGit(&read, ""), folder, b.system, r.Path, ref)
-	if err != nil {
-		return MergeResult{}, readFailed(err)
+	if tip == "" {
+		if tip, err = remoteHead(ctx, stepGit(&read, ""), folder, b.system, r.Path, ref); err != nil {
+			return MergeResult{}, readFailed(err)
+		}
 	}
 	if tip == "" {
 		return MergeResult{DraftVersion: head}, nil
@@ -370,6 +420,7 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 		return MergeResult{}, gitFailedWith(err)
 	}
 	paths := conflictPaths(conflicts)
+	result.Conflicts = paths
 	if slices.ContainsFunc(paths, func(p string) bool { return p == checkout.Dir || strings.HasPrefix(p, checkout.Dir+"/") }) {
 		return MergeResult{}, failed(textMergeQory)
 	}
@@ -381,6 +432,9 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 		if !same {
 			return MergeResult{}, errQoryMoved
 		}
+	}
+	if !clean && m.clean {
+		return done(MergeConflicted)
 	}
 	wants := []string{head, tip}
 	var start string
@@ -460,6 +514,16 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 	if clean {
 		if err := putBackAfter(); err != nil {
 			return MergeResult{}, err
+		}
+		if moves {
+			out, err := git(ctx, folder, "rev-parse", "--verify", "HEAD")
+			if err != nil {
+				return MergeResult{}, gitFailedWith(err)
+			}
+			if before := b.BaseIn(i); !r.Held() && before != nil {
+				r.pushedBase = *before
+			}
+			r.held, r.heldBase = strings.TrimSpace(out), tip
 		}
 		moveBase()
 		return done(MergeMerged)

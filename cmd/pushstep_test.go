@@ -524,6 +524,8 @@ type pushRepo struct {
 	noPush  bool
 	// kept has a run whose ContainerKept is true: a container of the run may still run.
 	kept bool
+	// afterKept has the same from the full suite's step on.
+	afterKept bool
 	// onCall, when set, gets each call the run makes, as it is made.
 	onCall func(string)
 	// mountsOf, when set, gets the spec of the agent's session.
@@ -786,7 +788,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 			}
 			return p.setupErr
 		},
-		OnClose: p.onClose, ContainerKept: p.kept,
+		OnClose: p.onClose, ContainerKept: p.kept, AfterKept: p.afterKept,
 		OnCloseOutputs: func(outputs []string) { got.outputs = append(got.outputs, outputs) },
 		OnCloseFault:   func(fault *session.Fault) { got.faults = append(got.faults, fault) },
 		OnStep: func(e cmd.StepEvent) {
