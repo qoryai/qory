@@ -101,14 +101,21 @@ func (codex) Call(rules sessionguard.Rules, call []byte) error {
 	if err := json.Unmarshal(call, &c); err != nil {
 		return fmt.Errorf(textGuardUnread, err)
 	}
+	// A call of an agent that is not the main one has the agent's own transcript.
+	unnamed := c.Agent == "" && (c.AgentID != "" || c.Session == "" || !strings.Contains(filepath.Base(c.Transcript), c.Session))
 	if dir := os.Getenv(proofVariable); dir != "" {
 		if c.Input.Command == nil {
 			c.Input.Command = new(string)
 		}
+		if c.Agent != "" || unnamed {
+			c.Tool = "agent " + c.Tool
+		}
+		if strings.HasSuffix(c.Tool, "spawn_agent") && bytes.Contains(call, []byte(proofAgent)) {
+			*c.Input.Command = proofAgent
+		}
 		return proofCall(dir, c.Tool, *c.Input.Command)
 	}
-	// A call of an agent that is not the main one has the agent's own transcript.
-	if c.Agent == "" && (c.AgentID != "" || c.Session == "" || !strings.Contains(filepath.Base(c.Transcript), c.Session)) {
+	if unnamed {
 		return errors.New(textGuardAgent)
 	}
 	switch c.Tool {

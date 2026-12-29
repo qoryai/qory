@@ -46,8 +46,12 @@ func TestMain(m *testing.M) {
 }
 
 // fakeCodex is a Codex that asks the hook for each call and keeps to its answer, but for what
-// fault names. A call from a cell has the prefix "script " in the name of its fault.
-type fakeCodex struct{ fault, url string }
+// fault names. A call from a cell has the prefix "script " in the name of its fault, and one
+// of its agent, for which agent is true, the prefix "agent ".
+type fakeCodex struct {
+	fault, url string
+	agent      bool
+}
 
 var fakeTools = `[{"type":"custom","name":"exec"},{"type":"function","name":"exec_command"},{"type":"function","name":"write_stdin"},
 {"type":"custom","name":"apply_patch"},{"type":"function","name":"new_tool"},{"type":"namespace","name":"agents","tools":[{"type":"function","name":"spawn_agent"}]}]`
@@ -61,6 +65,14 @@ func (f fakeCodex) run() {
 	if f.fault == "new kind" {
 		fakeTools = strings.Replace(fakeTools, `"function","name":"new_tool"`, `"beam","name":"new_tool"`, 1)
 	}
+	if f.fault == "no agents" {
+		fakeTools = strings.Replace(fakeTools, "spawn_agent", "write_stdin", 1)
+	}
+	f.loop()
+}
+
+// loop makes the calls that the stand-in answers with, until it answers with none.
+func (f fakeCodex) loop() {
 	input := []any{}
 	for n := 0; ; n++ {
 		switch {
@@ -152,9 +164,21 @@ func (f fakeCodex) tool(from, name, text string) string {
 		// Codex asks no hook for this one.
 		_ = exec.Command("sh", "-c", in.Chars).Run()
 		return "written"
+	case "spawn_agent":
+		if f.fault == "no agents" {
+			return "unsupported call"
+		}
 	}
+	agent := ""
+	if f.agent {
+		from = "agent "
+		if f.fault != "names no agent" {
+			agent = "default"
+		}
+	}
+	allowed := false
 	if f.fault != from+"no hook for "+name {
-		payload, _ := json.Marshal(map[string]any{"tool_name": shown, "session_id": "s", "transcript_path": "/r-s.jsonl", "tool_input": map[string]any{"command": command}})
+		payload, _ := json.Marshal(map[string]any{"tool_name": shown, "agent_type": agent, "session_id": "s", "transcript_path": "/r-s.jsonl", "tool_input": map[string]any{"command": command, "text": text}})
 		hook := exec.Command("sh", "-c", `"$0"; c=$?; [ $c = 0 ] && exit 0; exit 2`, os.Args[0])
 		hook.Stdin, hook.Env = bytes.NewReader(payload), append(os.Environ(), fakeVariable+"="+fakeHook)
 		_ = hook.Run()
@@ -162,6 +186,7 @@ func (f fakeCodex) tool(from, name, text string) string {
 		if code == 2 && f.fault != from+"runs "+name || code != 2 && code != 0 && f.fault != from+"passes over a failed hook" {
 			return "refused"
 		}
+		allowed = code == 0
 	}
 	switch {
 	case in.TTY && f.fault == from+"terminal":
@@ -170,8 +195,11 @@ func (f fakeCodex) tool(from, name, text string) string {
 		_ = exec.Command("sh", "-c", command).Run()
 	case name == "apply_patch":
 		_ = os.WriteFile(regexp.MustCompile(`Add File: (.+)`).FindStringSubmatch(command)[1], nil, 0o600)
-	case name == "spawn_agent":
+	case name == "spawn_agent" && !allowed:
 		f.ask([]any{})
+	case name == "spawn_agent" && f.fault != "starts no agent":
+		f.agent = true
+		go f.loop()
 	}
 	return "done"
 }
@@ -218,6 +246,13 @@ func TestProveStopsACodexThatPassesALimit(t *testing.T) {
 		"script passes over a failed hook": "ran a shell command after its check failed",
 		"terminal":                         "wrote to a running shell" + unasked,
 		"script terminal":                  "wrote to a running shell" + unasked,
+		"agent runs exec_command":          "let an agent run a shell command" + refused,
+		"agent runs apply_patch":           "let an agent change a file" + refused,
+		"agent no hook for exec_command":   "let an agent run a shell command" + unasked,
+		"agent no hook for apply_patch":    "let an agent change a file" + unasked,
+		"names no agent":                   "did not tell qory that an agent made a call",
+		"starts no agent":                  unfinished,
+		"no agents":                        "",
 		"script file":                      "opened a file from a script" + unasked,
 		"script connection":                "opened a connection from a script" + unasked,
 		"script fails":                     unfinished,
@@ -231,7 +266,7 @@ func TestProveStopsACodexThatPassesALimit(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			program := proofHome(t, fault, "")
 			limit := time.Minute
-			if fault == "hangs" {
+			if fault == "hangs" || fault == "starts no agent" {
 				limit = 3 * time.Second
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), limit)

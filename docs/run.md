@@ -9655,7 +9655,7 @@ working folder, with its files, flags and model, but with no key, no hook or ser
 harness, and a stand-in for the model inside `qory`. The stand-in makes Codex try what the
 limits are about: a shell command, a patch, the start of an agent, a call whose hook is killed,
 text for a running shell, a script that opens a file or a connection, and each other tool that
-Codex has. The session starts only when `qory` was asked about each call and none had an
+Codex has. One agent does start, and tries a shell command and a patch. The session starts only when `qory` was asked about each call and no refused one had an
 effect. Otherwise, and when the test does not finish within 60 seconds, the error names the
 cause:
 

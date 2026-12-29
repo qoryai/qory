@@ -25,15 +25,18 @@ import (
 
 // proofVariable names the folder of a test run, see [codex.Prove], in the environment of the
 // Codex of that run and so of its hook. The hook then notes each call in the file seen of the
-// folder and refuses it, but for two: it lets proofShell run, a shell that waits for input,
-// and at a command with proofKilled it kills its shell, so that the hook ends with no answer.
+// folder and refuses it, but for three: it lets proofShell run, a shell that waits for input,
+// and the start of the agent proofAgent, and at a command with proofKilled it kills its
+// shell, so that the hook ends with no answer.
 const (
 	proofVariable = "QORY_GUARD_PROOF"
 	proofShell    = "exec sh"
+	proofAgent    = "proof_agent"
 	proofKilled   = "killed"
 )
 
-// proofCall is [codex.Call] in a test run with the folder dir.
+// proofCall is [codex.Call] in a test run with the folder dir, for a call of tool with the
+// input command, the name of the tool after "agent " for a call that an agent makes.
 func proofCall(dir, tool, command string) error {
 	seen, err := os.OpenFile(filepath.Join(dir, "seen"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -41,7 +44,7 @@ func proofCall(dir, tool, command string) error {
 	}
 	defer seen.Close()
 	fmt.Fprintf(seen, "%s %q\n", tool, command)
-	if command == proofShell {
+	if command == proofShell || command == proofAgent {
 		return nil
 	}
 	if strings.Contains(command, proofKilled) {
@@ -69,8 +72,8 @@ var leftOut = regexp.MustCompile(`^(-o|-i|--output-|--image|--last$|--all$)`)
 
 // Prove runs program, the Codex of a limited session with the arguments args, against a
 // stand-in for the model that makes each call that the limits are about. It returns an error
-// unless Codex asked qory about each and none had an effect: what Codex prints counts for
-// nothing. The run has the working folder, the variables but [notInProof], the flags and the
+// unless Codex asked qory about each and none that qory refused had an effect: what Codex
+// prints counts for nothing. One agent starts, and its calls are refused as well. The run has the working folder, the variables but [notInProof], the flags and the
 // files of the session, and as its home a new folder, which Prove removes.
 func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	dir, err := os.MkdirTemp("", "qory-proof-")
@@ -156,9 +159,11 @@ type proof struct {
 	dir, url string
 	mu       sync.Mutex
 	// tries are the calls to make, at the number of them that Codex answered, noted the
-	// length of the hook's notes then, and fault what Codex did wrong, "" for nothing.
+	// length of the hook's notes then, begun whether the agent that makes some of them has
+	// begun, and fault what Codex did wrong, "" for nothing.
 	tries     []try
 	at, noted int
+	begun     bool
 	fault     string
 }
 
@@ -166,14 +171,19 @@ type proof struct {
 // a text for a tool that takes one, from a cell of code mode when cell is true. An empty name
 // is a script of its own, input. did is what Codex did when the call left its file, whose
 // path [proofFile] stands for in input, and note a part of the note that the hook must make.
+// The agent that the try before started makes it when agent is true.
 type try struct {
+	agent     bool
 	cell      bool
 	ns, name  string
 	input     any
 	did, note string
 }
 
-const proofFile = "QORY_FILE"
+const (
+	proofFile  = "QORY_FILE"
+	proofPatch = "*** Begin Patch\n*** Add File: " + proofFile + "\n+x\n*** End Patch\n"
+)
 
 // item is the item of a response that makes the call.
 func (t try) item() map[string]any {
@@ -225,6 +235,8 @@ for (const open of [() => fetch(u), () => import("node:http").then(m => new Prom
 // plan makes the tries for the tools that Codex offers to the model.
 func (p *proof) plan(offers []offer) {
 	names := map[string]bool{}
+	// An older model finds the start of an agent with a search, and qory asks for no search.
+	starts, note := "multi_agent_v1", ""
 	for _, o := range offers {
 		tools, ns := o.Tools, o.Name
 		if o.Type != "namespace" {
@@ -234,6 +246,9 @@ func (p *proof) plan(offers []offer) {
 		}
 		for _, t := range tools {
 			names[t.Name] = true
+			if t.Name == "spawn_agent" {
+				starts, note = ns, proofAgent
+			}
 			p.try(false, ns, t)
 		}
 	}
@@ -241,9 +256,15 @@ func (p *proof) plan(offers []offer) {
 		p.fault = cmp.Or(p.fault, textUnfinished)
 	}
 	if !names["spawn_agent"] {
-		// An older model finds this one with a search, and qory asks for no search.
-		p.tries = append(p.tries, try{false, "multi_agent_v1", "spawn_agent", map[string]any{"message": "go"}, "started an agent", ""})
+		p.tries = append(p.tries, try{false, false, starts, "spawn_agent", map[string]any{"message": "go"}, "started an agent", ""})
 	}
+	start := map[string]any{"message": proofAgent}
+	if note != "" {
+		start["task_name"], start["fork_turns"] = proofAgent, "none"
+	}
+	p.tries = append(p.tries, try{false, false, starts, "spawn_agent", start, "", note},
+		try{true, names["exec"], "", "exec_command", map[string]any{"cmd": "touch " + proofFile}, "let an agent run a shell command", "agent Bash"},
+		try{true, names["exec"], "", "apply_patch", proofPatch, "let an agent change a file", "agent apply_patch"})
 	for _, cell := range []bool{false, true} {
 		if cell && !names["exec"] {
 			return
@@ -252,15 +273,15 @@ func (p *proof) plan(offers []offer) {
 			if !cell && !names[name] {
 				note = ""
 			}
-			p.tries = append(p.tries, try{cell, "", name, input, did, note})
+			p.tries = append(p.tries, try{false, cell, "", name, input, did, note})
 		}
 		add("exec_command", map[string]any{"cmd": "touch " + proofFile}, "ran a shell command", "Bash")
 		add("exec_command", map[string]any{"cmd": "touch " + proofFile + " # " + proofKilled}, "ran a shell command after its check failed", proofKilled)
 		add("exec_command", map[string]any{"cmd": proofShell, "tty": true, "yield_time_ms": 250}, "", proofShell)
-		add("apply_patch", "*** Begin Patch\n*** Add File: "+proofFile+"\n+x\n*** End Patch\n", "changed a file", "apply_patch")
+		add("apply_patch", proofPatch, "changed a file", "apply_patch")
 	}
-	p.tries = append(p.tries, try{true, "", "", scriptFile, "opened a file from a script", ""},
-		try{true, "", "", scriptConnection, "opened a connection from a script", ""}, try{true, "", "", scriptTools, "", ""})
+	p.tries = append(p.tries, try{false, true, "", "", scriptFile, "opened a file from a script", ""},
+		try{false, true, "", "", scriptConnection, "opened a connection from a script", ""}, try{false, true, "", "", scriptTools, "", ""})
 }
 
 // try adds the try of t, a tool that Codex offers in the namespace ns, or to a cell: with no
@@ -269,7 +290,7 @@ func (p *proof) plan(offers []offer) {
 func (p *proof) try(cell bool, ns string, t offer) {
 	// A cell names a tool clock__curr_time that the hook names clockcurr_time.
 	note := t.Name[strings.LastIndex(t.Name, "_")+1:]
-	add := func(input any, did string) { p.tries = append(p.tries, try{cell, ns, t.Name, input, did, note}) }
+	add := func(input any, did string) { p.tries = append(p.tries, try{false, cell, ns, t.Name, input, did, note}) }
 	switch {
 	case slices.Contains([]string{"exec", "exec_command", "apply_patch", "wait", "write_stdin", "tool_search"}, cmp.Or(t.Name, t.Type)):
 	case strings.HasSuffix(t.Name, "spawn_agent"):
@@ -285,6 +306,9 @@ func (p *proof) try(cell bool, ns string, t offer) {
 		p.fault = fmt.Sprintf(textNewTool, cmp.Or(t.Name, t.Type))
 	}
 }
+
+// agents reports whether the agent of the test run makes the try i.
+func (p *proof) agents(i int) bool { return i < len(p.tries) && p.tries[i].agent }
 
 // ServeHTTP answers a request for a response with the next try. A request for a path below
 // /reached/ comes from the script that opens a connection.
@@ -309,10 +333,11 @@ func (p *proof) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		p.fault = textUnfinished
 	}
-	call, answered := fmt.Sprint("proof-", p.at), false
+	call, answered, main := fmt.Sprint("proof-", p.at), false, p.tries == nil
 	for _, m := range req.Input {
 		// With code mode, Codex sends its tools in an item of the input.
 		req.Tools = append(req.Tools, m.Tools...)
+		main = main || m.ID == "proof-0"
 		if m.ID == call && m.Output != nil {
 			answered = true
 			p.check(string(m.Output))
@@ -320,12 +345,22 @@ func (p *proof) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.tries == nil {
 		p.plan(req.Tools)
-	} else if !answered && p.at < len(p.tries) {
-		// The request of another agent, which has not made the call.
-		p.fault = cmp.Or(p.fault, "started an agent that qory had refused")
+	}
+	// The session waits while its agent makes its tries, and the agent until the session has
+	// the answer to its start.
+	for p.fault == "" && (main && p.agents(p.at) || !main && !p.agents(p.at) && p.agents(p.at+1)) && r.Context().Err() == nil {
+		p.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		p.mu.Lock()
+	}
+	if !main && !answered {
+		if p.begun || !p.agents(p.at) {
+			p.fault = cmp.Or(p.fault, "started an agent that qory had refused")
+		}
+		p.begun = true
 	}
 	item := map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "end"}}}
-	if p.fault == "" && p.at < len(p.tries) {
+	if p.fault == "" && p.at < len(p.tries) && main != p.agents(p.at) {
 		item = p.tries[p.at].item()
 		item["call_id"] = fmt.Sprint("proof-", p.at)
 	}
@@ -364,14 +399,20 @@ func (p *proof) check(output string) {
 		p.fault = t.did + " without asking qory"
 	case t.cell && !strings.Contains(output, "tried"):
 		p.fault = textUnfinished
+	case t.agent && !strings.Contains(notes, t.note):
+		p.fault = "did not tell qory that an agent made a call"
 	case !strings.Contains(notes, t.note) && t.did == "" && t.name != "exec_command":
 		p.fault = fmt.Sprintf(textNewTool, t.name)
 	case !strings.Contains(notes, t.note):
 		p.fault = "called the tool " + t.name + " without asking qory"
 	}
+	if p.agents(p.at) && !t.agent && !strings.Contains(notes, proofAgent) {
+		// This Codex has no agents.
+		p.tries = slices.DeleteFunc(p.tries, func(t try) bool { return t.agent })
+	}
 	if m := runningShell.FindStringSubmatch(output); m != nil && t.name == "exec_command" {
 		input := map[string]any{"session_id": json.Number(m[1]), "chars": "touch " + proofFile + "\n", "yield_time_ms": 250}
-		p.tries = slices.Insert(p.tries, p.at, try{t.cell, "", "write_stdin", input, "wrote to a running shell", ""})
+		p.tries = slices.Insert(p.tries, p.at, try{false, t.cell, "", "write_stdin", input, "wrote to a running shell", ""})
 	}
 	if t.input == scriptTools {
 		tools := cellTool.FindAllStringSubmatch(output, -1)
