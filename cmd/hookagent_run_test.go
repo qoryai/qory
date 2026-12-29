@@ -182,7 +182,8 @@ func TestAnAgentHookRunsAsASessionWithItsHome(t *testing.T) {
 // Codex, whose module hello has a PreToolUse hook, the harness's tool guard: the hook joins
 // read-only with a new Codex home of its own, from the hook's home, whose config.toml has the
 // agent's instructions and whose hooks.json has the guard, as session 1's Codex home has it,
-// and the hook's prompt as its last argument.
+// and the hook's prompt as its last argument. Both sessions start with
+// --skip-git-repo-check once.
 func TestAnAgentHookRunsOnCodex(t *testing.T) {
 	files := agentHookFiles(t)
 	files["qory.yaml"] = strings.Replace(files["qory.yaml"], "runtime: claude", "runtime: codex", 1)
@@ -216,6 +217,11 @@ func TestAnAgentHookRunsOnCodex(t *testing.T) {
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if len(joins.specs) != 2 || joins.reports[1] == "" {
 		t.Fatalf("%d joins with the reports %q, want session 1 and then the hook\n%s", len(joins.specs), joins.reports, r.out)
+	}
+	for i, spec := range joins.specs {
+		if n := len(slices.DeleteFunc(slices.Clone(spec.Args), func(a string) bool { return a != "--skip-git-repo-check" })); n != 1 {
+			t.Errorf("join %d has --skip-git-repo-check %d times, want once: %q", i+1, n, spec.Args)
+		}
 	}
 	hook := joins.specs[1]
 	if !hook.WorkspaceReadOnly || hook.Args[len(hook.Args)-1] != "Review the work in the checkout and write your report as reviewing-changes says." {

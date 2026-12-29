@@ -405,11 +405,16 @@ func TestAWalledCodexWriteRunFromACodeWithTheCacheInItsCheckoutStops(t *testing.
 // TestAWalledCodexWriteRunFromACodeWritesInTheCheckout is a walled Codex write run from a
 // run code: it gets no copy, binds the checkout writable, and mounts the Codex home from a
 // new folder of the run under the user's cache. config.toml marks the checkout untrusted,
-// rules/ has no read-access.rules, and the run's
-// folder is gone once the run ends.
+// rules/ has no read-access.rules, and the run's folder is gone once the run ends. The
+// checkout is no git repository, and Codex gets --skip-git-repo-check once, without which
+// codex exec exits there.
 func TestAWalledCodexWriteRunFromACodeWritesInTheCheckout(t *testing.T) {
 	var seen []seenHome
-	r := codexWriteFromCode(t, &seen, nil)
+	r := codexWriteFromCode(t, &seen, func(root string) {
+		if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if !r.joined || len(seen) != 1 {
 		t.Fatalf("%v (exit %d), want one join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
@@ -420,6 +425,14 @@ func TestAWalledCodexWriteRunFromACodeWritesInTheCheckout(t *testing.T) {
 	wants(t, seen[0].config, "[projects.\""+r.spec.Dir+"\"]\n    trust_level = \"untrusted\"\n")
 	if slices.Contains(seen[0].rules, codex.ReadRulesName) {
 		t.Errorf("a write run's rules: %q", seen[0].rules)
+	}
+	if _, err := os.Lstat(filepath.Join(r.spec.Dir, ".git")); !os.IsNotExist(err) {
+		t.Errorf("the checkout has a .git: %v", err)
+	}
+	args := []string{"exec", "--sandbox", "danger-full-access", "--config", `approval_policy="never"`, "--json", "--skip-git-repo-check", "--add-dir", r.inputDir,
+		"[$workflow-hello](" + codex.HomeInWall + "/skills/workflow-hello/SKILL.md) " + filepath.Join(r.inputDir, "inputs.json")}
+	if !slices.Equal(r.spec.Args, args) {
+		t.Errorf("Codex starts with %q, want %q", r.spec.Args, args)
 	}
 	if _, err := os.Lstat(filepath.Dir(home)); !os.IsNotExist(err) {
 		t.Errorf("the run's folder %s is left after the run: %v", filepath.Dir(home), err)

@@ -3437,6 +3437,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run from a run code, and an agent hook, start Codex with `--skip-git-repo-check`. A
+  working folder that is no git repository, such as that of a workflow with no target,
+  stopped Codex as it started: `Not inside a trusted directory and --skip-git-repo-check
+  was not specified.` The folder stays untrusted.
+- A walled run starts `codex exec` with `--config approval_policy="never"`. Codex since
+  0.174.0 refused each patch, and each command that no rule allows, of the agent and of its
+  subagents: it asks a person before each in an untrusted folder, and `codex exec` has nobody
+  to ask. The harness's hooks and a read run's denied commands still stop a command.
 - Before the first session of a run whose sessions push nothing, qory pushed a merge with
   conflict markers when the base merged into one folder and conflicted in another. It now pushes
   neither.
