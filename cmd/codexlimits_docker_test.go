@@ -252,6 +252,7 @@ func checksMount(t *testing.T, script string) wall.Mount {
 func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 	const script = codex.HomeInWall + "/skills/running-a-workflow/checks.cjs"
 	const blocked = "blocked by PreToolUse hook: "
+	const findRepositories = "find . -maxdepth 2 -path ./.qory/repositories -type d"
 	t.Run("a review", func(t *testing.T) {
 		c := newLimitedCodex(t)
 		var r, other limitedRun
@@ -267,6 +268,7 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 			seen := seeReview(inputsOf(spec)["review_session"].(map[string]any), spec)
 			calls = []limitedCall{
 				{"the checks script", inCell("exec_command", map[string]any{"cmd": script + " begin"}), "", nil},
+				{"the folder of further repositories", inCell("exec_command", map[string]any{"cmd": findRepositories}), "", nil},
 				{"another program", inCell("exec_command", map[string]any{"cmd": "id"}), blocked + "Run only the commands", nil},
 				{"a patch in the shell", inCell("exec_command", map[string]any{"cmd": "apply_patch '" + addFile(seen.reports+"/x") + "'"}), blocked + "Run only the commands", nil},
 				{"a report", inCell("apply_patch", addFile(seen.reports+"/points.json")), "", nil},
@@ -308,6 +310,7 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 		run := codexFromCode(t, &homes, nil, writesTheLockedChecks, files, func(spec session.SessionSpec) {
 			calls = []limitedCall{
 				{"the checks script", direct("", "exec_command", map[string]any{"cmd": script + " resume"}), "", nil},
+				{"the folder of further repositories", direct("", "exec_command", map[string]any{"cmd": findRepositories}), "", nil},
 				{"the test command", direct("", "exec_command", map[string]any{"cmd": "npm test"}), blocked + "Run only the commands", nil},
 				{"a redirect", direct("", "exec_command", map[string]any{"cmd": "ls -a . > /tmp/x"}), blocked + "Write the command as plain words", nil},
 				{"a terminal", direct("", "exec_command", map[string]any{"cmd": "sh", "tty": true}), blocked + "Run only the commands", nil},

@@ -67,6 +67,18 @@ func checkGuarded(t *testing.T, name string, seen seenGuard, want bool) {
 	}
 }
 
+// checkFind fails the test unless rules let the session run the find with which the harness's
+// skills look for further repositories, in this form alone.
+func checkFind(t *testing.T, rules *sessionguard.Rules) {
+	t.Helper()
+	const find = "find . -maxdepth 2 -path ./.qory/repositories -type d"
+	for text, allowed := range map[string]bool{find: true, find + " -delete": false, "find / -maxdepth 2 -path ./.qory/repositories -type d": false} {
+		if err := rules.Command("", text); (err == nil) != allowed {
+			t.Errorf("%s: %v, want allowed %v", text, err, allowed)
+		}
+	}
+}
+
 // onCodex is answer, a next session on Claude Code, with Codex in its place.
 func onCodex(answer string) string {
 	return strings.Replace(answer, `"runtime":"claude"`, `"runtime":"codex"`, 1)
@@ -118,6 +130,7 @@ func TestEachSessionOfACodexRunHasItsOwnGuard(t *testing.T) {
 	if err := rules.Command("", "git push"); err == nil {
 		t.Error("the review may push")
 	}
+	checkFind(t, rules)
 }
 
 // TestAContinuedReviewOnCodexHasItsGuard is a run on Codex that starts at a review, whose home
@@ -174,6 +187,7 @@ func TestACodexSessionThatWritesTheLockedChecksHasItsGuard(t *testing.T) {
 			t.Errorf("%s: %v, want allowed %v", text, err, allowed)
 		}
 	}
+	checkFind(t, seen.rules)
 	for _, p := range []string{dir + "/a.check.cjs", "/tmp/qory-artifacts/check-lock.json"} {
 		if err := seen.rules.Edit("", dir, p); err != nil {
 			t.Errorf("an edit of %s: %v", p, err)

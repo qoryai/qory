@@ -48,22 +48,28 @@ func (p CheckWriterPlaces) Check() error {
 	return nil
 }
 
+// findRepositories is the command with which the harness's skills look for the folder of
+// further repositories. Claude Code runs it with no rule, since it only reads.
+const findRepositories = "find . -maxdepth 2 -path ./.qory/repositories -type d"
+
 // ReviewRules are the limits of a review session at p for a runtime whose guard asks
-// [sessionguard] for each call: the commands of [ReviewCommands], and the folders of p.
+// [sessionguard] for each call: the commands of [ReviewCommands] and [findRepositories],
+// and the folders of p.
 // skills is the folder of the skill running-a-workflow in the runtime's home, and
 // reviewers are the names of the review's agents.
 func ReviewRules(p ReviewPlaces, skills string, reviewers []string) sessionguard.Rules {
-	return sessionguard.Rules{Commands: ReviewCommands(skills), Read: p.Read, Write: []string{p.Write}, NoEdit: p.NoEdit, Reviewers: reviewers}
+	return sessionguard.Rules{Commands: append(ReviewCommands(skills), findRepositories), Read: p.Read, Write: []string{p.Write}, NoEdit: p.NoEdit, Reviewers: reviewers}
 }
 
 // CheckWriterRules are the limits of the session that writes the locked checks at p, as
-// [ReviewRules] are those of a review: the commands of [CheckWriterCommands]. The session
-// reads what it may write, and its inputs. The error is that of [CheckWriterPlaces.Check].
+// [ReviewRules] are those of a review: the commands of [CheckWriterCommands] and
+// [findRepositories]. The session reads what it may write, and its inputs. The error is that
+// of [CheckWriterPlaces.Check].
 func CheckWriterRules(p CheckWriterPlaces, skills string) (sessionguard.Rules, error) {
 	if err := p.Check(); err != nil {
 		return sessionguard.Rules{}, err
 	}
 	allow, deny := CheckWriterCommands(p, skills)
 	write := slices.Concat(p.Write, p.Artifacts)
-	return sessionguard.Rules{Commands: allow, Denied: deny, Read: append(slices.Clone(write), p.Inputs), Write: write}, nil
+	return sessionguard.Rules{Commands: append(allow, findRepositories), Denied: deny, Read: append(slices.Clone(write), p.Inputs), Write: write}, nil
 }
