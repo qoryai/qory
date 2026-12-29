@@ -1162,10 +1162,12 @@ release may change what an existing document does, and states it under Upgrading
   folder above the runtimes folder. An instance address with a path, such as
   `https://apiary.example/base`, stops the run, and `qory run pool` at its start: the
   token route is on the instance's host alone.
-- On Codex, an agent whose `tools` key lists no shell tool (`Bash` or `PowerShell`) gets
-  `[features]` `shell_tool = false` in its agent file, so it has no shell. An agent with no
-  `tools` key keeps the shell. An agent without write tools can still write files through Codex's
-  `apply_patch` tool.
+- On Codex, an agent whose `tools` key lists none of `Read`, `Grep`, `Glob`, `Bash` and
+  `PowerShell` gets `[features]` `shell_tool = false` in its agent file, so it has no shell.
+  Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can
+  also run commands there. An agent with no `tools` key keeps the shell, and one whose
+  `disallowedTools` key lists `Bash` has none. An agent without write tools can still
+  write files through Codex's `apply_patch` tool.
 - A run of a work item works on the branch `qory/<work item id>`, at the head of the
   version of the target's artifact that its stage starts from. The harness still comes from
   `target_version`. A commit on the branch reaches a run's harness after you merge the
@@ -1754,6 +1756,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A run from a run code with the workflow `hello` of `examples/hello` works on Codex as on
+  Claude Code. It starts the skill `workflow-hello`; the command `/hello` is for a person at
+  a terminal.
 - Qory Apiary builds a project's image again once a week, and after an update of qory that
   has new images. Each build upgrades all packages of the image, also those of its base
   image. Before, it upgraded only the packages that Qory adds, such as ffmpeg.

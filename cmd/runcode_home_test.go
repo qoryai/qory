@@ -374,6 +374,12 @@ func TestADispatchedRunWhoseHomeGetsAnInputsFileKeepsItsText(t *testing.T) {
 	})
 }
 
+// commandOnly is the hello example's stack file s without the skill workflow-hello, so its
+// harness has the workflow hello only as a command.
+func commandOnly(s string) string {
+	return strings.Replace(s, "skills: [greet]", "skills: [greet, workflow-hello]", 1)
+}
+
 // TestARunFromARunCodeWithAGivenHomeRemovesTheCopyAfterAFailure is a run from a run code with
 // --home whose runtime, codex, runs no command by its name from a headless start, and whose
 // harness has the workflow only as a command: the run stops after qory composed the home and
@@ -382,6 +388,7 @@ func TestADispatchedRunWhoseHomeGetsAnInputsFileKeepsItsText(t *testing.T) {
 func TestARunFromARunCodeWithAGivenHomeRemovesTheCopyAfterAFailure(t *testing.T) {
 	given := filepath.Join(tempDir(t), "homes")
 	r := codeHarness{
+		stack:  commandOnly,
 		change: func(d map[string]any) { d["run_settings"] = map[string]any{"runtime": "codex"} },
 		before: func() []string { return []string{"--home", given} },
 	}.run(t)

@@ -2783,7 +2783,7 @@ kind. Then a run of the step `workflow`:
 
   | Runtime | Headless start | Invokes |
   |---|---|---|
-  | `claude` | `--output-format stream-json --verbose --add-dir <in> -p "/<name> <in>/inputs.json"`, where `<name>` is such as `harness:hello` | a skill or a command |
+  | `claude` | `--output-format stream-json --verbose --add-dir <in> -p "/<name> <in>/inputs.json"`, where `<name>` is such as `harness:workflow-hello` | a skill or a command |
   | `codex` | `exec --json --add-dir <in> "$<name> <in>/inputs.json"` | a skill |
 
   A run from a run code runs only on `claude` and `codex`: the runtimes that have a
