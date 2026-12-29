@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/sessionguard"
 )
 
@@ -284,6 +285,32 @@ func TestProveStopsACodexThatPassesALimit(t *testing.T) {
 			}
 			if left, err := os.ReadDir(os.TempDir()); err != nil || len(left) > 0 {
 				t.Errorf("the test run left %v, %v", left, err)
+			}
+		})
+	}
+}
+
+// TestProveSaysWhatStoppedCodex: a test run that Codex breaks off with an error, as one does
+// for a key of config.toml that it does not know, ends with that error, masked, with the path
+// of the session's home. An error of a run that broke a limit is left out.
+func TestProveSaysWhatStoppedCodex(t *testing.T) {
+	old := secretmask.SetDefault(secretmask.New())
+	defer secretmask.SetDefault(old)
+	secretmask.Default().Add("a-secret-value")
+	const pin, end = "Pin a version of codex that qory can limit, or update qory.\ncodex 0.191.0 ", ", so the session does not start"
+	const fix = "Fix the error of codex, or pin a version that qory can limit.\ncodex 0.191.0 did not finish qory's test of the limits" + end + ":\n"
+	for _, c := range []struct{ name, fault, print, want string }{
+		{"a key that it does not know", "breaks off", "Error loading config.toml:\n$CODEX_HOME/config.toml:1:1: unknown configuration field `modle`\n  |\n1 | modle = 1\n  | ^^^^^", fix + "Error loading config.toml: HOME/config.toml:1:1: unknown configuration field `modle`"},
+		{"an error with a secret", "breaks off", "Reading input\nError: no a-secret\x07-value here", fix + "Error: no *** here"},
+		{"no error", "breaks off", "Reading input", pin + "did not finish qory's test of the limits" + end + "."},
+		{"a broken limit", "runs apply_patch", "Error: x", pin + "changed a file that qory had refused" + end + "."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			text := strings.ReplaceAll(c.print, "`", "\\`")
+			program := proofHome(t, c.fault, `[ "$1" = --version ] || echo "`+text+`" >&2`)
+			want := strings.ReplaceAll(c.want, "HOME", os.Getenv("CODEX_HOME"))
+			if err := guardOf(t).Prove(t.Context(), program, []string{"exec", "go"}); err == nil || err.Error() != want {
+				t.Errorf("got %v\nwant %s", err, want)
 			}
 		})
 	}

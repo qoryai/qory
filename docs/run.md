@@ -9664,6 +9664,15 @@ Pin a version of codex that qory can limit, or update qory.
 codex 0.191.0 ran a shell command that qory had refused, so the session does not start.
 ```
 
+When Codex breaks the test off with an error, such as one about a key of `config.toml`, that
+error is the last line:
+
+```
+Fix the error of codex, or pin a version that qory can limit.
+codex 0.191.0 did not finish qory's test of the limits, so the session does not start:
+Error loading config.toml: /var/lib/qory-codex-home/config.toml:3:1: unknown configuration field `modle`
+```
+
 A tool whose call does not reach `qory` stops the start too:
 
 ```

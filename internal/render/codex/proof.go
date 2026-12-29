@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -18,11 +19,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/reviewfiles"
+	"github.com/qoryai/qory/internal/secretmask"
 )
 
 // proofVariable names the folder of a test run, see [codex.Prove], in the environment of the
@@ -57,9 +61,11 @@ func proofCall(dir, tool, command string) error {
 
 // textProof is the refusal of a Codex that failed its test run, with its version and the
 // cause, textUnfinished the cause of a run that did not get to its end, and textNewTool that
-// of a tool whose call reached no hook.
+// of a tool whose call reached no hook. textProofError is textProof for a run that did not get
+// to its end and printed an error, which it ends with.
 const (
 	textProof      = "Pin a version of codex that qory can limit, or update qory.\n%s, so the session does not start."
+	textProofError = "Fix the error of codex, or pin a version that qory can limit.\n%s, so the session does not start:\n%s"
 	textUnfinished = "did not finish qory's test of the limits"
 	textNewTool    = "has a new tool that qory cannot test: %s"
 )
@@ -94,6 +100,8 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	cmd := exec.CommandContext(ctx, program, append(flags, "go")...)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), notInProof.MatchString), HomeVariable+"="+dir, proofVariable+"="+dir)
 	cmd.WaitDelay = time.Second
+	var printed bytes.Buffer
+	cmd.Stderr = &printed
 	err = cmd.Run()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -110,7 +118,40 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	defer cancel()
 	version, _ := exec.CommandContext(ctx, program, "--version").Output()
 	name := strings.TrimSpace(strings.TrimPrefix(string(version), "codex-cli"))
-	return fmt.Errorf(textProof, strings.Join(strings.Fields(Runtime+" "+name+" "+p.fault), " "))
+	cause := strings.Join(strings.Fields(Runtime+" "+name+" "+p.fault), " ")
+	if line := lastError(strings.ReplaceAll(printed.String(), dir, os.Getenv(HomeVariable))); line != "" && p.fault == textUnfinished {
+		return fmt.Errorf(textProofError, cause, line)
+	}
+	return fmt.Errorf(textProof, cause)
+}
+
+// maxError is the most characters of an error of Codex that a refusal has.
+const maxError = 500
+
+// lastError is the last line of text, which Codex printed, that names an error, with the line
+// after it when it ends with a colon, masked; "" for none.
+func lastError(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range slices.Backward(lines) {
+		if !strings.Contains(strings.ToLower(line), "error") {
+			continue
+		}
+		if strings.HasSuffix(strings.TrimSpace(line), ":") && i+1 < len(lines) {
+			line += " " + lines[i+1]
+		}
+		line = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, strings.Join(strings.Fields(line), " "))
+		line = secretmask.Default().Replace(line)
+		if utf8.RuneCountInString(line) > maxError {
+			line = string([]rune(line)[:maxError]) + "…"
+		}
+		return line
+	}
+	return ""
 }
 
 // settings links the files of the session's home into the folder of p, with a config.toml
