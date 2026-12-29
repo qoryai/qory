@@ -1155,7 +1155,8 @@ The version's folder of Codex is the whole folder
 `package/vendor/<x86_64 or aarch64>-apple-darwin/` for a Mac, in that folder's layout:
 `bin/codex`, with `bin/codex-code-mode-host`, `codex-path/rg`, `codex-package.json` and,
 in a Linux build, `codex-resources/bwrap` beside it, as npm's build places them. Behind a
-wall, `codex exec` runs with `--sandbox danger-full-access`.
+wall, `codex exec` runs with `--sandbox danger-full-access` and
+`--config approval_policy="never"`.
 
 The program comes from the runtime cache of the instance's registry when the machine has
 one, and from npm otherwise:
@@ -2785,7 +2786,7 @@ kind. Then a run of the step `workflow`:
   | Runtime | Headless start | Invokes |
   |---|---|---|
   | `claude` | `--output-format stream-json --verbose --add-dir <in> -p "/<name> <in>/inputs.json"`, where `<name>` is such as `harness:workflow-hello` | a skill or a command |
-  | `codex` | `exec --json --add-dir <in> "$<name> <in>/inputs.json"` | a skill |
+  | `codex` | `exec --json --skip-git-repo-check --add-dir <in> "$<name> <in>/inputs.json"` | a skill |
 
   A run from a run code runs only on `claude` and `codex`: the runtimes that have a
   descriptor in Forager's `runtimes.json` and that qory installs. `gemini`, `opencode`
@@ -2793,7 +2794,9 @@ kind. Then a run of the step `workflow`:
   start. Behind a wall, `codex exec` also gets `--sandbox
   danger-full-access` right after `exec`: in the wall every other sandbox mode of Codex
   fails before it runs a command, and the wall is the limit of what the agent changes.
-  qory adds no `--sandbox` when an argument before `--`, before `exec` or after it, sets
+  `--config approval_policy="never"` follows it: without it, Codex 0.180.0 refuses each
+  shell command in an untrusted folder, since `codex exec` has nobody to ask for approval.
+  qory adds neither when an argument before `--`, before `exec` or after it, sets
   a sandbox mode (`--sandbox`, `-s`, `-s<mode>`), bypasses one (`--yolo`,
   `--dangerously-bypass-approvals-and-sandbox`), or is `--approve-for-me` or
   `--not-so-yolo`, which Codex refuses beside `--sandbox`.

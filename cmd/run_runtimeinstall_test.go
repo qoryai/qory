@@ -347,7 +347,7 @@ func TestADispatchedCodexRunInstallsCodexAndRunsItBehindTheWall(t *testing.T) {
 	if got := startedProgram(join); got != program {
 		t.Fatalf("the session starts %q, want the installed program", got)
 	}
-	wants(t, strings.Join(join.Args, " "), "exec --sandbox danger-full-access hi")
+	wants(t, strings.Join(join.Args, " "), `exec --sandbox danger-full-access --config approval_policy="never" hi`)
 	wants(t, strings.Join(join.LaunchFixed, " "), "CODEX_HOME=/var/lib/qory-codex-home")
 	lacks(t, r.out, rt.ProxyPassword)
 }

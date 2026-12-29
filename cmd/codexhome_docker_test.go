@@ -178,7 +178,7 @@ func TestARealWalledCodexRunStopsOnALinkAtEtcCodex(t *testing.T) {
 // fake Qory Apiary has the paused run's resume. Forager writes the paused run's transcript
 // into the run's fresh Codex home, the folder mounted writable at
 // /var/lib/qory-codex-home, at the paused run's path below sessions/, before Codex
-// starts, and starts codex exec with --sandbox danger-full-access after exec and resume
+// starts, and starts codex exec with qory's flags of a walled run after exec and resume
 // and the session id right before the prompt. The run's folder, with the home, is gone
 // once the run ends. It runs only with QORY_TEST_DOCKER=1 and docker on the PATH.
 func TestARealWalledCodexContinuationResumesInItsFreshHome(t *testing.T) {
@@ -212,7 +212,7 @@ func TestARealWalledCodexContinuationResumesInItsFreshHome(t *testing.T) {
 	if r.inputDir == "" {
 		t.Fatalf("no --add-dir in %q", r.spec.Args)
 	}
-	args := checkResumedArgs(t, stubArgs(r.out), []string{"exec", "--sandbox", "danger-full-access", "--json", "--add-dir", r.inputDir}, "[$workflow-hello]("+codex.HomeInWall+"/skills/workflow-hello/SKILL.md)")
+	args := checkResumedArgs(t, stubArgs(r.out), []string{"exec", "--sandbox", "danger-full-access", "--config", `approval_policy="never"`, "--json", "--skip-git-repo-check", "--add-dir", r.inputDir}, "[$workflow-hello]("+codex.HomeInWall+"/skills/workflow-hello/SKILL.md)")
 	t.Logf("Codex started with %q from exec on", args)
 	cache, err := os.UserCacheDir()
 	if err != nil {

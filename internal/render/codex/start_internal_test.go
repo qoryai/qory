@@ -88,7 +88,7 @@ func TestPromptAddressReadsTheCommandAfterFlags(t *testing.T) {
 // arity in flags, 0 for a flag with no value. A flag that HeadlessArgs passes and the test
 // does not list fails, so each new flag of the start gets its arity checked.
 func TestHeadlessArgsFlagsAreInTheTable(t *testing.T) {
-	want := map[string]render.Arity{"--json": 0, "--add-dir": render.One}
+	want := map[string]render.Arity{"--json": 0, "--skip-git-repo-check": 0, "--add-dir": render.One}
 	for _, kind := range []string{"skills", "commands"} {
 		args, ok := codex{}.HeadlessArgs(kind, "workflow-x", "1", "/in")
 		if !ok {

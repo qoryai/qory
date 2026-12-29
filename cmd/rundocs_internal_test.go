@@ -783,7 +783,7 @@ func TestARunCodesWorkflowStartsOnEachRuntimesHeadlessStart(t *testing.T) {
 	}{
 		{"claude", skill, []string{"--output-format", "stream-json", "--verbose", "--add-dir", in, "-p", "/harness:example " + file}},
 		{"claude", command, []string{"--output-format", "stream-json", "--verbose", "--add-dir", in, "-p", "/harness:example " + file}},
-		{"codex", skill, []string{"exec", "--json", "--add-dir", in, "$example " + file}},
+		{"codex", skill, []string{"exec", "--json", "--skip-git-repo-check", "--add-dir", in, "$example " + file}},
 		{"gemini", command, []string{"--output-format", "stream-json", "--include-directories", in, "-p", "/example " + file}},
 		{"opencode", command, []string{"run", "--format", "json", "--command", "example", file}},
 		{"cursor", skill, []string{"--print", "--output-format", "stream-json", "--add-dir", in, "/example " + file}},
