@@ -17,7 +17,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -150,7 +149,7 @@ func tools() []mcpserver.Tool {
 				"properties": map[string]any{
 					"pattern": text("The RE2 regular expression or the literal text to search for."),
 					"path":    text("The absolute path of the folder or file to search; every folder of the session when absent."),
-					"glob":    text("Search only files whose name matches this glob, such as *.go; a glob with / matches the path below the session's folder."),
+					"glob":    text("Search only files whose name matches this glob, such as *.go or *.{ts,js}, or with a ! first only others, such as !*.md. A glob with / matches the path below the session's folder, such as src/**/*.ts."),
 				},
 			},
 			Annotations: readOnly,
@@ -463,10 +462,9 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 	if err != nil {
 		re = regexp.MustCompile(regexp.QuoteMeta(pattern))
 	}
-	if glob != "" {
-		if _, err := path.Match(glob, ""); err != nil {
-			return "", fmt.Errorf("Give a glob such as *.go, in the form of Go's path.Match.\n%s is no glob.", shown(glob))
-		}
+	takes, err := globMatcher(glob)
+	if err != nil {
+		return "", fmt.Errorf("Give a glob such as *.go, *.{ts,js}, src/**/*.ts or !*.md.\n%s is no glob: it has %v.", shown(glob), err)
 	}
 	places := []string{at}
 	if at == "" {
@@ -489,7 +487,7 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		cut, err := s.search(&b, &matches, f, re, glob)
+		cut, err := s.search(&b, &matches, f, re, takes)
 		f.root.Close()
 		if err != nil {
 			return "", openError(place, err)
@@ -506,13 +504,13 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 
 // search writes the lines below f that match re to b, and adds their count to matches. It
 // reports whether it stopped at [MaxMatches].
-func (s *server) search(b *strings.Builder, matches *int, f file, re *regexp.Regexp, glob string) (cut bool, err error) {
+func (s *server) search(b *strings.Builder, matches *int, f file, re *regexp.Regexp, takes func(string) bool) (cut bool, err error) {
 	files := f.root.FS()
 	err = fs.WalkDir(files, f.rel, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if !d.Type().IsRegular() || !globMatch(glob, p) || sessionguard.Excludes(s.exclude, p) {
+		if !d.Type().IsRegular() || !takes(p) || sessionguard.Excludes(s.exclude, p) {
 			return nil
 		}
 		info, err := d.Info()
@@ -542,20 +540,6 @@ func (s *server) search(b *strings.Builder, matches *int, f file, re *regexp.Reg
 		return nil
 	})
 	return cut, err
-}
-
-// globMatch reports whether the file at p, below its folder, matches glob: by its name, or
-// by p when glob has a /. An empty glob matches every file.
-func globMatch(glob, p string) bool {
-	if glob == "" {
-		return true
-	}
-	target := path.Base(p)
-	if strings.Contains(glob, "/") {
-		target = p
-	}
-	ok, _ := path.Match(glob, target)
-	return ok
 }
 
 // cutBytes is text cut to at most limit bytes, at a character's start.

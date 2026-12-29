@@ -320,6 +320,51 @@ func TestSearchInFiles(t *testing.T) {
 	}
 }
 
+// TestAGlobTakesTheFilesThatRipgrepTakes: the files that rg 15 --files --hidden --glob lists,
+// for each glob, and an error for one that it cannot read.
+func TestAGlobTakesTheFilesThatRipgrepTakes(t *testing.T) {
+	files := []string{".env.local", "a.js", "a.ts", "docs/a.md", "lib/src/c.ts", "src/.env", "src/a.ts", "src/b/c.js", "src/b/c.ts", "src/b/d/e.ts", "x-y/[z].ts"}
+	for glob, want := range map[string]string{
+		"":                  strings.Join(files, " "),
+		"*.ts":              "a.ts lib/src/c.ts src/a.ts src/b/c.ts src/b/d/e.ts x-y/[z].ts",
+		"!.env*":            "a.js a.ts docs/a.md lib/src/c.ts src/a.ts src/b/c.js src/b/c.ts src/b/d/e.ts x-y/[z].ts",
+		"*.{js,md}":         "a.js docs/a.md src/b/c.js",
+		"{a,c}.{ts,{js,x}}": "a.js a.ts lib/src/c.ts src/a.ts src/b/c.js src/b/c.ts",
+		"src/**/*.ts":       "src/a.ts src/b/c.ts src/b/d/e.ts",
+		"**/src/*.ts":       "lib/src/c.ts src/a.ts",
+		"src/**":            "src/.env src/a.ts src/b/c.js src/b/c.ts src/b/d/e.ts",
+		"src/*":             "src/.env src/a.ts",
+		"/a.ts":             "a.ts",
+		"./src/*.ts":        "",
+		"{docs,src/b}/*":    "docs/a.md src/b/c.js src/b/c.ts",
+		"!src":              ".env.local a.js a.ts docs/a.md x-y/[z].ts",
+		"!src/":             ".env.local a.js a.ts docs/a.md x-y/[z].ts",
+		"!/src":             ".env.local a.js a.ts docs/a.md lib/src/c.ts x-y/[z].ts",
+		"!src/**/*.ts":      ".env.local a.js a.ts docs/a.md lib/src/c.ts src/.env src/b/c.js x-y/[z].ts",
+		"[a-b].ts":          "a.ts src/a.ts",
+		"[!a].ts":           "lib/src/c.ts src/b/c.ts src/b/d/e.ts",
+		"?.ts":              "a.ts lib/src/c.ts src/a.ts src/b/c.ts src/b/d/e.ts",
+		`\[z\].ts`:          "x-y/[z].ts",
+		"x[-]y/*":           "x-y/[z].ts",
+		"a**.ts":            "a.ts src/a.ts",
+		"src":               "",
+		"[a":                "error",
+		"{a,b":              "error",
+		"a}":                "error",
+		`a\`:                "error",
+		"[b-a]":             "error",
+	} {
+		takes, err := globMatcher(glob)
+		got := "error"
+		if err == nil {
+			got = strings.Join(slices.DeleteFunc(slices.Clone(files), func(p string) bool { return !takes(p) }), " ")
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", glob, got, want)
+		}
+	}
+}
+
 func TestSearchInFilesKeepsToItsLimit(t *testing.T) {
 	root := t.TempDir()
 	long := strings.Repeat("y", MaxMatchText+10)
