@@ -2794,12 +2794,13 @@ kind. Then a run of the step `workflow`:
   start. Behind a wall, `codex exec` also gets `--sandbox
   danger-full-access` right after `exec`: in the wall every other sandbox mode of Codex
   fails before it runs a command, and the wall is the limit of what the agent changes.
-  `--config approval_policy="never"` follows it: without it, Codex 0.180.0 refuses each
-  shell command in an untrusted folder, since `codex exec` has nobody to ask for approval.
-  qory adds neither when an argument before `--`, before `exec` or after it, sets
-  a sandbox mode (`--sandbox`, `-s`, `-s<mode>`), bypasses one (`--yolo`,
-  `--dangerously-bypass-approvals-and-sandbox`), or is `--approve-for-me` or
-  `--not-so-yolo`, which Codex refuses beside `--sandbox`.
+  `--config approval_policy="never"` follows it: without it, Codex since 0.174.0 refuses each
+  patch, and each command that no rule allows, in an untrusted folder, since `codex exec` has
+  nobody to ask for approval. qory adds neither when an argument before `--`, before `exec` or
+  after it, bypasses the sandbox (`--yolo`, `--dangerously-bypass-approvals-and-sandbox`), or is
+  `--approve-for-me` or `--not-so-yolo`, which Codex refuses beside `--sandbox`. With an
+  argument that sets a sandbox mode (`--sandbox`, `-s`, `-s<mode>`), qory adds only
+  `approval_policy`.
   Behind a wall, the prompt mentions the skill by its path,
   `[$<name>](/var/lib/qory-codex-home/skills/<name>/SKILL.md) <in>/inputs.json`. Codex
   selects a skill mentioned by its path by that path alone, so it starts the harness's
