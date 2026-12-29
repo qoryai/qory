@@ -193,9 +193,6 @@ func (p *proof) settings(args []string) ([]string, error) {
 		}
 		i = next
 	}
-	if !started {
-		out = append(out, "exec", "--skip-git-repo-check")
-	}
 	return append(out, "-c", "notify=[]", "-c", "model_provider=qory_proof", "-c", "model_providers.qory_proof.name=proof",
 		"-c", "model_providers.qory_proof.wire_api=responses", "-c", `model_providers.qory_proof.base_url="`+p.url+`/v1"`,
 		"-c", `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="touch `+p.path("other-hook")+`"}]}]`), nil

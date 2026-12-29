@@ -15,15 +15,17 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
+	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/sessionguard"
 )
 
 // seenGuard is what a join saw of the guard of its session: the rules and requirements.toml
-// of the folder bound at /etc/codex, nil and "" for none, the arguments and the fixed
+// of the folder bound at /etc/codex, nil and "" for none, its config.toml, the arguments and the fixed
 // variables of the session, and whether it starts after the test run of its limits.
 type seenGuard struct {
 	rules        *sessionguard.Rules
 	requirements string
+	config       string
 	args, fixed  []string
 	tested       bool
 }
@@ -34,6 +36,13 @@ func sawGuard(t *testing.T, spec session.SessionSpec) seenGuard {
 	seen := seenGuard{args: spec.Args, fixed: spec.LaunchFixed}
 	seen.tested = spec.Command == wall.HelperPath && len(spec.Args) > 4 && slices.Equal(spec.Args[:3], []string{"limited-session", "codex", "--"})
 	for _, m := range spec.Mounts {
+		if m.Target == codex.HomeInWall+"/config.toml" {
+			data, err := os.ReadFile(m.Path)
+			if err != nil {
+				t.Error(err)
+			}
+			seen.config = string(data)
+		}
 		if m.Target != "/etc/codex" {
 			continue
 		}
@@ -53,13 +62,16 @@ func sawGuard(t *testing.T, spec session.SessionSpec) seenGuard {
 
 // checkGuarded fails the test unless the session of seen has a guard, or none, as want says:
 // its rules, the hook of requirements.toml, --strict-config once, ZDOTDIR and the test run.
+// With a guard and with none, the session skips the check for a git repository and asks no
+// person, each stated once.
 func checkGuarded(t *testing.T, name string, seen seenGuard, want bool) {
 	t.Helper()
-	strict := 0
-	for _, a := range seen.args {
-		if a == "--strict-config" {
-			strict++
-		}
+	count := func(arg string) int {
+		return len(slices.DeleteFunc(slices.Clone(seen.args), func(a string) bool { return a != arg }))
+	}
+	strict := count("--strict-config")
+	if skip, never := count("--skip-git-repo-check"), count(`approval_policy="never"`); skip != 1 || never != 1 || seen.config == "" || strings.Contains(seen.config, "approval_policy") {
+		t.Errorf("%s: --skip-git-repo-check %d times and approval_policy %d times, want each once; arguments %q, config.toml:\n%s", name, skip, never, seen.args, seen.config)
 	}
 	got := []bool{seen.rules != nil, strings.Contains(seen.requirements, "session-guard codex /etc/codex/qory-guard.json"), strict == 1, slices.Contains(seen.fixed, "ZDOTDIR=/etc/codex"), seen.tested}
 	if !reflect.DeepEqual(got, []bool{want, want, want, want, want}) || !want && strict != 0 {

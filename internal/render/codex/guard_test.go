@@ -143,7 +143,7 @@ func guardedHome(t *testing.T, config, hooks string, rules *sessionguard.Rules) 
 // TestTheHomeOfALimitedSession: requirements.toml has the hook for every tool, which
 // refuses when it fails, and keeps hooks on, other hooks out and unified_exec_tty off; the
 // rules are beside it; config.toml requires the file server, in place of a server of that
-// name, and asks no person; and the reviewer has no shell. A session with no limits gets
+// name; and the reviewer has no shell. A session with no limits gets
 // none of it, and its reviewer keeps the shell, as an agent hook that runs as one needs.
 func TestTheHomeOfALimitedSession(t *testing.T) {
 	rules := limits("/workspace")
@@ -185,7 +185,6 @@ func TestTheHomeOfALimitedSession(t *testing.T) {
 		t.Errorf("the rules: %+v, %v", got, err)
 	}
 	var c struct {
-		Approval string `toml:"approval_policy"`
 		Features map[string]any
 		Servers  map[string]struct {
 			Command  string
@@ -197,7 +196,7 @@ func TestTheHomeOfALimitedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := c.Servers["qory_review"]
-	if c.Approval != "never" || c.Features["unified_exec_tty"] != false || c.Servers["db"].Command == "" || server.Command != "/qory/qory" || !server.Required ||
+	if c.Features["unified_exec_tty"] != false || c.Servers["db"].Command == "" || server.Command != "/qory/qory" || !server.Required ||
 		!slices.Equal(server.Args, []string{"review-files", "--exclude", ".env*", "/workspace"}) {
 		t.Errorf("config.toml: %+v", c)
 	}
@@ -213,7 +212,7 @@ func TestTheHomeOfALimitedSession(t *testing.T) {
 	if text := read("agents/reader.toml"); strings.Contains(text, "shell_tool") {
 		t.Errorf("the reviewer of a session with no limits has no shell:\n%s", text)
 	}
-	if text := read("config.toml"); strings.Contains(text, "qory_review") || strings.Contains(text, "approval_policy") {
+	if text := read("config.toml"); strings.Contains(text, "qory_review") {
 		t.Errorf("a session with no limits has the settings of one:\n%s", text)
 	}
 }
@@ -262,9 +261,8 @@ func TestAHookOfTheHarnessChangesNoCheckedCall(t *testing.T) {
 // TestGuardArgsAddEachFlagOnce: Codex refuses a flag that it gets twice.
 func TestGuardArgsAddEachFlagOnce(t *testing.T) {
 	for args, want := range map[string]string{
-		"codex":      "codex --strict-config",
-		"codex exec": "codex exec --strict-config --skip-git-repo-check",
-		"codex exec --skip-git-repo-check --strict-config": "codex exec --skip-git-repo-check --strict-config",
+		"exec go":                 "exec go --strict-config",
+		"exec --strict-config go": "exec --strict-config go",
 	} {
 		if got := strings.Join(guardOf(t).GuardArgs(strings.Fields(args)), " "); got != want {
 			t.Errorf("%s: %q, want %q", args, got, want)

@@ -62,21 +62,17 @@ func (codex) SkillsInWall() string { return path.Join(HomeInWall, "skills") }
 
 // GuardArgs are args with --strict-config: Codex does not start on a config.toml with a key
 // or a feature that it does not know, so a renamed one is no limit that is silently off. It
-// does not read requirements.toml so, which [codex.Prove] covers. After exec, they are also
-// --skip-git-repo-check: a review session starts in an empty folder, no git repository.
-// Codex refuses a flag that it gets twice.
+// does not read requirements.toml so, which [codex.Prove] covers. Codex refuses a flag that
+// it gets twice. A limited session comes only from a run code, so its args also have what
+// [codex.HeadlessArgs] and [codex.WalledArgs] give each such start: --skip-git-repo-check,
+// since a review starts in an empty folder, and approval_policy = "never", since the hook
+// decides each call and codex exec has no person to ask.
 func (codex) GuardArgs(args []string) []string {
-	add := []string{"--strict-config"}
-	if slices.Contains(args, "exec") {
-		add = append(add, "--skip-git-repo-check")
+	const strict = "--strict-config"
+	if slices.Contains(args, strict) {
+		return args
 	}
-	args = slices.Clone(args)
-	for _, flag := range add {
-		if !slices.Contains(args, flag) {
-			args = append(args, flag)
-		}
-	}
-	return args
+	return append(slices.Clone(args), strict)
 }
 
 // GuardVariables set ZDOTDIR to a folder that has no .zshenv: Codex starts a hook with the
@@ -228,8 +224,7 @@ func guardServer(rules sessionguard.Rules) map[string]any {
 }
 
 // guardConfig is config, a config.toml, with [guardServer] in place of any server of that
-// name, and with approval_policy = "never": the hook decides each call. Codex 0.180.0 asks a
-// person for a call in an untrusted folder otherwise, and codex exec refuses what it asks.
+// name.
 func guardConfig(config []byte, rules sessionguard.Rules) ([]byte, error) {
 	m := map[string]any{}
 	if err := toml.Unmarshal(config, &m); err != nil {
@@ -241,7 +236,6 @@ func guardConfig(config []byte, rules sessionguard.Rules) ([]byte, error) {
 	}
 	servers[reviewfiles.ServerID] = guardServer(rules)
 	m["mcp_servers"] = servers
-	m["approval_policy"] = "never"
 	return render.EncodeTOML(m)
 }
 
