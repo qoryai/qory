@@ -32,6 +32,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `events.jsonl` of a Codex run has what the agent did. Behind a wall, it has the prompt, each
+  tool call and each subagent. With `codex exec --json`, it has the main agent's texts, also
+  without a wall. See Codex behind a wall in `docs/run.md`.
 - Codex can run a review session and the session that writes the locked checks. qory checks
   each command, read and write of such a session before it runs, as it does on Claude Code,
   and gives the session the file tools of `qory_review`. A short test run before each such

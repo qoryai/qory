@@ -24,6 +24,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/qoryai/forager/link"
+
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/reviewfiles"
 	"github.com/qoryai/qory/internal/secretmask"
@@ -71,8 +73,8 @@ const (
 )
 
 // notInProof are the variables of a session that its test run lacks: Codex uses no key and
-// reaches no proxy, and so no network.
-var notInProof = regexp.MustCompile(`(?i)^([^=]*_(key|token|proxy)|` + HomeVariable + `)=`)
+// reaches no proxy, and so no network, and Forager's hooks record none of the calls.
+var notInProof = regexp.MustCompile(`(?i)^([^=]*_(key|token|proxy)|` + HomeVariable + `|` + link.EnvRunSocket + `)=`)
 
 // leftOut are the flags of a session that name a file to read or write, or a session to go on
 // with, and that its test run lacks.

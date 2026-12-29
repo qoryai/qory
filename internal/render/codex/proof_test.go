@@ -330,13 +330,14 @@ func TestProveSaysWhatStoppedCodex(t *testing.T) {
 
 // TestProveRunsCodexAsTheSessionDoes: the test run has the session's working folder, its
 // flags on their side of exec, with its approval policy, the files of its home and its variables, but no key, no proxy,
-// no server of the harness and no flag that names a file or a session.
+// no socket for the records of Forager's hooks, no server of the harness and no flag that names a file or a session.
 func TestProveRunsCodexAsTheSessionDoes(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	program := proofHome(t, "", `if [ "$1" != --version ]; then { pwd; env | sort; echo "args: $*"; cat "$CODEX_HOME/config.toml"; } > '`+log+`'; fi`)
 	t.Setenv("SESSION_SETTING", "kept")
 	t.Setenv("OPENAI_API_KEY", "sk-none")
 	t.Setenv("https_proxy", "http://proxy")
+	t.Setenv("QORY_RUN_SOCKET", "/run.sock")
 	dir := t.TempDir()
 	t.Chdir(dir)
 	args := []string{"-c", "features.x=true", "exec", "--config", `approval_policy="never"`, "--sandbox", "read-only", "--skip-git-repo-check", "--add-dir", "/in", "-o", "/out", "--strict-config", "--model=m", "resume", "--last", "the prompt"}
@@ -359,7 +360,7 @@ func TestProveRunsCodexAsTheSessionDoes(t *testing.T) {
 	if n := strings.Count(text, "approval_policy"); n != 1 {
 		t.Errorf("the test run has %d approval policies, want that of the session alone:\n%s", n, text)
 	}
-	for _, not := range []string{"sk-none", "http://proxy", "/out", "the prompt", "resume", "db.main"} {
+	for _, not := range []string{"sk-none", "http://proxy", "/run.sock", "/out", "the prompt", "resume", "db.main"} {
 		if strings.Contains(text, not) {
 			t.Errorf("the test run has %q", not)
 		}

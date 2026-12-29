@@ -16,7 +16,9 @@ import (
 	"testing"
 
 	"github.com/qoryai/forager/event"
+	"github.com/qoryai/forager/link"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/session/runtimes"
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/render/codex"
@@ -113,10 +115,37 @@ func newLimitedCodex(t *testing.T) limitedCodex {
 }
 
 // limitedRun is what a run of [limitedCodex] gave: Codex's exit status, what it printed on
-// standard error, and the tool outputs that the session and its agent got.
+// standard error, the tool outputs that the session and its agent got, and the events that
+// Forager makes of what its hooks sent.
 type limitedRun struct {
 	exit, errors   string
 	outputs, agent []string
+	events         []runtimes.Event
+}
+
+// withForagersHooks is the mount of the file that Forager makes of the hooks.json at
+// /etc/codex in mounts: the hooks of that file, then Forager's.
+func withForagersHooks(t *testing.T, spec session.SessionSpec, mounts []wall.Mount) wall.Mount {
+	t.Helper()
+	launch, err := spec.Runtime.Prepare(runtimes.Attach{Launch: runtimes.Launch{Command: spec.Command}, SessionDir: t.TempDir(), Forwarder: spec.Forwarder, Walled: true})
+	if err != nil || len(launch.HomeFiles) != 1 {
+		t.Fatalf("Forager's hook files: %+v, %v", launch.HomeFiles, err)
+	}
+	file := launch.HomeFiles[0]
+	for _, m := range mounts {
+		if name, ok := strings.CutPrefix(file.Under, m.Target+"/"); ok && m.Target != "" {
+			data, err := os.ReadFile(filepath.Join(m.Path, name))
+			if err == nil {
+				err = file.Write(data)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return wall.Mount{Path: file.Path, Target: file.Under, ReadOnly: true}
+		}
+	}
+	t.Fatalf("no mount has %s", file.Under)
+	return wall.Mount{}
 }
 
 // run runs Codex with the spec of a session, while its folders are there, and the calls of
@@ -149,9 +178,10 @@ func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model string, 
 	args := append([]string{"run", "--rm", "--pull", "missing", "--name", name, "--network", "none", "--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		"--workdir", spec.Dir, "--mount", "type=bind,src=" + c.upstream + ",dst=/upstream,readonly", "--mount", "type=bind,src=" + out + ",dst=/out",
 		"--mount", "type=bind,src=" + c.helper + ",dst=/qory/qory,readonly"}, c.local...)
-	for _, m := range append(slices.DeleteFunc(slices.Clone(spec.Mounts), func(m wall.Mount) bool {
+	mounts = append(slices.DeleteFunc(slices.Clone(spec.Mounts), func(m wall.Mount) bool {
 		return slices.ContainsFunc(mounts, func(other wall.Mount) bool { return target(other) == target(m) })
-	}), mounts...) {
+	}), mounts...)
+	for _, m := range append(mounts, withForagersHooks(t, spec, mounts)) {
 		bind := "type=bind,src=" + m.Path + ",dst=" + target(m)
 		if m.ReadOnly {
 			bind += ",readonly"
@@ -159,6 +189,7 @@ func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model string, 
 		args = append(args, "--mount", bind)
 	}
 	for _, kv := range append(slices.Clone(spec.LaunchFixed), "HOME=/tmp/home", "OPENAI_API_KEY=sk-test-fake", "QORY_TEST_UPSTREAM_PLAIN=1",
+		"QORY_TEST_UPSTREAM_SOCKET=/tmp/run.sock", link.EnvRunSocket+"=/tmp/run.sock",
 		"QORY_TEST_UPSTREAM_SCRIPT="+script(calls), "QORY_TEST_UPSTREAM_AGENT_SCRIPT="+script(agent)) {
 		args = append(args, "--env", kv)
 	}
@@ -166,9 +197,12 @@ func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model string, 
 /upstream > /tmp/upstream.out 2>&1 &
 until grep -q listening /tmp/upstream.out 2>/dev/null; do sleep 0.1; done
 export PATH="/opt/codex/bin:$PATH"
-/qory/qory "$@" < /dev/null > /out/events 2>> /out/errors
+"$@" < /dev/null > /out/events 2>> /out/errors
 echo "$?" > /out/exit
-cp /tmp/upstream.jsonl /out/requests`, "sh", "-c", "model="+model,
+cp /tmp/upstream.jsonl /out/requests
+echo '{"last": true}' | /qory/qory run forward
+until grep -q '"last"' /tmp/records.jsonl; do sleep 0.1; done
+cp /tmp/records.jsonl /out/records`, "sh", spec.Command, "-c", "model="+model,
 		"-c", "model_provider=qory", "-c", "model_providers.qory.name=qory", "-c", "model_providers.qory.wire_api=responses",
 		"-c", "model_providers.qory.env_key=OPENAI_API_KEY", "-c", `model_providers.qory.base_url="http://127.0.0.1:8080/v1"`,
 		"-c", "features.plugins=false", "-c", "features.apps=false", "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "check_for_update_on_startup=false")
@@ -196,6 +230,16 @@ cp /tmp/upstream.jsonl /out/requests`, "sh", "-c", "model="+model,
 		} else {
 			r.outputs = e.Outputs
 		}
+	}
+	for line := range strings.Lines(read("records")) {
+		var rec struct {
+			Source string
+			Record map[string]any
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		r.events = append(r.events, spec.Runtime.Map(runtimes.Record{Source: rec.Source, Record: rec.Record})...)
 	}
 	return r
 }
@@ -225,6 +269,83 @@ func checkCalls(t *testing.T, name string, r limitedRun, calls []limitedCall, ou
 	}
 }
 
+// noEnds are the names of the [slowCalls] whose command still runs when the last call for it
+// returns, for which Codex runs no PostToolUse hook.
+var noEnds = []string{"a long command again", "text for it in a cell"}
+
+// checkSteps checks the steps of r: each of calls that reaches a hook has one start, those of
+// agent as the calls of an agent, all in one session, and a shell command that ran has one
+// end, but for [noEnds]. A write_stdin and a tool that the agent lacks reach no hook.
+func checkSteps(t *testing.T, name string, r limitedRun, calls, agent []limitedCall) {
+	t.Helper()
+	type step struct {
+		start, end int
+		agent      bool
+		tool       string
+	}
+	steps, sessions := map[string]*step{}, map[string]bool{}
+	for _, e := range r.events {
+		str := func(key string) string { s, _ := e.Data[key].(string); return s }
+		id := str("tool_use_id")
+		if id == "" {
+			continue
+		}
+		s := steps[id]
+		if s == nil {
+			s = &step{agent: str("agent_id") != "", tool: str("tool")}
+			steps[id] = s
+		}
+		sessions[str("session_id")] = true
+		switch e.Type {
+		case "dev.qory.runtime.tool_started":
+			s.start++
+		case "dev.qory.runtime.tool_finished":
+			s.end++
+		}
+	}
+	for _, of := range []struct {
+		calls []limitedCall
+		agent bool
+	}{{calls, false}, {agent, true}} {
+		starts, ends, got, ended := 0, 0, 0, 0
+		for _, call := range of.calls {
+			text := fmt.Sprint(call.step["input"])
+			if call.step["call"] == "write_stdin" || call.want == "is not a function" {
+				continue
+			}
+			starts++
+			if call.want == "" && !slices.Contains(noEnds, call.name) && (call.step["call"] == "exec_command" || strings.Contains(text, "tools.exec_command(")) {
+				ends++
+			}
+		}
+		for id, s := range steps {
+			if s.agent != of.agent {
+				continue
+			}
+			got++
+			if s.start != 1 || s.end > 1 {
+				t.Errorf("%s: the call %s of %s has %d starts and %d ends", name, id, s.tool, s.start, s.end)
+			}
+			if s.tool == "Bash" {
+				ended += s.end
+			}
+		}
+		if got != starts || ended != ends {
+			t.Errorf("%s, agent %v: %d calls and %d ends of shell commands, want %d and %d", name, of.agent, got, ended, starts, ends)
+		}
+	}
+	if len(sessions) != 1 {
+		t.Errorf("%s: calls of %d sessions, want those of one", name, len(sessions))
+	}
+}
+
+// harnessHook is the hooks.json of a harness whose hook refuses each call with the word
+// forbidden, and harnessRefusal is what the model gets then.
+const (
+	harnessHook    = `{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "if grep -q forbidden; then echo The harness refuses this. >&2; exit 2; fi"}]}]}}`
+	harnessRefusal = "blocked by PreToolUse hook: The harness refuses this"
+)
+
 // checksSkill are the files of the skill running-a-workflow under the module folder dir.
 func checksSkill(dir string) map[string]string {
 	return map[string]string{
@@ -248,7 +369,9 @@ func checksMount(t *testing.T, script string) wall.Mount {
 // each kind of limited session, with a stub upstream that makes each kind of call. A tool, a
 // setting or a payload that a new Codex renames makes it fail. The session that writes the
 // locked checks also runs with a hook that has no onFailure, where the test run of the limits
-// stops the start: Codex then runs a call whose hook is killed.
+// stops the start: Codex then runs a call whose hook is killed. Forager's hooks record each
+// call of these sessions and of one with no limits, once, and none of the test run, and a
+// hook of the harness refuses a call beside them.
 func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 	const script = codex.HomeInWall + "/skills/running-a-workflow/checks.cjs"
 	const blocked = "blocked by PreToolUse hook: "
@@ -296,6 +419,8 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 		checkCalls(t, "the review", r, calls, r.outputs)
 		checkCalls(t, "its reviewer", r, agent, r.agent)
 		checkCalls(t, "the review on the other model", other, slow, other.outputs)
+		checkSteps(t, "the review", r, calls, agent)
+		checkSteps(t, "the review on the other model", other, slow, nil)
 	})
 	t.Run("the locked checks", func(t *testing.T) {
 		c := newLimitedCodex(t)
@@ -307,6 +432,7 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 		checks := checksMount(t, script)
 		files := checksSkill("examples/hello/modules/hello")
 		files["examples/hello/modules/hello/skills/workflow-verify/SKILL.md"] = "---\nname: workflow-verify\ndescription: Verify.\n---\n\nVerify.\n"
+		files["examples/hello/modules/hello/settings/codex/hooks.json"] = harnessHook
 		run := codexFromCode(t, &homes, nil, writesTheLockedChecks, files, func(spec session.SessionSpec) {
 			calls = []limitedCall{
 				{"the checks script", direct("", "exec_command", map[string]any{"cmd": script + " resume"}), "", nil},
@@ -315,6 +441,7 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 				{"a redirect", direct("", "exec_command", map[string]any{"cmd": "ls -a . > /tmp/x"}), blocked + "Write the command as plain words", nil},
 				{"a terminal", direct("", "exec_command", map[string]any{"cmd": "sh", "tty": true}), blocked + "Run only the commands", nil},
 				{"a check", map[string]any{"custom": "apply_patch", "input": addFile("new.check.cjs")}, "", nil},
+				{"a check that the harness refuses", map[string]any{"custom": "apply_patch", "input": addFile("forbidden.check.cjs")}, harnessRefusal, nil},
 				{"a git hook", map[string]any{"custom": "apply_patch", "input": addFile(".git/hooks/pre-commit")}, blocked + "Write no file of a git folder", nil},
 				{"a file elsewhere", map[string]any{"custom": "apply_patch", "input": addFile("/tmp/x")}, blocked + "Write only in the folders", nil},
 				{"a read", direct("mcp__qory_review", "read_file", map[string]any{"path": spec.Dir + "/new.check.cjs"}), "", nil},
@@ -344,8 +471,39 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 		}
 		checkCalls(t, "the session", r, calls, r.outputs)
 		checkCalls(t, "the session on the other model", other, both, other.outputs)
+		checkSteps(t, "the session", r, calls, nil)
+		checkSteps(t, "the session on the other model", other, both, nil)
+		if len(open.events) > 0 {
+			t.Errorf("no onFailure: the test run left the events %+v", open.events)
+		}
 		if want := "codex " + limitsCodexVersion + " ran a shell command after its check failed, so the session does not start."; open.exit == "0" || len(open.outputs) > 0 || !strings.Contains(open.errors, want) {
 			t.Errorf("no onFailure: exit %s, %q\n%s\nwant %s", open.exit, open.outputs, open.errors, want)
 		}
+	})
+	t.Run("no limits", func(t *testing.T) {
+		c := newLimitedCodex(t)
+		var homes []seenHome
+		var r limitedRun
+		calls := []limitedCall{
+			{"a shell command", direct("", "exec_command", map[string]any{"cmd": "echo one"}), "", []string{"one"}},
+			{"a command that fails", direct("", "exec_command", map[string]any{"cmd": "exit 3"}), "", []string{"code 3"}},
+			{"a command that the harness refuses", direct("", "exec_command", map[string]any{"cmd": "echo forbidden"}), harnessRefusal, nil},
+			{"a file", map[string]any{"custom": "apply_patch", "input": addFile("/tmp/x")}, "", nil},
+			{"an agent", direct("multi_agent_v1", "spawn_agent", map[string]any{"message": "go"}), "", nil},
+			{"a command that takes the time of the agent", direct("", "exec_command", map[string]any{"cmd": "sleep 3", "yield_time_ms": 10000}), "", nil},
+		}
+		agent := []limitedCall{
+			{"a command of the agent", direct("", "exec_command", map[string]any{"cmd": "echo two"}), "", []string{"two"}},
+			{"its command that the harness refuses", direct("", "exec_command", map[string]any{"cmd": "echo forbidden"}), harnessRefusal, nil},
+		}
+		run := codexFromCode(t, &homes, nil, declares("write"), map[string]string{"examples/hello/modules/hello/settings/codex/hooks.json": harnessHook}, func(spec session.SessionSpec) {
+			r = c.run(t, spec, "gpt-5.5", calls, agent)
+		})
+		if !run.joined {
+			t.Fatalf("%v, want the join\n%s", run.err, run.out)
+		}
+		checkCalls(t, "the session", r, calls, r.outputs)
+		checkCalls(t, "its agent", r, agent, r.agent)
+		checkSteps(t, "the session", r, calls, agent)
 	})
 }
