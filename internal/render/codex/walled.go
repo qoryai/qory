@@ -33,14 +33,14 @@ const HomeInWall = "/var/lib/qory-codex-home"
 // SystemDir is the folder of [WriteWalledHome] that a walled run binds read-only at the
 // first folder of [render.WalledRun.System], in place of a file or a folder the image has
 // at that path; SystemDir-2 is bound at the second, and so on. Each contains hooks.json,
-// see [WalledHooks], and, for a limited session, the files of [guardFiles]. Codex 0.170.0 on Linux reads its
-// system settings, config.toml and hooks.json, in /etc/codex
+// see [WalledHooks], and, for a limited session, the files of [guardFiles]. Codex 0.170.0 on
+// Linux reads its system settings, config.toml and hooks.json, in /etc/codex
 // (codex-rs/config/src/loader/mod.rs, SYSTEM_CONFIG_TOML_FILE_UNIX;
-// codex-rs/config/src/state.rs, config_folder), and runs a hook of that folder as
-// managed: with no stored hash, and also when a hooks.state entry sets enabled = false
-// (codex-rs/hooks/src/engine/discovery.rs, hook_trust_status and hook_enabled). The bind
-// goes to a link's target, so Forager stops a run whose image has a link there before
-// the agent's container starts.
+// codex-rs/config/src/state.rs, config_folder), and runs a hook of that folder as managed: with
+// no stored hash, and also when a hooks.state entry sets enabled = false
+// (codex-rs/hooks/src/engine/discovery.rs, hook_trust_status and hook_enabled). The bind goes to
+// a link's target, so Forager stops a run whose image has a link there before the agent's
+// container starts.
 const SystemDir = "etc-codex"
 
 // boundFiles are the files of a walled run's home that [WriteWalledHome] writes, and
@@ -103,14 +103,14 @@ func (codex) WriteWalledHome(dir, files string, run render.WalledRun) ([]render.
 // hooks.json and config.toml in its hooks.json, mode 0644, see [WalledHooks]. With
 // run.Guard, that folder also gets [guardFiles], config.toml the settings of [guardConfig],
 // each PreToolUse hook the form of [keepInput], and no reviewer the shell, see
-// [withoutShell]. It fails, and writes nothing, when run.System is empty. A mount with a target may share no path
-// on this machine with another mount, so nothing is bound from dir itself, which the run
-// mounts as the harness home. The skills are a copy outside the harness home, so the
-// harness finds no home in the folders above them: WriteWalledHome also writes
-// [render.HarnessHomeFile] with run.HarnessHome, see [render.WriteHarnessHomeFile], and
-// fails when that fails. It writes no auth.json. It returns the binds, files first, [render.HarnessHomeFile]
-// the last of them, then the folders of the home, then a folder of system settings at
-// each folder of run.System, in its order.
+// [withoutShell]. It fails, and writes nothing, when run.System is empty. A mount with a target
+// may share no path on this machine with another mount, so nothing is bound from dir itself,
+// which the run mounts as the harness home. The skills are a copy outside the harness home, so
+// the harness finds no home in the folders above them: WriteWalledHome also writes
+// [render.HarnessHomeFile] with run.HarnessHome, see [render.WriteHarnessHomeFile], and fails
+// when that fails. It writes no auth.json. It returns the binds, files first,
+// [render.HarnessHomeFile] the last of them, then the folders of the home, then a folder of
+// system settings at each folder of run.System, in its order.
 //
 // The skills disabled are every name, other than run.Skills, of a skill in the copy of
 // dir's skills and in run.Checkouts, by [skillNames], and every skill of run.Checkouts

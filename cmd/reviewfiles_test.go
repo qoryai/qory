@@ -25,8 +25,8 @@ func TestReviewFilesIsHidden(t *testing.T) {
 	}
 }
 
-// TestReviewFilesServesTheFolders runs the server on two folders, one not there: standard output has the
-// responses alone, one JSON line each.
+// TestReviewFilesServesTheFolders runs the server on two folders, one not there: standard output
+// has the responses alone, one JSON line each.
 func TestReviewFilesServesTheFolders(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("one\n"), 0o644); err != nil {

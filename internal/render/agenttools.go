@@ -45,9 +45,9 @@ func HasReviewSession(res *compose.Result) bool {
 // reviewer so that the agent cannot run a command, and it has the arguments and the
 // settings that limit the session's main agent to the commands of a review. For a
 // runtime that is not one, the agent file of a reviewer stops the build, and a review
-// session stops before it starts, but on a [HomeGuard]. A run applies the settings only for a guard that is a
-// [SettingsInliner] too, see [ReviewGuard]. A runtime adds its guard by implementing
-// these methods in its package, with no change to shared code.
+// session stops before it starts, but on a [HomeGuard]. A run applies the settings only for a
+// guard that is a [SettingsInliner] too, see [ReviewGuard]. A runtime adds its guard by
+// implementing these methods in its package, with no change to shared code.
 type CommandGuard interface {
 	// CheckAgent returns an error, with the fix first, for a, an agent file as the module
 	// wrote it, before qory edits it. It must stop every file that the runtime could read
@@ -94,8 +94,8 @@ type ReviewPlaces struct {
 // of the stack names. Its settings allow only the commands of that session, so a command
 // cannot change the harness's home, push a lock past the checks script, or run tests past
 // it. A runtime with no CheckWriterGuard, or with no [SettingsInliner], and with no
-// [HomeGuard], stops that session before it starts, see [CheckWriterGuardOf]. A runtime adds its guard by implementing the
-// method in its package, with no change to shared code.
+// [HomeGuard], stops that session before it starts, see [CheckWriterGuardOf]. A runtime adds its
+// guard by implementing the method in its package, with no change to shared code.
 type CheckWriterGuard interface {
 	// CheckWriterSettings returns settings, the settings of the harness as one JSON object,
 	// as the JSON of the settings of the session at p: the runtime denies, with no prompt,

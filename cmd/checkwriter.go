@@ -41,11 +41,11 @@ func lockTypes(workflows map[string]stack.Workflow, name string) []string {
 }
 
 // checkWriter is what the settings of the session that writes the locked checks need:
-// guard, the runtime's guard, see [render.CheckWriterGuardOf]; locks, the types of [lockTypes]; write,
-// the folders of the checkout that the session edits; artifacts, the folders where
-// artifact pull may write in the session; in, the run's inputs folder, at the same path in
-// the wall; workflow, the session's workflow; and requests, the names of the run's change
-// request folders other than ".", see [requestFolderNames].
+// guard, the runtime's guard, see [render.CheckWriterGuardOf]; locks, the types of [lockTypes];
+// write, the folders of the checkout that the session edits; artifacts, the folders where
+// artifact pull may write in the session; in, the run's inputs folder, at the same path in the
+// wall; workflow, the session's workflow; and requests, the names of the run's change request
+// folders other than ".", see [requestFolderNames].
 type checkWriter struct {
 	guard                             render.Guard
 	locks, write, artifacts, requests []string

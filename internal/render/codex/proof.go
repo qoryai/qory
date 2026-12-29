@@ -81,8 +81,9 @@ var leftOut = regexp.MustCompile(`^(-o|-i|--output-|--image|--last$|--all$)`)
 // Prove runs program, the Codex of a limited session with the arguments args, against a
 // stand-in for the model that makes each call that the limits are about. It returns an error
 // unless Codex asked qory about each and none that qory refused had an effect: what Codex
-// prints counts for nothing. One agent starts, and its calls are refused as well. The run has the working folder, the variables but [notInProof], the flags and the
-// files of the session, and as its home a new folder, which Prove removes.
+// prints counts for nothing. One agent starts, and its calls are refused as well. The run has
+// the working folder, the variables but [notInProof], the flags and the files of the session,
+// and as its home a new folder, which Prove removes.
 func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	dir, err := os.MkdirTemp("", "qory-proof-")
 	if err != nil {
