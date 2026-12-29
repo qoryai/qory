@@ -1754,6 +1754,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A run from a run code with the workflow `hello` of `examples/hello` works on Codex as on
+  Claude Code. It starts the skill `workflow-hello`; the command `/hello` is for a person at
+  a terminal.
 - Qory Apiary builds a project's image again once a week, and after an update of qory that
   has new images. Each build upgrades all packages of the image, also those of its base
   image. Before, it upgraded only the packages that Qory adds, such as ffmpeg.

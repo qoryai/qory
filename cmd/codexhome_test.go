@@ -286,6 +286,37 @@ prefix_rule(pattern=["git", "push"], decision="forbidden", justification="read r
 	}
 }
 
+// TestARunCodeStartsTheHelloExampleOnEachRuntime is a walled run from a run code with the
+// workflow hello of examples/hello as it is, on Claude Code and on Codex: the prompt starts
+// the skill workflow-hello with the path of inputs.json, and the runtime may load it and
+// the greet skill.
+func TestARunCodeStartsTheHelloExampleOnEachRuntime(t *testing.T) {
+	for _, c := range []struct{ runtime, start string }{
+		{"claude", "/harness:workflow-hello "},
+		{"codex", "[$workflow-hello](" + codex.HomeInWall + "/skills/workflow-hello/SKILL.md) "},
+	} {
+		t.Run(c.runtime, func(t *testing.T) {
+			var seen seenHome
+			t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) { seen = sawHome(t, s) }))
+			r := runFromCodeWith(t, behindAWall(t), nil, writesHello, func(d map[string]any) {
+				d["run_settings"] = map[string]any{"runtime": c.runtime}
+			})
+			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
+				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			args := r.spec.Args
+			if want := c.start + filepath.Join(r.inputDir, "inputs.json"); len(args) == 0 || args[len(args)-1] != want {
+				t.Errorf("the arguments %q, want the prompt %q", args, want)
+			}
+			if c.runtime == "claude" {
+				wants(t, strings.Join(args, " "), `"Skill(harness:workflow-hello)"`, `"Skill(harness:greet)"`)
+				return
+			}
+			lacks(t, seen.config, `name = "workflow-hello"`, `name = "greet"`)
+		})
+	}
+}
+
 // TestForagerBindsQorysFolderOverEtcCodex is a person's walled Codex run behind the docker
 // wall, with a program in place of docker and no stand-in for the join: Forager's session
 // checks the mounts, the mount at /etc/codex among them, and starts the agent's

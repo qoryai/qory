@@ -208,8 +208,9 @@ A stack lists under `workflows` the workflows that a run from a run code may sta
 run of the workflow `deploy` starts the first of these that the runtime can start: the
 skill `workflow-deploy`, the command `workflow-deploy`, the skill `deploy`, the command
 `deploy`. The stack and `process.yaml` use `deploy`, and qory adds the prefix when it
-starts the run. A plain name works: the hello example ships a plain `hello` command. When
-a harness ships both names, the prefixed one runs.
+starts the run. A plain name works. When a harness ships both names, the prefixed one runs:
+the hello example has the skill `workflow-hello` for a run and the command `hello` for a
+person. Codex starts only skills.
 
 A workflow's id is a lower-case letter, then up to 54 lower-case letters, digits and
 hyphens. The limit is 55 characters, so `workflow-<id>` has at most 64 characters.
