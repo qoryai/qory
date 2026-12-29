@@ -148,10 +148,12 @@ func inside(folders []string, p string) bool {
 	return slices.ContainsFunc(folders, func(f string) bool { return within(realOf(f), p) })
 }
 
-// Excludes reports whether the name of the file at p matches one of patterns.
+// Excludes reports whether the name of the file at p matches one of patterns, in any case of
+// its letters, as a disk that ignores case reads it.
 func Excludes(patterns []string, p string) bool {
+	fold := func(name string) string { return strings.ToLower(strings.ToUpper(name)) }
 	return slices.ContainsFunc(patterns, func(pattern string) bool {
-		ok, _ := path.Match(pattern, filepath.Base(p))
+		ok, _ := path.Match(fold(pattern), fold(filepath.Base(p)))
 		return ok
 	})
 }

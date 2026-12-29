@@ -168,6 +168,7 @@ func TestEditAndView(t *testing.T) {
 		{"outside", at("outside/a.png"), false},
 		{"out through a link", at("reports/out/a.png"), false},
 		{"a file of secrets", at("copy/.env.local"), false},
+		{"a file of secrets in capitals", at("copy/.ENV.local"), false},
 		{"a file of secrets through a link", at("reports/hidden"), false},
 	} {
 		if err := review.View(at("copy"), c.path); (err == nil) != c.allowed {

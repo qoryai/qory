@@ -410,10 +410,13 @@ func TestFilesOfSecretsAreLeftOut(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "src", ".env.local"), []byte("KEY=needle-secret\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "src", ".ENV.prod"), []byte("KEY=needle-secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(".env.local", filepath.Join(root, "src", "settings.txt")); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"src/.env.local", "src/settings.txt", "src/lib/../.env.local"} {
+	for _, p := range []string{"src/.env.local", "src/settings.txt", "src/lib/../.env.local", "src/.ENV.prod"} {
 		if text, bad := call(t, root, "read_file", map[string]any{"path": p}); !bad || !strings.HasPrefix(text, "Leave this file out") {
 			t.Errorf("read %s: %q", p, text)
 		}
