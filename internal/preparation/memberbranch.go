@@ -247,18 +247,22 @@ func damaged(commit string, err error) error {
 	return notSwitched(fmt.Errorf("the copy of commit %s is damaged: %v", shortCommit(commit), err))
 }
 
-// checkCommits hashes the commits that the merge base of start and base rests on, those above it
-// and itself: the agent can write the objects of the checkout, and git takes the parents and the
-// tree of a commit as they are there. Other parents can also put a commit below the merge base,
-// where git lists it no more. So the parents in the bytes that were hashed have to lead from
-// start and from base to the merge base.
-func (c *memberCheckout) checkCommits(ctx context.Context, start, base, mergeBase string) error {
-	ids, err := c.read(ctx, c.repository, "rev-list", start, base, "--not", mergeBase)
+// checkCommits hashes the commits that the merge bases of start and base rest on, those above them
+// and themselves, or with none all commits of both: the agent can write the objects of the checkout,
+// and git takes the parents and the tree of a commit as they are there. Other parents can also put a
+// commit below a merge base, where git lists it no more. So the parents in the bytes that were
+// hashed have to lead from start and from base to each merge base.
+func (c *memberCheckout) checkCommits(ctx context.Context, start, base string, mergeBases []string) error {
+	whole := *c
+	whole.env = c.olderObjects()
+	ids, err := c.whole()(ctx, "", slices.Concat([]string{"rev-list", start, base, "--not"}, mergeBases)...)
 	if err != nil {
 		return notSwitched(err)
 	}
-	ids += mergeBase + "\n"
-	out, err := c.run(ctx, false, c.repository, c.objects, ids, "cat-file", "--batch")
+	for _, id := range mergeBases {
+		ids += id + "\n"
+	}
+	out, err := whole.run(ctx, false, c.history.dir, c.objects, ids, "cat-file", "--batch")
 	if err != nil {
 		return notSwitched(err)
 	}
@@ -290,9 +294,11 @@ func (c *memberCheckout) checkCommits(ctx context.Context, start, base, mergeBas
 		}
 		out = rest[size+1:]
 	}
-	for _, tip := range []string{start, base} {
-		if !leadsTo(parents, tip, mergeBase) {
-			return damaged(mergeBase, errors.New("it is not below "+shortCommit(tip)))
+	for _, mergeBase := range mergeBases {
+		for _, tip := range []string{start, base} {
+			if !leadsTo(parents, tip, mergeBase) {
+				return damaged(mergeBase, errors.New("it is not below "+shortCommit(tip)))
+			}
 		}
 	}
 	return nil
@@ -801,17 +807,17 @@ func (c *memberCheckout) start(ctx context.Context, b *WorkBranch, r WorkReposit
 
 // base is the [BranchBase] of a branch at start that merges the commit base: nil for no one
 // merge base, and when git cannot read it, as in [WorkBranch.setBase]. The checks of a push take
-// the changes since it, so commits that are not those of their ids are an error.
+// the changes since it, so commits that are not those of their ids are an error, also when git finds
+// no one merge base or fails: what it makes of such commits differs with its version.
 func (c *memberCheckout) base(ctx context.Context, start, base string) (*BranchBase, error) {
 	bases, err := c.history.mergeBases(ctx, start, base)
+	// The history of a shallow checkout came from the server just now, but [memberCheckout.whole]
+	// reads the objects of the checkout too.
+	if err := c.checkCommits(ctx, start, base, bases); err != nil {
+		return nil, err
+	}
 	if err != nil || len(bases) != 1 {
 		return nil, nil
-	}
-	// The other history came from the server just now, and git hashes what it fetches.
-	if c.history.dir == c.repository {
-		if err := c.checkCommits(ctx, start, base, bases[0]); err != nil {
-			return nil, err
-		}
 	}
 	tree, err := c.history.read(ctx, c.history.dir, "rev-list", "--no-commit-header", "--max-count=1", "--format=%T", bases[0])
 	if err != nil {

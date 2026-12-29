@@ -987,15 +987,14 @@ func (d *doneProject) takesPushes() {
 	d.t.Helper()
 	d.realPush()
 	runGit(d.t, d.bare("acme/app"), "config", "http.receivepack", "true")
-	work := filepath.Join(tempDir(d.t), "core")
-	runGit(d.t, tempDir(d.t), "clone", "--quiet", d.bare("example-org/core"), work)
+	work := d.clone("example-org/core")
 	writeFile(d.t, filepath.Join(work, "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: core\nscope_checks:\n  change-plan: [checks/scope.sh]\n")
 	writeFile(d.t, filepath.Join(work, "checks", "scope.sh"), "#!/bin/sh\ntest \"$1\" != --folder || shift 2\ntest ! -f \"$2/outside.txt\" || { echo outside.txt; exit 1; }\n")
 	if err := os.Chmod(filepath.Join(work, "checks", "scope.sh"), 0o755); err != nil {
 		d.t.Fatal(err)
 	}
 	runGit(d.t, work, "add", "-A")
-	runGit(d.t, work, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--quiet", "-m", "a scope check")
+	runGit(d.t, work, "commit", "--quiet", "-m", "a scope check")
 	runGit(d.t, work, "push", "--quiet", "origin", "HEAD")
 	d.serve("pushed-commits", func(r membertest.Request) (string, membertest.Reply) {
 		var body struct {
@@ -1373,8 +1372,7 @@ func TestAnOutputOfAnOpenChangeRequest(t *testing.T) {
 	needsNode(t)
 	d := newDoneProject(t)
 	d.pushesForReal()
-	flow := filepath.Join(tempDir(t), "flow")
-	runGit(t, tempDir(t), "clone", "--quiet", d.bare(d.harness), flow)
+	flow := d.clone(d.harness)
 	writeFile(t, filepath.Join(flow, "process.yaml"), strings.Replace(doneProcess, "commits: {type: array, x-qory-fill: pushed-commits}", "branch: {type: string, x-qory-fill: pushed-branch}", 1))
 	runGit(t, flow, "commit", "--quiet", "-a", "-m", "Name the branch")
 	runGit(t, flow, "push", "--quiet", "origin", "HEAD:main")

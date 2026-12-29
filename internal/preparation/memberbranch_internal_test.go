@@ -1073,6 +1073,39 @@ func TestSwitchAsMemberTakesNoForgedBase(t *testing.T) {
 	}
 }
 
+// TestSwitchAsMemberWithNoOneMergeBase has a branch that shares no commit with main, and one that
+// merged main while main merged it: qory switches, and the branch has no base.
+func TestSwitchAsMemberWithNoOneMergeBase(t *testing.T) {
+	for _, name := range []string{"none", "two"} {
+		t.Run(name, func(t *testing.T) {
+			s := newMemberSwitch(t)
+			theirs := func(args ...string) string {
+				return run(t, s.colleague, append([]string{"-c", "user.name=Example", "-c", "user.email=example@example.com"}, args...)...)
+			}
+			if name == "none" {
+				theirs("switch", "--quiet", "--orphan", memberRef)
+				s.push(memberRef, "one.txt", "1\n")
+			} else {
+				ours := s.push("main", "main.txt", "main\n")
+				theirs("switch", "--quiet", "-C", memberRef, s.head)
+				first := s.push(memberRef, "one.txt", "1\n")
+				theirs("merge", "--quiet", "--no-edit", ours)
+				theirs("push", "--quiet", s.server, memberRef)
+				theirs("switch", "--quiet", "main")
+				theirs("merge", "--quiet", "--no-edit", first)
+				theirs("push", "--quiet", s.server, "main")
+				s.head = theirs("rev-parse", "main")
+			}
+			if _, err := s.switchIn(s.member); err != nil || s.branch.Base != nil {
+				t.Errorf("the base is %+v, %v, want none", s.branch.Base, err)
+			}
+			if at, want := run(t, s.member, "rev-parse", "HEAD"), theirs("rev-parse", memberRef); at != want {
+				t.Errorf("the checkout is at %s, want %s", at, want)
+			}
+		})
+	}
+}
+
 // TestTargetAsMember writes the target version alone.
 func TestTargetAsMember(t *testing.T) {
 	s := newMemberSwitch(t)

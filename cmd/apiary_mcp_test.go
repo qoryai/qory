@@ -362,8 +362,7 @@ func TestTakeGoesOn(t *testing.T) {
 	p.want("take", `{"ticket":"SHOP-12"}`, taken341)
 	p.want("take", `{}`, taken341)
 	p.close()
-	// The requests of the two programs must have different times.
-	time.Sleep(time.Until(time.Unix(s.Newest()+1, 0)))
+	t.Cleanup(cmd.SetMemberClock(s.Later()))
 	openProgram(t, s, "claude-code", "").want("take", `{}`, taken341)
 	got := takes(t, s)
 	if len(got) != 3 {

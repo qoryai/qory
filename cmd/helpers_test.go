@@ -124,8 +124,8 @@ func TestMain(m *testing.M) {
 		}
 	}
 	// The child of each test, or subtest, of a real walled Codex run that runRealCodexChild starts keeps
-	// its setup, QORY_TEST_REAL_CODEX_CHILD, in the same way. Without it, the child starts
-	// another child binary, which does the same, until the time runs out.
+	// its setup, QORY_TEST_REAL_CODEX_CHILD, in the same way. Without it, the child fails its
+	// test.
 	realCodex := ""
 	for _, name := range []string{"TestARealWalledCodexRunReachesTheModelThroughTheGateway", "TestARealWalledCodexRunsAHookOfEtcCodexTurnedOff",
 		"TestARealWalledCodexRunsTheGuardHook", "TestARealWalledCodexRunsTheReportsGuardOfTheHarness"} {

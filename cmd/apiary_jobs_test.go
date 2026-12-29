@@ -195,7 +195,7 @@ type serverProcess struct {
 // takes give the composed home.
 func startServer(t *testing.T, s *membertest.Server, name, home string) serverProcess {
 	t.Helper()
-	server := exec.Command(os.Args[0])
+	server := exec.Command(os.Args[0], "-test.run=^$")
 	server.Env = append(os.Environ(), "QORY_TEST_APIARY_MCP="+s.URL, "QORY_TEST_APIARY_MCP_HOME="+home)
 	in, err := server.StdinPipe()
 	if err != nil {

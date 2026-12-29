@@ -374,11 +374,13 @@ func TestTheHooksOfAMemberFindTheDependencies(t *testing.T) {
 
 // TestAHookOfAMemberReadsQory as on a machine: it reads the outputs, the read targets and what else the
 // session has in .qory, and changes nothing there. It does not find the harness that the member
-// composed, with their sign-in, nor the calls of the agent's commands.
+// composed, with their sign-in, nor the calls of the agent's commands. Root can write what is
+// read-only, so as root the hook only looks for a file with the permission to write, as it does always.
 func TestAHookOfAMemberReadsQory(t *testing.T) {
 	h := newHookProject(t, "    - {at: after-build, kind: check, name: one, run: scripts/look.sh}\n    - {at: after-build, kind: check, name: two, run: scripts/look.sh}\n",
-		"scripts/look.sh", "#!/bin/sh\ncd .qory\necho changed 2>/dev/null > outbox/report/report.json\ntouch new outbox/new 2>/dev/null\n"+
-			"echo $(cat outbox/report/report.json repositories/acme/docs/README.md build/changes.json; git -C repositories/acme/docs status --porcelain) $(ls) >> RUNS\n")
+		"scripts/look.sh", "#!/bin/sh\ncd .qory\nif [ $(id -u) != 0 ]; then\n"+
+			"  echo changed 2>/dev/null > outbox/report/report.json\n  touch new outbox/new 2>/dev/null\nfi\n"+
+			"echo $(find . ! -type l -perm -200) $(cat outbox/report/report.json repositories/acme/docs/README.md build/changes.json; git --no-optional-locks -C repositories/acme/docs status --porcelain) $(ls) >> RUNS\n")
 	h.git.Repository(t, "acme/docs", "main", map[string]string{"README.md": "docs\n"})
 	change := h.change
 	h.change = func(run, documents map[string]any) {

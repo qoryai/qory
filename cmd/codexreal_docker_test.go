@@ -433,6 +433,10 @@ func (s realCodexSetup) authority(t *testing.T) (*x509.Certificate, *ecdsa.Priva
 	return ca, key
 }
 
+// realCodexChildArg is the argument after "--" that marks the child of [runRealCodexChild], which
+// never starts a child.
+const realCodexChildArg = "qory-real-codex-child"
+
 // codexChild are the choices of [runRealCodexChild] beyond Codex's version: the alpine
 // packages the image adds, and the variables of the upstream, each NAME=value, such as
 // its script.
@@ -449,6 +453,9 @@ type codexChild struct {
 // process removes the upstream and the image also when that binary runs out of time.
 func runRealCodexChild(t *testing.T, version string, sums map[string]string, child codexChild) {
 	t.Helper()
+	if slices.Contains(os.Args, realCodexChildArg) {
+		t.Fatalf("this child has no %s, so it would start another child; TestMain must keep the variable", envRealCodexChild)
+	}
 	var id [6]byte
 	_, _ = rand.Read(id[:])
 	setup := realCodexSetup{Mark: "qorytest-" + hex.EncodeToString(id[:]), Helper: wallHelper(t)}
@@ -474,7 +481,7 @@ func runRealCodexChild(t *testing.T, version string, sums map[string]string, chi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	c := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1", "-test.timeout="+(limit-30*time.Second).String())
+	c := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1", "-test.timeout="+(limit-30*time.Second).String(), "--", realCodexChildArg)
 	c.Env = append(os.Environ(), envRealCodexChild+"="+string(doc))
 	out, err := c.CombinedOutput()
 	t.Logf("the test binary:\n%s", out)

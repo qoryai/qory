@@ -51,13 +51,12 @@ func newReviewProject(t *testing.T) *reviewProject {
 		})
 	})
 	p.pushesForReal()
-	work := filepath.Join(tempDir(t), "work")
-	runGit(t, tempDir(t), "clone", "--quiet", p.bare(p.harness), work)
+	work := p.clone(p.harness)
 	writeFile(t, filepath.Join(work, "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: flow\nroles:\n  agents:\n    reviewers: many\nprovides:\n  agents:\n    reviewers: [checker, tester]\n")
 	writeFile(t, filepath.Join(work, "agents", "tester.md"), "---\nname: tester\ndescription: Test.\npaths: [\"*.txt\"]\n---\n\nTest.\n")
 	writeFile(t, filepath.Join(work, "agents", "licences.md"), "---\nname: licences\ndescription: Read the licences.\n---\n\nRead the licences.\n")
 	runGit(t, work, "add", "-A")
-	runGit(t, work, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--quiet", "-m", "two reviewers")
+	runGit(t, work, "commit", "--quiet", "-m", "two reviewers")
 	runGit(t, work, "push", "--quiet", "origin", "HEAD")
 
 	p.Reply(http.MethodGet, runPath+"/findings", membertest.Reply{Of: func(membertest.Request) membertest.Reply { return ok(200, p.json(p.ledger)) }})
@@ -252,8 +251,7 @@ func TestAMembersReviews(t *testing.T) {
 // that the change request has.
 func TestTheReviewInTheRunThatBuilt(t *testing.T) {
 	p := newReviewProject(t)
-	work := filepath.Join(tempDir(t), "work")
-	runGit(t, tempDir(t), "clone", "--quiet", p.bare(p.harness), work)
+	work := p.clone(p.harness)
 	writeFile(t, filepath.Join(work, "process.yaml"), pullRequestProcess)
 	runGit(t, work, "commit", "--quiet", "-a", "-m", "deliver pull-request")
 	runGit(t, work, "push", "--quiet", "origin", "HEAD")
@@ -811,7 +809,7 @@ func TestTheRealReview(t *testing.T) {
 	p.ledger.Bases = []contracts.FindingBase{{Target: contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: proxygittest.Host, Path: "acme/app"}}, Base: p.head}}
 	p.takes(1, "review-implementation")
 	p.open("claude-code")
-	text, failed := p.take()
+	text, failed := p.takeReal()
 	t.Log(text)
 	if failed {
 		t.Fatal("no review")

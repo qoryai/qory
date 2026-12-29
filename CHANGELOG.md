@@ -3455,9 +3455,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
-- When a session of a workflow with no `plan` commits only a moved submodule, qory pushes
-  nothing and the run ends `push_scope_refused`. Before, qory pushed the commit. Such a workflow
-  may commit no change outside `.qory/`.
+- When a hook or a git session of a walled run is stopped while Docker still makes its container,
+  qory waits for the container and removes it. Before, the container stayed, never started.
+- When a session of a workflow with no `plan` commits only a moved submodule with
+  `ignore = all`, qory pushes nothing and the run ends `push_scope_refused`, as for any other
+  submodule. Before, qory pushed the commit.
 - With a gateway on the same machine, a review sometimes did not start after a full suite that
   passed: `The run has no suite result for the pushed commit`. qory now reads the suite's output
   only once the gateway has all of it.

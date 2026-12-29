@@ -82,7 +82,8 @@ func TestABindWithACommaIsQuoted(t *testing.T) {
 }
 
 // fakeEngine is a docker command that logs its arguments to log, one call per line: docker run
-// waits, docker rm ends at once, and with fail set docker run prints a line and exits 125.
+// writes the container's id to the file of --cidfile and waits, docker rm ends at once, and with
+// fail set docker run prints a line and exits 125.
 func fakeEngine(t *testing.T, fail bool) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -91,7 +92,7 @@ func fakeEngine(t *testing.T, fail bool) (string, string) {
 	if fail {
 		script += "if [ \"$1\" = run ]; then echo 'docker: Error response from daemon: no such image' >&2; exit 125; fi\n"
 	}
-	script += "if [ \"$1\" = run ]; then exec sleep 30; fi\n"
+	script += "if [ \"$1\" = run ]; then echo 0123456789ab > \"$4\"; exec sleep 30; fi\n"
 	docker := filepath.Join(dir, "docker")
 	if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -117,6 +118,32 @@ func TestACutRemovesTheGitContainer(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if len(lines) != 3 || lines[0] != "rm --force --volumes qory-copy-run-01" || !strings.HasPrefix(lines[1], "run --rm ") || lines[2] != "rm --force --volumes qory-copy-run-01" {
 		t.Errorf("the engine's calls:\n%s", b)
+	}
+}
+
+// TestACutRemovesAContainerThatTheEngineStillMakes is a context that ends while the engine makes the
+// container, which it goes on with when the docker run is killed. docker rm of a container that is
+// not there yet ends with no error and prints nothing.
+func TestACutRemovesAContainerThatTheEngineStillMakes(t *testing.T) {
+	dir := t.TempDir()
+	container := filepath.Join(dir, "container")
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
+		"run) (sleep 1; echo made > " + container + ") > /dev/null 2>&1 &\n" +
+		"	wait; echo 0123456789ab > \"$4\"; exec sleep 30 ;;\n" +
+		"rm) rm -f " + container + " ;;\nesac\n"
+	docker := filepath.Join(dir, "docker")
+	if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	c := gitContainer{Docker: docker, Name: "qory-copy-run-01", Label: "dev.qory.run=run-01", User: "1001:1001", Image: "agent", Output: io.Discard, Session: runcopy.GitSession{Command: "/bin/sh", Dir: "/w"}}
+	if code, err := dockerGitContainer(ctx, c); code != -1 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%d, %v, want -1 and the end of the context", code, err)
+	}
+	time.Sleep(time.Second)
+	if _, err := os.Stat(container); err == nil {
+		t.Error("the container is there after the return")
 	}
 }
 

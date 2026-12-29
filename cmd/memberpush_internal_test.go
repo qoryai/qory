@@ -42,7 +42,7 @@ func newPushRig(t *testing.T) *pushRig {
 	r := &pushRig{t: t, server: filepath.Join(top, "server.git"), colleague: filepath.Join(top, "colleague"), checkout: filepath.Join(top, "app")}
 	// The member's git reaches the server by its ssh address, which is a folder here.
 	config := filepath.Join(top, "gitconfig")
-	writeTestFile(t, config, "[url \""+strings.TrimSuffix(r.server, ".git")+"\"]\n\tinsteadOf = ssh://git@git.example.com/acme/app\n[protocol \"file\"]\n\tallow = always\n")
+	writeTestFile(t, config, "[url \""+strings.TrimSuffix(r.server, ".git")+"\"]\n\tinsteadOf = ssh://git@git.example.com/acme/app\n[protocol \"file\"]\n\tallow = always\n[user]\n\tname = Example\n\temail = example@example.com\n")
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	start := newRepo(t, r.colleague, "app.txt", "one\n")

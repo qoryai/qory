@@ -2084,6 +2084,14 @@ func SetMemberSleep(sleep func(context.Context, time.Duration) error) (restore f
 	return func() { memberSleep = old }
 }
 
+// SetMemberClock replaces the clock of the requests of a qory apiary mcp that starts, and returns
+// what puts it back.
+func SetMemberClock(now func() time.Time) (restore func()) {
+	old := memberNow
+	memberNow = now
+	return func() { memberNow = old }
+}
+
 // SetMemberCheck sets the check of qory apiary mcp for the artifacts and the verdicts that
 // the commands of a member's session send, and returns what puts the one of before back.
 func SetMemberCheck(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) (restore func()) {

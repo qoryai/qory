@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/wall"
 
+	"github.com/qoryai/qory/internal/procgroup"
 	"github.com/qoryai/qory/internal/runcopy"
 )
 
@@ -79,13 +82,32 @@ func dockerGitContainer(ctx context.Context, c gitContainer) (int, error) {
 	if err := c.remove(ctx); err != nil {
 		return -1, err
 	}
+	top, err := os.MkdirTemp("", "qory-container-")
+	if err != nil {
+		return -1, err
+	}
+	defer os.RemoveAll(top)
+	made := filepath.Join(top, "id")
+	runCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
+	defer kill()
+	stop := context.AfterFunc(ctx, func() {
+		waitMade(runCtx, made)
+		kill()
+	})
+	defer stop()
 	last := &lastLine{}
-	cmd := exec.CommandContext(ctx, c.Docker, args...)
+	cmd := exec.CommandContext(runCtx, c.Docker, slices.Insert(args, 2, "--cidfile", made)...)
 	cmd.Env = c.Env
 	cmd.Stdout = c.Output
 	cmd.Stderr = io.MultiWriter(c.Output, last)
 	cmd.WaitDelay = time.Second
-	runErr := cmd.Run()
+	// A Ctrl-C goes to the process group of qory: docker run would end before the container is made.
+	procgroup.Set(cmd)
+	cmd.Cancel = func() error { return cmd.Process.Kill() }
+	var runErr error
+	if ctx.Err() == nil {
+		runErr = cmd.Run()
+	}
 	if ctx.Err() != nil {
 		return -1, errors.Join(ctx.Err(), c.remove(ctx))
 	}
@@ -99,6 +121,23 @@ func dockerGitContainer(ctx context.Context, c gitContainer) (int, error) {
 		return -1, errors.New(last.text())
 	}
 	return -1, runErr
+}
+
+// waitMade waits until docker run wrote the container's id to the file made, for at most
+// [containerRemoveWait], or until ctx, that of docker run, ends. The engine goes on making a
+// container when its docker run is killed, and docker rm finds none before it is made.
+func waitMade(ctx context.Context, made string) {
+	ctx, cancel := context.WithTimeout(ctx, containerRemoveWait)
+	defer cancel()
+	for ctx.Err() == nil {
+		if info, err := os.Stat(made); err == nil && info.Size() > 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // args are the arguments of docker run for c.

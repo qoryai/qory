@@ -25,6 +25,7 @@ const (
 	memberBranch  = "qory/wi_8Kx2mQ4vT9"
 	memberSkill   = "---\nname: working-in-a-member-session\ndescription: Load it first.\n---\n\nFollow this.\n"
 	stillPrepares = "Still running: "
+	harnessOld    = "Ask an admin to update the harness, then take it again: it does not work on your computer yet."
 )
 
 // memberProject is the repository of a work item, the checkout of a member of it, and the harness
@@ -90,11 +91,19 @@ func newMemberProject(t *testing.T) *memberProject {
 // bare is the folder of the repository path of the server.
 func (m *memberProject) bare(path string) string { return filepath.Join(m.git.Root, path+".git") }
 
+// clone makes a clone of the repository path of the server, with an author for its commits: git makes
+// up none on a machine whose name has no domain.
+func (m *memberProject) clone(path string) (dir string) {
+	m.t.Helper()
+	dir = filepath.Join(tempDir(m.t), "clone")
+	runGit(m.t, tempDir(m.t), "clone", "--quiet", "-c", "user.name=Example", "-c", "user.email=example@example.com", m.bare(path), dir)
+	return dir
+}
+
 // colleague pushes a commit with files, a name and a content by turns, to the branch ref.
 func (m *memberProject) colleague(ref string, files ...string) string {
 	m.t.Helper()
-	dir := filepath.Join(tempDir(m.t), "colleague")
-	runGit(m.t, tempDir(m.t), "clone", "--quiet", m.bare("acme/app"), dir)
+	dir := m.clone("acme/app")
 	if exec.Command("git", "-C", dir, "switch", "--quiet", ref).Run() != nil {
 		runGit(m.t, dir, "switch", "--quiet", "-c", ref)
 	}
@@ -189,9 +198,7 @@ func (m *memberProject) open(name string) {
 	m.t.Helper()
 	if m.p != nil {
 		m.p.close()
-		// The requests of the two programs must have different times. A program with more than one
-		// in a second gives them those of the next seconds.
-		time.Sleep(time.Until(time.Unix(m.Newest()+1, 0)))
+		m.t.Cleanup(cmd.SetMemberClock(m.Later()))
 	}
 	m.p = openProgram(m.t, m.Server, name, "")
 }
@@ -661,7 +668,7 @@ func TestAMembersSessionIsNotReady(t *testing.T) {
 			m.git.Repository(m.t, "example-org/old", "main", map[string]string{"qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: flow\n",
 				"skills/workflow-build/SKILL.md": workflowSkill("build"), "skills/workflow-explore/SKILL.md": workflowSkill("explore"), "skills/workflow-verify/SKILL.md": workflowSkill("verify")})
 			m.harness = "example-org/old"
-		}, "Ask an admin to update the harness, then take it again: it does not work on your computer yet."},
+		}, harnessOld},
 		"no workflow": {func(_ *memberProject, documents map[string]any) { documents["workflow"] = "deploy" },
 			"Ask an admin to fix the harness, then take it again:\n  It has no workflow deploy."},
 		"no access": {func(m *memberProject, _ map[string]any) { m.harness = "example-org/gone" },
@@ -883,8 +890,20 @@ func (m *memberProject) realHarness() {
 	}
 }
 
+// takeReal is [memberProject.take] with the harness of [memberProject.realHarness]. It skips the test
+// when qory finds no text for a session of a member in that harness.
+func (m *memberProject) takeReal() (text string, failed bool) {
+	m.t.Helper()
+	text, failed = m.take()
+	if failed && text == harnessOld {
+		m.t.Skip("the harness at QORY_TEST_HARNESS has no skill working-in-a-member-session, so qory starts no session of a member with it")
+	}
+	return text, failed
+}
+
 // TestTheRealHarness composes the harness checkout at QORY_TEST_HARNESS, and runs its checks
-// script against the inputs that qory wrote. It is skipped without it and without Node.
+// script against the inputs that qory wrote. It is skipped without it, without Node, and with a harness
+// that has no text for a session of a member.
 func TestTheRealHarness(t *testing.T) {
 	needsRealHarness(t)
 	m := newMemberProject(t)
@@ -896,7 +915,7 @@ func TestTheRealHarness(t *testing.T) {
 	}))
 	m.open("claude-code")
 	start := time.Now()
-	text, failed := m.take()
+	text, failed := m.takeReal()
 	t.Logf("the first take: %v\n%s", time.Since(start), text)
 	if failed {
 		t.Fatal("no session")
@@ -921,6 +940,8 @@ func TestTheRealHarness(t *testing.T) {
 	}
 	// The end check finds a broken output, and ends the run at its third try.
 	writeFile(t, filepath.Join(m.root, ".qory", "outbox", "pull-request", "pull-request.json"), "{")
+	// Before each check, qory asks with no push whether the run goes on.
+	m.Reply(http.MethodPost, runPath+"/pushed-commits", ok(400, `{"error":"invalid_request","names":["repositories"]}`))
 	m.Reply(http.MethodPost, runPath+"/end", ok(204, ""))
 	for range 3 {
 		if text, failed = m.p.call("done", `{}`); failed {

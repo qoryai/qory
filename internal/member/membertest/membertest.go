@@ -123,15 +123,18 @@ func (s *Server) Requests(method, path string) []Request {
 	return got
 }
 
-// Newest is the newest time of an accepted request, 0 for none.
-func (s *Server) Newest() int64 {
+// Later is a clock that is past the time of each accepted request, for a program that starts after
+// another: two equal requests of one second have one signature, and the server refuses the second. A
+// program with more than one in a second gives them the times of the next seconds.
+func (s *Server) Later() func() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	newest := int64(0)
 	for _, r := range s.requests {
 		newest = max(newest, r.Time)
 	}
-	return newest
+	ahead := max(0, time.Until(time.Unix(newest+1, 0)))
+	return func() time.Time { return time.Now().Add(ahead) }
 }
 
 // Fixture is the answer with status and the fixture name of the member contract, such as

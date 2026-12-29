@@ -696,12 +696,69 @@ func TestPushAsMemberTrustsNoObject(t *testing.T) {
 	p.commit(p.member, memberRef, "a.txt", "a\n")
 	run(t, p.member, "fetch", "--quiet", p.server, "main")
 	p.plant(base, "commit", run(t, p.member, "cat-file", "commit", base)+"\nplanted\n")
-	p.failsAs(func(err error) bool {
-		var git *MemberGitError
-		return errors.As(err, &git) && strings.Contains(git.Lines, "the copy of commit "+base[:12]+" is damaged: ")
-	})
+	p.failsAs(damagedCommit(base))
 	if p.checked != "" {
 		t.Errorf("checked %q", p.checked)
+	}
+}
+
+// TestPushAsMemberTrustsNoObjectOfAShallowClone has the same in a shallow clone, in a pack of the
+// checkout, which each git reads before the history that qory fetched.
+func TestPushAsMemberTrustsNoObjectOfAShallowClone(t *testing.T) {
+	p := newMemberPush(t, "--depth=1")
+	base := p.push("main", "sub/a.txt", "of the base\n")
+	p.commit(p.member, memberRef, "a.txt", "a\n")
+	run(t, p.member, "fetch", "--quiet", p.server, "main")
+	p.plant(base, "commit", run(t, p.member, "cat-file", "commit", base)+"\nplanted\n")
+	list := filepath.Join(t.TempDir(), "list")
+	write(t, list, base+"\n")
+	run(t, p.member, "-c", "alias.pack=!git pack-objects --quiet .git/objects/pack/pack <'"+list+"'", "pack")
+	p.failsAs(damagedCommit(base))
+	if p.checked != "" {
+		t.Errorf("checked %q", p.checked)
+	}
+}
+
+// TestPushAsMemberTrustsNoStart has a repository with no base branch, and other bytes in the commit
+// at which the work started: the check of the plan takes the changes since it.
+func TestPushAsMemberTrustsNoStart(t *testing.T) {
+	p := newMemberPush(t)
+	run(t, p.colleague, "switch", "--quiet", "-C", memberRef, p.head)
+	start := p.push(memberRef, "a.txt", "a\n")
+	run(t, p.member, "pull", "--quiet", "--ff-only", p.server, memberRef)
+	p.commit(p.member, memberRef, "a.txt", "b\n")
+	p.work.Base, p.work.Start = "", start
+	p.plant(start, "commit", run(t, p.member, "cat-file", "commit", start)+"\nplanted\n")
+	p.failsAs(damagedCommit(start))
+	if p.checked != "" {
+		t.Errorf("checked %q", p.checked)
+	}
+}
+
+// damagedCommit is whether an error of a push says that the copy of commit is damaged.
+func damagedCommit(commit string) func(error) bool {
+	return func(err error) bool {
+		var git *MemberGitError
+		return errors.As(err, &git) && strings.Contains(git.Lines, "the copy of commit "+commit[:12]+" is damaged: ")
+	}
+}
+
+// TestPushAsMemberWithNoBase has a repository with no base branch, in each kind of clone.
+func TestPushAsMemberWithNoBase(t *testing.T) {
+	for name, options := range map[string][]string{"whole": nil, "shallow": {"--depth=1"}, "partial": {"--filter=blob:none"}} {
+		t.Run(name, func(t *testing.T) {
+			p := newMemberPush(t, options...)
+			p.work.Base = ""
+			first := p.commit(p.member, memberRef, "a.txt", "a\n")
+			if pushed := p.pushes(); pushed.Head != first || p.checked != short(p.head)+" "+short(first) {
+				t.Errorf("checked %q, pushed %+v", p.checked, pushed)
+			}
+			p.work.Reported = first
+			second := p.commit(p.member, memberRef, "a.txt", "b\n")
+			if pushed := p.pushes(); pushed.Head != second || p.checked != short(first)+" "+short(second) {
+				t.Errorf("checked %q, pushed %+v", p.checked, pushed)
+			}
+		})
 	}
 }
 

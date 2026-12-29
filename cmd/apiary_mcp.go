@@ -142,8 +142,12 @@ const (
 	takeWait  = 45 * time.Second
 )
 
-// memberSleep waits between two requests. A test replaces it.
-var memberSleep = again.Sleep
+// memberSleep waits between two requests, and memberNow is the clock that gives them their times. A
+// test replaces them.
+var (
+	memberSleep = again.Sleep
+	memberNow   = time.Now
+)
 
 // newApiaryMCP builds the hidden qory apiary mcp: the MCP server that Claude Code and
 // Codex start after a log-in, for the Qory Apiary at its address.
@@ -895,7 +899,7 @@ func (m *memberServer) clientOf(address string) (*member.Client, string, error) 
 			return nil, "", stateFailed(err)
 		}
 		m.client = member.New(&signedcall.Caller{Key: key, Instance: instance, InstanceName: config.DefaultInstanceName(), UserAgent: userAgent()})
-		m.client.Sleep = memberSleep
+		m.client.Sleep, m.client.Now = memberSleep, memberNow
 		m.clientServer, m.clientKey = key.Server, key.AccessKeyID
 	}
 	return m.client, key.Server, nil

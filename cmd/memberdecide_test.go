@@ -12,11 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/member/membertest"
 )
 
@@ -800,8 +800,7 @@ func TestADecisionInTwoPrograms(t *testing.T) {
 	second.close()
 
 	t.Chdir(t.TempDir())
-	// The requests of the first program and this one must have different times.
-	time.Sleep(2100 * time.Millisecond)
+	t.Cleanup(cmd.SetMemberClock(s.Later()))
 	third := openProgram(t, s, "claude-code", dialogYes)
 	third.fails("take", take341, "Go on in "+root+": you work on work item 341 there.")
 	for _, p := range []*program{first, second, third} {

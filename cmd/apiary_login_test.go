@@ -736,7 +736,7 @@ func startLoginProcess(t *testing.T, s *loginServer, attr *syscall.SysProcAttr) 
 	t.Cleanup(func() { tty.Close(); person.Close() })
 	l := &loginRun{t: t, person: person, tty: tty, shown: &output{}}
 	go func() { _, _ = io.Copy(l.shown, person) }()
-	qory := exec.Command(os.Args[0])
+	qory := exec.Command(os.Args[0], "-test.run=^$")
 	qory.Env = append(os.Environ(), "QORY_TEST_APIARY_LOGIN="+s.URL)
 	qory.Stdin, qory.Stdout, qory.Stderr = tty, tty, tty
 	qory.SysProcAttr = attr

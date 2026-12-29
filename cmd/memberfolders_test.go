@@ -84,12 +84,11 @@ func withFolder(d *doneProject) *folderProject {
 // toWeb pushes a commit with the file name to the branch ref of the second repository.
 func (f *folderProject) toWeb(ref, name, content string) string {
 	f.t.Helper()
-	dir := filepath.Join(tempDir(f.t), "web")
-	runGit(f.t, tempDir(f.t), "clone", "--quiet", f.bare("acme/web"), dir)
+	dir := f.clone("acme/web")
 	runGit(f.t, dir, "switch", "--quiet", "-C", ref, f.onWeb(ref))
 	writeFile(f.t, filepath.Join(dir, name), content)
 	runGit(f.t, dir, "add", "-A")
-	runGit(f.t, dir, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--quiet", "-m", "change "+name)
+	runGit(f.t, dir, "commit", "--quiet", "-m", "change "+name)
 	runGit(f.t, dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+ref)
 	return strings.TrimSpace(gitIn(f.t, dir, "rev-parse", "HEAD"))
 }

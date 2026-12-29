@@ -344,8 +344,7 @@ func TestAStopBeforeThePush(t *testing.T) {
 			h := newHookProject(t, checkAfterBuild+"commands:\n  test: sh test.sh\n", "test.sh", "echo \"suite on $(cat base.txt)\" >> RUNS; echo x > suite.txt\n",
 				"scripts/check.sh", "#!/bin/sh\necho \"hook on $(cat base.txt)\" >> RUNS\necho x > hook.txt\n", "base.txt", "0\n")
 			h.takesPushes()
-			stack := filepath.Join(tempDir(t), "base")
-			runGit(t, tempDir(t), "clone", "--quiet", h.bare("example-org/base"), stack)
+			stack := h.clone("example-org/base")
 			text := fmt.Sprintf(hookBase, h.git.URL("example-org/core"), h.git.URL(h.harness))
 			writeFile(t, filepath.Join(stack, "software", "qory-stack.yaml"), strings.ReplaceAll(text, "access: write\n", "access: write\n    plan: change-plan\n"))
 			runGit(t, stack, "commit", "--quiet", "-a", "-m", "a plan")

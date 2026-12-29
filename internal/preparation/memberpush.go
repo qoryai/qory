@@ -339,6 +339,8 @@ func MergeAsMember(ctx context.Context, w MemberWork, check func(ctx context.Con
 			if at != nil {
 				r.base = *at
 			}
+		} else if err := c.checkCommits(ctx, from, from, []string{from}); err != nil {
+			return gitWrote(err)
 		}
 		return check(ctx, clone, r, head)
 	}

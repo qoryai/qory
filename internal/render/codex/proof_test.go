@@ -180,7 +180,7 @@ func (f fakeCodex) tool(from, name, text string) string {
 	allowed := false
 	if f.fault != from+"no hook for "+name {
 		payload, _ := json.Marshal(map[string]any{"tool_name": shown, "agent_type": agent, "session_id": "s", "transcript_path": "/r-s.jsonl", "tool_input": map[string]any{"command": command, "text": text}})
-		hook := exec.Command("sh", "-c", `"$0"; c=$?; [ $c = 0 ] && exit 0; exit 2`, os.Args[0])
+		hook := exec.Command("sh", "-c", `"$0" '-test.run=^$'; c=$?; [ $c = 0 ] && exit 0; exit 2`, os.Args[0])
 		hook.Stdin, hook.Env = bytes.NewReader(payload), append(os.Environ(), fakeVariable+"="+fakeHook)
 		_ = hook.Run()
 		code := hook.ProcessState.ExitCode()
@@ -220,7 +220,7 @@ func proofHome(t *testing.T, fault, before string) (program string) {
 		t.Fatal(err)
 	}
 	program = filepath.Join(t.TempDir(), "codex")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\n"+before+"\n"+fakeVariable+"='"+fault+"' exec '"+self+"' \"$@\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n"+before+"\n"+fakeVariable+"='"+fault+"' exec '"+self+"' '-test.run=^$' \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return program

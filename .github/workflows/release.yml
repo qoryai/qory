@@ -38,7 +38,7 @@ jobs:
 
       - name: Go tests
         # CI's limit: the cmd package can take longer than go's default of 10 minutes.
-        run: go test -timeout 30m ./...
+        run: go test -timeout 60m ./...
 
       - name: Take the version from the tag
         id: version

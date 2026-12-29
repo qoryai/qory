@@ -190,7 +190,7 @@ func TestAServerThatDied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := exec.Command(self)
+	server := exec.Command(self, "-test.run=^$")
 	server.Env = append(os.Environ(), envServer+"="+string(dir))
 	server.Stderr = os.Stderr
 	if err := server.Start(); err != nil {

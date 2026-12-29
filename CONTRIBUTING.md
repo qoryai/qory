@@ -47,8 +47,8 @@ release, goreleaser.
 
 ```sh
 go build -o qory .                 # the binary
-go test -timeout 30m ./...         # every fixture under contracts/harness/v1/fixtures, and the unit tests
-go test -timeout 30m ./... -cover  # per-package statement coverage
+go test -timeout 60m ./...         # every fixture under contracts/harness/v1/fixtures, and the unit tests
+go test -timeout 60m ./... -cover  # per-package statement coverage
 gofmt -l .                         # must print nothing
 go vet ./...
 go run github.com/mgechev/revive@v1.16.0 -config revive.toml ./...

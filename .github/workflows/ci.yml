@@ -67,6 +67,7 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && github.head_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository && 'Go tests · checked by the push run' || 'Go tests' }}
     if: github.event_name != 'pull_request' || github.head_ref != 'next' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 80
     container:
       # Docker Hub's official golang:1.27.4, copied by digest to qoryai's public package,
       # and pulled with the job's token. The container has no docker command and no
@@ -140,12 +141,13 @@ jobs:
 
       - name: Test
         # Every test runs on every push: many run git, and go's test cache does not see it.
-        # The cmd package took 686 s on a developer machine, past go's default limit of 600 s
-        # per package. The next step reads the skips from test.log; the job's log leaves out
-        # the lines of -v that only say a test started or passed.
+        # The cmd package, whose tests run one after another, can take more than 30 minutes on
+        # a runner; go's default limit is 10 minutes per package. The next step reads the skips
+        # from test.log; the job's log leaves out the lines of -v that only say a test started
+        # or passed.
         shell: bash
         run: |
-          go test -count=1 -v -timeout 30m ./... 2>&1 | tee "$RUNNER_TEMP/test.log" \
+          go test -count=1 -v -timeout 60m ./... 2>&1 | tee "$RUNNER_TEMP/test.log" \
             | grep -vE '^ *(=== (RUN|PAUSE|CONT|NAME)|--- PASS:) '
 
       - name: Check that the lists have every Docker test
