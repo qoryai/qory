@@ -249,7 +249,7 @@ func TestReadFileKeepsToItsLimits(t *testing.T) {
 
 // TestReadFileReturnsAtMostTheLimit is the edge of read_file's limit: a line of exactly
 // MaxTextBytes with its number is returned whole, and one byte more is cut to at most
-// MaxTextBytes with the note of the cut.
+// MaxTextBytes with the note that this line is cut.
 func TestReadFileReturnsAtMostTheLimit(t *testing.T) {
 	root := copyRoot(t)
 	line := strings.Repeat("x", MaxTextBytes-len("1\t\n"))
@@ -263,7 +263,7 @@ func TestReadFileReturnsAtMostTheLimit(t *testing.T) {
 		t.Errorf("a read of %d bytes: %v, %d bytes", MaxTextBytes, bad, len(text))
 	}
 	text, bad = call(t, root, "read_file", map[string]any{"path": "over.txt"})
-	note := fmt.Sprintf("[cut at %d bytes: read on with start_line 2]\n", MaxTextBytes)
+	note := fmt.Sprintf("[line 1 is cut at %d bytes: read on with start_line 2]\n", MaxTextBytes)
 	if bad || len(text) > MaxTextBytes || !strings.HasSuffix(text, note) || !strings.HasPrefix(text, "1\txxx") {
 		t.Errorf("a read of %d bytes: %v, %d bytes, ending %q", MaxTextBytes+1, bad, len(text), text[max(0, len(text)-80):])
 	}

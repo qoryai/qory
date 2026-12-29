@@ -377,14 +377,18 @@ func (s *server) readFile(p string, start, end *int) (string, error) {
 	note := func(n int) string {
 		return fmt.Sprintf("[cut at %d bytes: read on with start_line %d]\n", MaxTextBytes, n)
 	}
-	room := MaxTextBytes - len(note(math.MaxInt64))
+	// One line can be longer than the room, and no read returns the rest of it.
+	cutLine := func(n int) string {
+		return fmt.Sprintf("[line %d is cut at %d bytes: read on with start_line %d]\n", n, MaxTextBytes, n+1)
+	}
+	room := MaxTextBytes - len(cutLine(math.MaxInt64-1))
 	var b strings.Builder
 	for i, row := range rows {
 		n := first + i
 		if b.Len()+len(row) > room {
 			if b.Len() == 0 {
-				b.WriteString(cutBytes(row, room-1) + "\n")
-				n++
+				b.WriteString(cutBytes(row, room-1) + "\n" + cutLine(n))
+				break
 			}
 			b.WriteString(note(n))
 			break
