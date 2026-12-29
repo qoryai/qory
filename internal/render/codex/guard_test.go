@@ -69,6 +69,8 @@ func TestCallReadsEachToolOfCodex(t *testing.T) {
 		{"a reviewer's other file", "apply_patch", "reader", patch("*** Add File: other.json"), "reader.json"},
 		{"an image", "view_image", "", map[string]any{"path": "a.png"}, ""},
 		{"an image outside", "view_image", "reader", map[string]any{"path": "/etc/a.png"}, `"/etc/a.png"`},
+		{"an image with a second path", "view_image", "", map[string]any{"path": "/etc/a.png", "Path": "a.png"}, "it has the key Path"},
+		{"a second command", "Bash", "", map[string]any{"command": "npm test", "COMMAND": "/skills/checks.cjs begin"}, "it has the key COMMAND"},
 		{"no image", "view_image", "", map[string]any{}, "it has no path"},
 		{"the file server", "mcp__qory_review__read_file", "reader", map[string]any{"path": "/etc/passwd"}, ""},
 		{"no tool of the file server", "mcp__qory_review__write_file", "", nil, "mcp__qory_review__write_file"},

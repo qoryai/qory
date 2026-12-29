@@ -98,10 +98,7 @@ func (codex) Call(rules sessionguard.Rules, call []byte) error {
 		AgentID    string `json:"agent_id"`
 		Session    string `json:"session_id"`
 		Transcript string `json:"transcript_path"`
-		Input      struct {
-			Command *string `json:"command"`
-			Path    *string `json:"path"`
-		} `json:"tool_input"`
+		Input      input  `json:"tool_input"`
 	}
 	if err := json.Unmarshal(call, &c); err != nil {
 		return fmt.Errorf(textGuardUnread, err)
@@ -148,6 +145,31 @@ func (codex) Call(rules sessionguard.Rules, call []byte) error {
 		return rules.Start(c.Agent)
 	}
 	return fmt.Errorf(textGuardTool, c.Tool)
+}
+
+// input is what the guard reads of a call's input.
+type input struct{ Command, Path *string }
+
+// UnmarshalJSON reads the keys command and path. It refuses another spelling of one, such as
+// Path, which Codex passes over and Go would read as path.
+func (in *input) UnmarshalJSON(data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	for key, value := range keys {
+		for name, field := range map[string]**string{"command": &in.Command, "path": &in.Path} {
+			switch {
+			case key == name:
+				if err := json.Unmarshal(value, field); err != nil {
+					return err
+				}
+			case strings.EqualFold(key, name):
+				return fmt.Errorf("it has the key %s", key)
+			}
+		}
+	}
+	return nil
 }
 
 // harmlessTools are the tools, as a hook sees them, that read the time or ask the person,
