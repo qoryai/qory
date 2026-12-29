@@ -3437,6 +3437,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- With a gateway on the same machine, a review sometimes did not start after a full suite that
+  passed: `The run has no suite result for the pushed commit`. qory now reads the suite's output
+  only once the gateway has all of it.
 - A run from a run code, and an agent hook, start Codex with `--skip-git-repo-check`. A
   working folder that is no git repository, such as that of a workflow with no target,
   stopped Codex as it started: `Not inside a trusted directory and --skip-git-repo-check
