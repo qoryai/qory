@@ -149,7 +149,8 @@ func TestTheSuiteOfAChangeRequestsFolderJoinsTheAfterStep(t *testing.T) {
 	t.Cleanup(cmd.SetFullSuite(true))
 	t.Cleanup(cmd.SetPlan("fix", "build-plan"))
 	var after []string
-	p.mountsOf = func(spec session.SessionSpec) { after = spec.After }
+	withSetsid(t)
+	suiteAfter(t, nil, suiteEnd{}, func(spec session.AfterSpec) { after = spec.Command })
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "page.md"), "one\n") }, nil)
 	if len(after) != 16 || after[4] != suiteTest || !slices.Equal(after[10:13], []string{".qory/change-requests/" + name, name, "npm ci && make web"}) {
 		t.Errorf("After = %q, want the folder's suite after the working folder's\n%s", after, r.out)
@@ -450,6 +451,8 @@ func TestAPersonsBranchBehindAChangeOfQoryIsMergedBeforeItsSession(t *testing.T)
 						t.Errorf("the session starts without %s: %v", file, err)
 					}
 				}
+				writeFile(t, filepath.Join(dir, "first.txt"), "first\n")
+				commitAll(t, dir, "Add a first file")
 			}, numbered())
 			head := forgeHead(t, p, "pr-34")
 			if name != "behind" {
@@ -474,9 +477,10 @@ func TestAPersonsBranchBehindAChangeOfQoryIsMergedBeforeItsSession(t *testing.T)
 			if !started {
 				t.Errorf("no session started\n%s", r.out)
 			}
-			// qory pushed its merge commit and no commit of what the working folder had left.
-			if parents := parentsOf(t, p, head); !slices.Equal(parents, []string{person, target}) {
-				t.Errorf("pr-34 is at %s with the parents %v, want the merge of %s and %s\n%s", head, parents, person, target, r.out)
+			// The session's commit is on qory's merge commit, and there is no commit of what the
+			// working folder had left.
+			if parents := parentsOf(t, p, head+"^"); !slices.Equal(parents, []string{person, target}) {
+				t.Errorf("pr-34 is at %s on a commit with the parents %v, want the merge of %s and %s\n%s", head, parents, person, target, r.out)
 			}
 			if proxygittest.Git(t, p.bare, "show", head+":.qory/notes.md") != "new" {
 				t.Errorf("pr-34 at %s lacks main's .qory\n%s", head, r.out)

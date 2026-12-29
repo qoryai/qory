@@ -115,7 +115,7 @@ func beforeSessionLater(workflows map[string]stack.Workflow, name string, n int,
 	for _, dir := range slices.Sorted(maps.Keys(ran.commits)) {
 		at := "none"
 		if i := slices.IndexFunc(now, func(r preparation.WorkRepository) bool { return r.Dir == dir }); i >= 0 {
-			at = now[i].Commit
+			at = now[i].AtCheckout().Commit
 		}
 		if at != ran.commits[dir] {
 			repository := "the run's repository"

@@ -32,7 +32,7 @@ type suiteFault struct {
 const (
 	textFaultNoGit    = "The full suite did not start: the session's folder has no .git folder."
 	textFaultBadStart = "The full suite did not start: qory could not read the commit the session started at."
-	textPointNoAfter  = "The full suite did not run: the run closed before the after step."
+	textPointNoAfter  = "The full suite did not run."
 )
 
 // textFor is a text of the full suite: dot with args for the working folder's suite, name

@@ -1,6 +1,7 @@
 package cmd_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
-	"github.com/qoryai/qory/internal/suite"
 )
 
 // faultReason is the reason of the fault files of these tests.
@@ -60,7 +60,7 @@ func wantsPushedNoOutput(t *testing.T, p *pushRepo, r pushed, end, want string) 
 	if got := proxygittest.Git(t, p.bare, "show", head+":committed.txt", head+":left.txt"); got != "committed\nleft" {
 		t.Errorf("the branch has %q, want the committed and the uncommitted file", got)
 	}
-	if got, want := proxygittest.Git(t, p.bare, "log", "-1", "--format=%B", head), changesLeft+"\n\n"+end; got != want {
+	if got, want := proxygittest.Git(t, p.bare, "log", "-1", "--format=%B", head), strings.TrimSpace(changesLeft+"\n\n"+end); got != want {
 		t.Errorf("the commit's message is %q, want %q", got, want)
 	}
 	if len(p.api.recorded) != 1 || !strings.Contains(p.api.recorded[0], head) {
@@ -371,6 +371,7 @@ func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newPushRepo(t, "write")
 			t.Cleanup(cmd.SetFullSuite(true))
+			noAfterStep(t)
 			verdicts := verdictAPI(p)
 			work := writesAndCommits(t)
 			if fault {
@@ -399,7 +400,7 @@ func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 				t.Errorf("posted %q, want no verdict\n%s", *verdicts, r.out)
 			}
 			// Without the fault file, the suite is judged: its after step did not run.
-			const suiteLine = "The full suite did not run: the run closed before the after step."
+			const suiteLine = "The full suite did not run."
 			if fault {
 				lacks(t, r.out, suiteLine)
 				return
@@ -407,6 +408,14 @@ func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 			wants(t, r.out, suiteLine)
 		})
 	}
+}
+
+// noAfterStep makes each after step of the runs of t fail before it starts.
+func noAfterStep(t *testing.T) {
+	t.Helper()
+	t.Cleanup(cmd.SetRunAfter(func(context.Context, session.AfterSpec) (*session.AfterResult, error) {
+		return nil, errors.New("the after step did not start")
+	}))
 }
 
 // TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid is a session that
@@ -417,6 +426,7 @@ func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 func TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid(t *testing.T) {
 	p := newPushRepo(t, "write")
 	t.Cleanup(cmd.SetFullSuite(true))
+	noAfterStep(t)
 	verdicts := verdictAPI(p)
 	p.api.addRunVersion("verdict", "verdict.json", []byte(`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`))
 	r := p.run(t, writesAndCommits(t), nil)
@@ -428,7 +438,8 @@ func TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid(t *te
 	if len(posted) != 0 {
 		t.Errorf("posted %q, want no verdict\n%s", posted, r.out)
 	}
-	wantsPushedNoOutput(t, p, r, endedInvalid, "The full suite did not run: the run closed before the after step.")
+	// qory commits before the suite, so the message has no line of the suite's end.
+	wantsPushedNoOutput(t, p, r, "", "The full suite did not run.")
 }
 
 // TestAFaultFileRunsNoHookAtTheSessionsEnd is a run with a hook at the end of its workflow
@@ -463,30 +474,17 @@ func TestAFaultFileRunsNoHookAtTheSessionsEnd(t *testing.T) {
 	}
 }
 
-// TestTheSuiteScriptSkipsAFaultFileThatQoryReads runs the after step's script of a session
-// that commits and leaves a fault file, in a checkout whose qory.yaml sets a test command.
-// In a run with outputs, whose fault file qory reads, the command does not run and the run
-// closes harness_invalid. In a run with none, the fault file stops nothing: the command runs,
-// the suite passes and the run closes succeeded.
-func TestTheSuiteScriptSkipsAFaultFileThatQoryReads(t *testing.T) {
+// TestAFaultFileThatQoryReadsRunsNoSuite is a session that commits and leaves a fault file, in a
+// checkout whose qory.yaml sets a test command. In a run with outputs, whose fault file qory
+// reads, no after step runs and the run closes harness_invalid. In a run with none, the fault
+// file stops nothing: the command runs, the suite passes and the run closes succeeded.
+func TestAFaultFileThatQoryReadsRunsNoSuite(t *testing.T) {
 	t.Run("read", func(t *testing.T) {
 		p := newPushRepo(t, "write")
 		t.Cleanup(cmd.SetFullSuite(true))
 		verdicts := verdictAPI(p)
-		var spec session.SessionSpec
-		p.mountsOf = func(s session.SessionSpec) { spec = s }
-		var output []byte
-		r := p.run(t, leavesFault(t, faultFile(faultReason)), func() (*session.Result, error) {
-			if len(spec.After) == 0 {
-				t.Fatal("the session has no after step")
-			}
-			var after *session.AfterResult
-			after, output = runAfterStep(t, spec, suiteEnd{}, 2)
-			return &session.Result{State: event.StateSucceeded, After: after}, nil
-		})
-		if strings.Contains(string(output), suite.HeadMarker) {
-			t.Errorf("the suite's command ran:\n%s", output)
-		}
+		suiteAfter(t, nil, suiteEnd{}, func(spec session.AfterSpec) { t.Errorf("the after step ran: %q", spec.Command) })
+		r := p.run(t, leavesFault(t, faultFile(faultReason)), nil)
 		r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
 		p.api.mu.Lock()
 		defer p.api.mu.Unlock()

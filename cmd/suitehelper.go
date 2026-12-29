@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/sink"
@@ -206,6 +207,8 @@ type suiteRun struct {
 	// extra are the points of the folders' suites that [suiteRun.post] adds after the others,
 	// as many as the verdict has room for.
 	extra []runapi.Point
+	// points are the points of the suites that [suiteRun.before] ran.
+	points []runapi.Point
 	// judged is whether [suiteRun.judgeFolders] judged the step, and dotHead the working
 	// folder's marker commit it read; outputs is each suite's output, see [suiteRun.output].
 	judged  bool
@@ -216,6 +219,16 @@ type suiteRun struct {
 	at string
 	// starts is where each suite's command started, see [suite.ReadStarts], read once.
 	starts []suite.Start
+	// spec is the session's spec, whose places the after step gets, and command and limit the
+	// step's command and time limit, see [suiteRun.setCommand].
+	spec    *runSpec
+	command []string
+	limit   time.Duration
+	// readsFault is [suiteSetup.readsFault].
+	readsFault bool
+	// joined is HEAD of the working folder, as ".", and of each folder with a suite as the
+	// session joins: see [suiteRun.runAfter].
+	joined map[string]string
 }
 
 // runningNames is the names of [suiteRun.running], in order.
@@ -307,8 +320,8 @@ func (r *suiteRun) running() []*folderRun {
 	return out
 }
 
-// openSuites sets the after step of the full suite on the session's spec and returns the run that
-// judges it; nil when the session runs none, as for a checkout whose commands, and those of each
+// openSuites returns the full suite of the session that joins next, which [suiteRun.runAfter]
+// runs once the session ended and [suiteRun.after] judges; nil when the session runs none, as for a checkout whose commands, and those of each
 // change request folder, set no test. A cause that stops the step is kept as the run's fault.
 func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if !s.walled || s.readOnly || !s.fullSuite {
@@ -319,7 +332,7 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if noTest && len(folders) == 0 {
 		return nil
 	}
-	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, judges: s.judges, last: s.last, noTest: noTest}
+	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, judges: s.judges, last: s.last, noTest: noTest, spec: s.spec, readsFault: s.readsFault}
 	if !noTest {
 		r.full = suite.Full{Command: suiteCommand(s.commands, s.fetch)}
 	}
@@ -328,33 +341,97 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 		s.said(r.fault.line())
 		return r
 	}
-	start := startIn(ctx, s.heads, s.spec.Dir, ".")
-	tested := testedCommit(s.last)
 	r.folders = folders
-	var running []suite.Folder
+	r.start, r.tested, r.merge = startIn(ctx, s.heads, s.spec.Dir, "."), testedCommit(s.last), s.merges["."]
+	r.joined = map[string]string{".": headCommit(ctx, s.spec.Dir)}
 	for _, f := range r.running() {
 		f.start, f.merge = startIn(ctx, s.heads, s.spec.Dir, f.dir), s.merges[f.dir]
-		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: f.start, Tested: f.tested, Merge: f.merge})
+		r.joined[f.dir] = headCommit(ctx, filepath.Join(s.spec.Dir, filepath.FromSlash(f.dir)))
 	}
-	merge := s.merges["."]
-	if merge != "" && s.branch != nil && len(s.branch.Repositories) > 0 {
+	if s.branch != nil && len(s.branch.Repositories) > 0 {
 		r.base = integration.Printable(preparation.BaseOf(s.branch.Repositories[0]))
 	}
-	after, err := suite.Command(start, tested, merge, r.full, s.readsFault, running...)
-	if err != nil {
-		r.fault = faultOf(err)
-		s.said(r.fault.line())
-		return r
-	}
 	// The suites run one after the other, so the step's limit is the suite's limit for each.
-	suites := len(running)
+	suites := len(r.running())
 	if !noTest {
 		suites++
 	}
 	r.minutes *= max(suites, 1)
-	s.spec.After, s.spec.AfterTimeout, s.spec.AfterResultExit = after, afterLimit(r.minutes), suite.ExitMergeRed
-	r.tested, r.start, r.merge = tested, start, merge
+	if r.setCommand(); r.fault != nil {
+		s.said(r.fault.line())
+	}
 	return r
+}
+
+// setCommand sets the command and the time limit of the after step, from the commits of each
+// suite. A command that qory cannot make is r.fault.
+func (r *suiteRun) setCommand() {
+	var running []suite.Folder
+	for _, f := range r.running() {
+		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: f.start, Tested: f.tested, Merge: f.merge})
+	}
+	after, err := suite.Command(r.start, r.tested, r.merge, r.full, r.readsFault, running...)
+	if err != nil {
+		r.fault = faultOf(err)
+		return
+	}
+	r.command, r.limit = after, afterLimit(r.minutes)
+}
+
+// runAfter runs the full suite of the session that ended with res, outside the session, on HEAD of
+// each folder, and sets res.After, which [suiteRun.after] judges. merges is the run's merges
+// of the base, nil for none: a suite on a merge commit that qory made after a session with no
+// commit is a suite of the base alone, as one on the merge commit before the session is, see
+// [suite.ExitMergeRed]. A step that did not start leaves res.After nil, with its cause as a line,
+// and one that a stop of qory run kept from starting is a stopped step. over reports whether the
+// run ended at the gateway: no suite result counts then, and nothing is pushed.
+func (r *suiteRun) runAfter(ctx context.Context, res *session.Result, merges *baseMerge) (over bool) {
+	if r == nil || r.fault != nil || res == nil || res.RunClosed {
+		return false
+	}
+	if merges != nil {
+		r.merge = merges.suiteMerge(".", r.merge, r.joined["."])
+		for _, f := range r.running() {
+			f.merge = merges.suiteMerge(f.dir, f.merge, r.joined[f.dir])
+		}
+		if r.setCommand(); r.fault != nil {
+			r.said(r.fault.line())
+			return false
+		}
+	}
+	a, err := func() (*session.AfterResult, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// An unprivileged setup container keeps the credentials out of the step.
+		removeCtx, cancel := context.WithTimeout(ctx, removeSetupLimit)
+		defer cancel()
+		if err := r.run.RemoveSetup(removeCtx); err != nil {
+			return nil, err
+		}
+		return r.run.RunAfter(ctx, session.AfterSpec{
+			Command: r.command, Dir: r.spec.Dir, Mounts: r.spec.Mounts, Timeout: r.limit, ResultExit: suite.ExitMergeRed,
+			Exec: r.spec.Exec, Limits: r.spec.Limits, HarnessHome: r.spec.HarnessHome, ForagerFiles: r.spec.ForagerFiles,
+			Written: r.spec.Written, Stdout: r.spec.Stdout, Stderr: r.spec.Stderr,
+		})
+	}()
+	line, ended := runEndedLine(err)
+	switch {
+	case ctx.Err() != nil && err != nil:
+		res.After = &session.AfterResult{State: event.StateCancelled, ExitCode: -1}
+	case err == nil && a.State == event.StateCancelled && a.Reason == "" && ctx.Err() == nil:
+		// Only the end of the run at the gateway stops a step that qory run did not stop.
+		line, ended = fmt.Sprintf(textRunEndedAtGateway, accesskey.CodeRunClosed), true
+		fallthrough
+	case ended:
+		r.said(strings.TrimPrefix(line, "qory run: "))
+		return true
+	case err != nil:
+		r.said(strings.TrimPrefix(shownError(err), "qory run: "))
+	default:
+		res.After = a
+	}
+	return false
 }
 
 // suiteCommand is the command of the full suite of a repository with commands: its install
@@ -691,7 +768,7 @@ func (r *suiteRun) judgeFolders(end suite.End, step int) suite.Outcome {
 	return outs[0]
 }
 
-// after judges the suite, writes its result, and posts the verdict of a suite that did not pass
+// after judges the suite, see [suiteRun.judge], writes its result, and posts the verdict of a suite that did not pass
 // when no result file is named, before the push step. A red suite leaves the run's outcome. A
 // post that fails closes the run failed, with the end code of its error, see [endCodeOf], and
 // with no end code when a stop or a limit cut it. A suite whose cause is outside the agent's
@@ -701,23 +778,99 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	if r == nil {
 		return out, nil
 	}
-	defer func() {
-		if err := suite.Clear(r.dir); err != nil {
-			r.said(fmt.Sprintf(textSuiteNoClear, shownError(err)))
+	defer r.clear()
+	j := r.judge(ctx, res)
+	if out.State != event.StateSucceeded {
+		return out, nil
+	}
+	ending := r.endingAll(j.fault, j.got, j.point, res)
+	if j.fault == nil && (j.got.State == suite.Stopped || slices.ContainsFunc(r.running(), func(f *folderRun) bool { return f.got.State == suite.Stopped })) {
+		return r.cut(ctx, again, limit, j.points, ending)
+	}
+	r.sayEnds(ctx, j)
+	postCtx, cancelPost := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
+	defer cancelPost()
+	fail := func(line string, err error) (session.Outcome, error) {
+		r.said(line)
+		failed := session.Outcome{State: event.StateFailed, ExitCode: 1}
+		// A stop or a limit that ended postCtx cut the post: no call failed, so there is no
+		// end code.
+		if postCtx.Err() == nil {
+			failed.Reason = string(endCodeOf(err))
 		}
-		for _, f := range r.running() {
-			if err := suite.ClearIn(r.dir, f.dir); err != nil {
-				r.said(fmt.Sprintf(textSuiteNoClearIn, f.dir, shownError(err)))
-			}
+		return failed, &exitError{code: 1}
+	}
+	ledger, err := r.findings.postSuite(postCtx, ending)
+	if err != nil {
+		return fail(err.Error(), err)
+	}
+	if j.kind == kindUnfixable {
+		return out, &harnessFault{text: shownLine(j.cause.Text)}
+	}
+	if ledger != nil {
+		line, escalates, err := r.followLedger(postCtx, ledger, len(j.points) > 0, true, maxSubmissionTries)
+		if err != nil {
+			return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
 		}
-	}()
+		if line != "" {
+			r.said(line)
+		}
+		if !escalates {
+			return out, nil
+		}
+	}
+	if len(j.points) == 0 {
+		return out, nil
+	}
+	r.extra = j.points[1:]
+	posted, err := r.post(postCtx, j.points[0], j.kind, maxSubmissionTries)
+	if err != nil {
+		return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
+	}
+	if posted != "" {
+		r.said(posted)
+	}
+	return out, nil
+}
+
+// clear removes the status files of the suites.
+func (r *suiteRun) clear() {
+	if err := suite.Clear(r.dir); err != nil {
+		r.said(fmt.Sprintf(textSuiteNoClear, shownError(err)))
+	}
+	for _, f := range r.running() {
+		if err := suite.ClearIn(r.dir, f.dir); err != nil {
+			r.said(fmt.Sprintf(textSuiteNoClearIn, f.dir, shownError(err)))
+		}
+	}
+}
+
+// suitesEnd is how the suites of a session ended, see [suiteRun.judge].
+type suitesEnd struct {
+	// fault is why the working folder's suite did not run, nil for none, got how it ended, and
+	// point its point, nil for a suite that is not red. ownStatus is whether its command wrote
+	// the status file "skipped".
+	fault     *suiteFault
+	got       suite.Outcome
+	point     *runapi.Point
+	ownStatus bool
+	// points are the points of the verdict: the working folder's, then each folder's that does
+	// not repeat the cause of the working folder's, and kind the kind of the worst.
+	points []runapi.Point
+	kind   suiteKind
+	// cause is the point of the first suite whose cause is outside the agent's reach, nil for
+	// none: the line of the fault that closes the run.
+	cause *runapi.Point
+}
+
+// judge judges the suites of the after step of res, and keeps their records.
+func (r *suiteRun) judge(ctx context.Context, res *session.Result) suitesEnd {
 	fault := r.fault
 	if fault == nil && (res == nil || res.After == nil) {
 		fault = noAfterFault()
 	}
 	var got suite.Outcome
 	var point *runapi.Point
-	// ownStatus is whether the suite's command wrote the status file "skipped".
 	var ownStatus bool
 	kind := kindRed
 	// refused is the hosts that the proxy refused while the step ran, read once.
@@ -765,14 +918,10 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			kind = kindUnfixable
 		}
 	}
-	// cause is the point of the first suite whose cause is outside the agent's reach, nil
-	// for none: the line of the fault that closes the run.
 	var cause *runapi.Point
 	if kind == kindUnfixable {
 		cause = point
 	}
-	// points are the points of the verdict: the working folder's, then each folder's that
-	// does not repeat the cause of the working folder's, and kind the kind of the worst.
 	var points []runapi.Point
 	if point != nil {
 		points = append(points, *point)
@@ -806,83 +955,98 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			f.record.point = f.point
 		}
 	}
-	if out.State != event.StateSucceeded {
-		return out, nil
-	}
-	ending := r.endingAll(fault, got, point, res)
-	if fault == nil && (got.State == suite.Stopped || slices.ContainsFunc(r.running(), func(f *folderRun) bool { return f.got.State == suite.Stopped })) {
-		return r.cut(ctx, again, limit, points, ending)
-	}
+	return suitesEnd{fault: fault, got: got, point: point, ownStatus: ownStatus, points: points, kind: kind, cause: cause}
+}
+
+// sayEnds prints the line of each suite of j.
+func (r *suiteRun) sayEnds(ctx context.Context, j suitesEnd) {
 	switch {
-	case fault != nil:
-		r.said(shownLine(point.Text))
-	case got.State == suite.Skipped && r.noTest:
-	case got.State == suite.Skipped && noNewCommit(ctx, r.dir, r.start, r.tested):
+	case j.fault != nil:
+		r.said(shownLine(j.point.Text))
+	case j.got.State == suite.Skipped && r.noTest:
+	case j.got.State == suite.Skipped && noNewCommit(ctx, r.dir, r.start, r.tested):
 		r.said(textSuiteNoNew)
-	case got.State == suite.Skipped:
+	case j.got.State == suite.Skipped:
 		r.said(textSuiteHasLast)
-	case got.State == suite.Passed:
-		r.said(r.endedLine(got))
-		if len(points) == 0 {
+	case j.got.State == suite.Passed:
+		r.said(r.endedLine(j.got))
+		if len(j.points) == 0 {
 			r.said(textSuiteGreen)
 		}
-	case ownStatus:
+	case j.ownStatus:
 		r.said(textShownOwnStatus)
-	case got.NotStarted():
-		r.said(shownLine(point.Text))
+	case j.got.NotStarted():
+		r.said(shownLine(j.point.Text))
 	default:
-		r.said(r.endedLine(got))
+		r.said(r.endedLine(j.got))
 	}
 	for _, f := range r.folders {
-		r.saidFolder(ctx, f, fault == nil)
+		r.saidFolder(ctx, f, j.fault == nil)
 	}
-	postCtx, cancelPost := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
-	defer cancelPost()
-	fail := func(line string, err error) (session.Outcome, error) {
-		r.said(line)
-		failed := session.Outcome{State: event.StateFailed, ExitCode: 1}
-		// A stop or a limit that ended postCtx cut the post: no call failed, so there is no
-		// end code.
-		if postCtx.Err() == nil {
-			failed.Reason = string(endCodeOf(err))
-		}
-		return failed, &exitError{code: 1}
+}
+
+// before runs the full suite on qory's merge of the base before the first session, in a run whose
+// sessions push nothing, and reports whether a suite is red: [suiteRun.returnBefore] then sends the
+// verdict. over reports whether the run ended at the gateway. A suite that could not run is the
+// error, a [*harnessFault], with which the run ends.
+func (r *suiteRun) before(ctx context.Context) (red, over bool, err error) {
+	res := &session.Result{State: event.StateSucceeded}
+	if r.runAfter(ctx, res, nil) {
+		return false, true, nil
 	}
-	ledger, err := r.findings.postSuite(postCtx, ending)
+	defer r.clear()
+	j := r.judge(ctx, res)
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	r.sayEnds(ctx, j)
+	if j.kind == kindUnfixable {
+		return false, false, &runLineError{&harnessFault{text: shownLine(j.cause.Text)}}
+	}
+	r.points = j.points
+	return len(j.points) > 0, false, nil
+}
+
+// returnBefore sends the verdict changes-requested of the red suites that [suiteRun.before] ran.
+func (r *suiteRun) returnBefore(ctx context.Context) error {
+	r.extra = r.points[1:]
+	posted, err := r.post(ctx, r.points[0], kindRed, maxSubmissionTries)
 	if err != nil {
-		return fail(err.Error(), err)
+		return &runLineError{withCause(reviewStop("Posting the verdict of the checks failed, so "+textNotReturned, shownError(err)), err)}
 	}
-	if kind == kindUnfixable {
-		return out, &harnessFault{text: shownLine(cause.Text)}
-	}
-	if ledger != nil {
-		line, escalates, err := r.followLedger(postCtx, ledger, len(points) > 0, true, maxSubmissionTries)
-		if err != nil {
-			return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
+	r.said(posted)
+	return nil
+}
+
+// ranIn reports whether the suite of the folder dir, relative to the working folder, ran to its
+// end on the folder's commit, once [suiteRun.judge] judged the step.
+func (r *suiteRun) ranIn(dir string) bool {
+	record := r.record
+	if dir != "." {
+		record = nil
+		for _, f := range r.folders {
+			if f.dir == dir {
+				record = f.record
+			}
 		}
-		if line != "" {
-			r.said(line)
-		}
-		if !escalates {
-			return out, nil
-		}
 	}
-	if len(points) == 0 {
-		return out, nil
+	return record != nil && record.head != "" && record.outcome.State != suite.Stopped && record.outcome.State != suite.Timeout
+}
+
+// testsIn reports whether the folder dir, relative to the working folder, has a test command that r
+// runs. A nil r has none.
+func (r *suiteRun) testsIn(dir string) bool {
+	switch {
+	case r == nil:
+		return false
+	case dir == ".":
+		return !r.noTest
 	}
-	r.extra = points[1:]
-	posted, err := r.post(postCtx, points[0], kind, maxSubmissionTries)
-	if err != nil {
-		return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
-	}
-	if posted != "" {
-		r.said(posted)
-	}
-	return out, nil
+	return slices.ContainsFunc(r.folders, func(f *folderRun) bool { return f.dir == dir })
 }
 
 // afterEnd is how the after step a ended, for [suite.Judge]: a step that Forager ended
-// succeeded on [suite.ExitMergeRed], SessionSpec.AfterResultExit, is red. qory reads the
+// succeeded on [suite.ExitMergeRed], AfterSpec.ResultExit, is red. qory reads the
 // exit status of Forager's result, never the status file, which the suite's code can write.
 func afterEnd(a *session.AfterResult) suite.End {
 	return suite.End{

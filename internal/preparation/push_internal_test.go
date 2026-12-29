@@ -465,7 +465,7 @@ func TestAFilterWrittenAfterTheCheckRunsNoProgram(t *testing.T) {
 			return stepGit(noRemote, "", env...)(ctx, at, args...)
 		}
 	}
-	if err := recordWith(context.Background(), dir, os.Environ(), b, status); err != nil {
+	if err := recordWith(context.Background(), dir, os.Environ(), b, recordTexts{textSetupNotSafe, textNoSetupRecord}, status); err != nil {
 		t.Fatal(err)
 	}
 	if !ran {

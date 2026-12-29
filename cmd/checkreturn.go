@@ -22,6 +22,9 @@ import (
 const (
 	// textChecksFailed is the line of a run whose checks failed before session 1.
 	textChecksFailed = "A check or a demo failed before session 1, so no session starts."
+	// textMergeRed is the line of a run whose tests failed on qory's merge of the base before
+	// session 1, and its stop when the work item cannot return, with the base's branch.
+	textMergeRed = "The tests failed after %s was merged in, so no agent starts"
 	// textNoReturn is the stop of such a run whose next-session answer starts a session,
 	// against the canReturn of [stageNow].
 	textNoReturn = "Qory Apiary started a session after the failed check, although the work item can return"

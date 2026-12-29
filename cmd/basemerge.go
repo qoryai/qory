@@ -54,7 +54,10 @@ var errNoSession = errors.New("the run ends before the first session")
 
 // baseMerge is the merge of the base branch of a run's target into its work branch: before
 // the first session, and after each session of a run that pushes, see [canPush], each in a step
-// of kind merge, and its abort: in the commit step that failed, or with no step at the run's
+// of kind merge. In such a run the merge commit stays in the checkout until a push with a
+// session's commits, or one after a full suite on it, see [preparation.WorkRepository.Held]. In
+// a run whose sessions push nothing, qory tests the merge commit and pushes it before the first
+// session. It is also the abort of the merge: in the commit step that failed, or with no step at the run's
 // end. Which runs merge is [mergesBase].
 type baseMerge struct {
 	run    openedRun
@@ -85,9 +88,9 @@ type baseMerge struct {
 }
 
 // mergesBase reports whether a run merges the base into its work branch before the first
-// session, and pushes the merge: its documents set shared_run and have access write, and its
-// target is a repository with a default branch. A workflow at write-no-push does not change
-// that: its sessions push nothing, and qory pushes the merge before they start.
+// session: its documents set shared_run and have access write, and its target is a repository
+// with a default branch. A workflow at write-no-push does not change that: its sessions push
+// nothing, and qory pushes the merge before they start, once the tests passed on it.
 func mergesBase(fromCode *codeRun, branch *preparation.WorkBranch) bool {
 	return fromCode.writes() && fromCode.shared && branch != nil && len(mergedFolders(branch)) > 0
 }
@@ -130,10 +133,11 @@ func commitStepName(branch *preparation.WorkBranch) string {
 func (*baseMerge) shown(name string) string { return integration.Printable(exports.Value(name, false)) }
 
 // merge merges the base of the folder of the repository i through read, the run's host
-// proxy, with base the environment git starts from, and writes the line of a conflict to w.
+// proxy, with base the environment git starts from and merge, [preparation.MergeFolder] or
+// [preparation.MergeClean], and writes the line of a conflict to w.
 // It sets m.result for the run's target, and m.merged.
-func (m *baseMerge) merge(ctx context.Context, w io.Writer, i int, base []string, read proxygit.Proxy) error {
-	result, err := preparation.MergeFolder(ctx, m.dir, base, m.branch, i, read)
+func (m *baseMerge) merge(ctx context.Context, w io.Writer, i int, base []string, read proxygit.Proxy, merge func(context.Context, string, []string, *preparation.WorkBranch, int, proxygit.Proxy) (preparation.MergeResult, error)) error {
+	result, err := merge(ctx, m.dir, base, m.branch, i, read)
 	r := m.branch.Repositories[i]
 	if r.Dir == "." {
 		m.result = result
@@ -156,9 +160,9 @@ func (m *baseMerge) merge(ctx context.Context, w io.Writer, i int, base []string
 	switch {
 	case result.State != preparation.MergeConflicted:
 	case r.Dir == ".":
-		fmt.Fprintf(w, textMergeConflicts+"\n", m.shown(preparation.BaseOf(r)), conflictList(m.branch.ConflictedPathsIn(i), m.shown))
+		fmt.Fprintf(w, textMergeConflicts+"\n", m.shown(preparation.BaseOf(r)), conflictList(result.Conflicts, m.shown))
 	default:
-		fmt.Fprintf(w, textMergeConflictsIn+"\n", m.shown(preparation.BaseOf(r)), m.shown(r.Dir), conflictList(m.branch.ConflictedPathsIn(i), m.shown))
+		fmt.Fprintf(w, textMergeConflictsIn+"\n", m.shown(preparation.BaseOf(r)), m.shown(r.Dir), conflictList(result.Conflicts, m.shown))
 	}
 	return nil
 }
@@ -182,12 +186,18 @@ func conflictList(paths []string, shown func(string) string) string {
 // [commitStepKind] up to the hook, named pushName. It ends that step succeeded, runs the merge
 // in a step of kind merge, then starts the step of kind push, named pushName, which pushes.
 // A merge that stops on a conflict ends its step succeeded; a merge that fails ends it failed,
-// and its error is the hook's, so the push pushes the session's commits and returns it. With
-// m.held, no merge runs, and the push step follows the first step at once.
+// and its error is the hook's, so the push pushes the session's commits and returns it. A
+// merge with conflicts is not made yet, see [baseMerge.leaveConflicts]. With
+// m.held, no merge runs, and the push step follows the first step at once. With pushName "",
+// no push step follows: the last step stays open for the caller, see [sessionPush.prepare].
 func (m *baseMerge) inPush(w *stepLines, stopped func() bool, pushName string) func(context.Context, string, []string, proxygit.Proxy) error {
 	return func(ctx context.Context, _ string, base []string, read proxygit.Proxy) error {
-		m.result, m.results, m.err, m.committed, m.merged, m.commits = preparation.MergeResult{}, nil, nil, true, false, nil
+		m.clear()
+		m.committed, m.merged, m.commits = true, false, m.heldCommits()
 		if m.held {
+			if pushName == "" {
+				return nil
+			}
 			return w.switchTo(m.run, nil, stopped, event.StepPush, pushName)
 		}
 		// Each folder merges in a step of its own; the first failure ends the merges.
@@ -195,9 +205,12 @@ func (m *baseMerge) inPush(w *stepLines, stopped func() bool, pushName string) f
 			if err := w.switchTo(m.run, m.err, stopped, event.StepMerge, m.stepName(i)); err != nil {
 				return err
 			}
-			if m.err = m.merge(ctx, w, i, base, read); m.err != nil {
+			if m.err = m.merge(ctx, w, i, base, read, preparation.MergeClean); m.err != nil {
 				break
 			}
+		}
+		if pushName == "" {
+			return m.err
 		}
 		if err := w.switchTo(m.run, m.err, stopped, event.StepPush, pushName); err != nil && m.err == nil {
 			return err
@@ -206,11 +219,99 @@ func (m *baseMerge) inPush(w *stepLines, stopped func() bool, pushName string) f
 	}
 }
 
+// start clears what the merges after the session before did, before the push step of a session.
+func (m *baseMerge) start() {
+	m.clear()
+	m.committed = false
+}
+
+// clear clears what the last merges did, for the facts of the next request. A pushed merge that no
+// request has reported yet stays, see [baseMerge.reported].
+func (m *baseMerge) clear() {
+	m.result, m.results, m.err = preparation.MergeResult{}, nil, nil
+}
+
+// reported clears the pushed merges that a request with the facts of m reported: all but one of a
+// folder whose merge has conflicts, which that request has in its place. It does nothing for a nil m.
+func (m *baseMerge) reported() {
+	if m == nil {
+		return
+	}
+	for i := range m.branch.Repositories {
+		if m.resultOf(i).State != preparation.MergeConflicted {
+			m.branch.Repositories[i].LandedBase = ""
+		}
+	}
+}
+
+// baseName is the base's branch of the first folder that has one, for a line on all merges.
+func (m *baseMerge) baseName() string {
+	for _, r := range m.branch.Repositories {
+		if base := preparation.BaseOf(r); base != "" {
+			return m.shown(base)
+		}
+	}
+	return ""
+}
+
+// heldCommits is the merge commit of each folder that no push carried to the branch yet, see
+// [preparation.WorkRepository.Held], by its folder relative to the working folder: a later full
+// suite still runs on it.
+func (m *baseMerge) heldCommits() map[string]string {
+	out := map[string]string{}
+	for _, r := range m.branch.Repositories {
+		if r.Held() {
+			out[r.Dir] = r.AtCheckout().Commit
+		}
+	}
+	return out
+}
+
+// leaveConflicts makes each merge with conflicts that the merge steps of a push found, once the
+// session's commits are pushed: it stays in progress for the next session. An error is m.err, with
+// which the run ends. It does nothing for a nil m.
+func (m *baseMerge) leaveConflicts(ctx context.Context, read proxygit.Proxy) error {
+	if m == nil {
+		return nil
+	}
+	for _, i := range mergedFolders(m.branch) {
+		if m.err = preparation.MergeConflicts(ctx, m.dir, os.Environ(), m.branch, i, read, m.resultOf(i)); m.err != nil {
+			return m.err
+		}
+	}
+	return nil
+}
+
+// resultOf is what the last merge did in the folder of the repository i.
+func (m *baseMerge) resultOf(i int) preparation.MergeResult {
+	if m.branch.Repositories[i].Dir == "." {
+		return m.result
+	}
+	return m.results[i]
+}
+
+// suiteMerge is the merge commit that a red suite in the folder dir is a red suite of the base
+// at: before, that of the merges before the session, unless the merge after the session made one.
+// joined is HEAD of the folder as the session joined: a session that made a commit before that
+// merge has none.
+func (m *baseMerge) suiteMerge(dir, before, joined string) string {
+	made := m.commits[dir]
+	if made == "" || made == before {
+		return before
+	}
+	for _, i := range mergedFolders(m.branch) {
+		if m.branch.Repositories[i].Dir == dir && m.resultOf(i).DraftVersion == joined {
+			return made
+		}
+	}
+	return ""
+}
+
 // step merges the base in a step of kind merge, with the run's host proxy, outside any push:
 // before the first session, and after a review join or a reading session. A failure is the step's error; a host
 // proxy that did not open ends the run with forge_unreachable.
 func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
-	m.merged, m.commits = false, nil
+	m.merged, m.commits = false, m.heldCommits()
 	for _, i := range mergedFolders(m.branch) {
 		err := inStep(m.run, m.stderr, event.StepMerge, m.stepName(i), stopped, func(w io.Writer) error {
 			h, err := m.run.HostProxy()
@@ -220,7 +321,7 @@ func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 			secretmask.Default().AddURLPassword(h.proxy.URL)
 			defer h.close()
 			h.proxy.Notice = proxygit.NewNotice(w)
-			if err := m.merge(ctx, w, i, os.Environ(), h.proxy); err != nil {
+			if err := m.merge(ctx, w, i, os.Environ(), h.proxy, preparation.MergeFolder); err != nil {
 				return &runLineError{err}
 			}
 			return nil
@@ -254,18 +355,32 @@ func (m *baseMerge) mergeCommits() map[string]string {
 	return m.commits
 }
 
-// pushMerge pushes qory's merge commits that [baseMerge.step] made, in a step of kind push,
-// with no check: the step pushes no commit of an agent. runNumber is the number in the
-// message of a commit of what was left, and ended is set as [pushWork] sets it. Merges that
-// made no merge commit push nothing and run no step.
-func (m *baseMerge) pushMerge(ctx context.Context, runNumber int, agentStopped bool, ended *string) error {
-	if !m.merged {
-		return nil
+// prepareMerge is the push of the merge commits that [baseMerge.step] made before the first
+// session, of a run whose sessions push nothing. It records the commits before the tests run on
+// them, for [baseMerge.pushMerge]. The run has no commit of an agent, so no check runs.
+func (m *baseMerge) prepareMerge(ctx context.Context, runNumber int) (*preparation.PreparedPush, error) {
+	w, err := preparation.PreparePush(ctx, m.dir, os.Environ(), m.branch, commitMessage(runNumber, ""), proxygit.Proxy{}, true, nil, m.stderr)
+	if err != nil {
+		return nil, &runLineError{err}
 	}
+	return w, nil
+}
+
+// pushMerge pushes the merge commits of w, from [baseMerge.prepareMerge], in a step of kind
+// push, in each folder for which tested is true: the tests passed there, or it has none. ended is
+// set as [sessionPush.work] sets it.
+func (m *baseMerge) pushMerge(ctx context.Context, w *preparation.PreparedPush, tested func(dir string) bool, ended *string) error {
 	stopped := func() bool { return ctx.Err() != nil }
-	return inStep(m.run, m.stderr, event.StepPush, pushStepName(m.branch, m.run.System()), stopped, func(w io.Writer) error {
-		runEnded, err := pushWorkBranch(ctx, m.run, w, m.branch, m.dir, runNumber, "", agentStopped, nil, func() error { return nil })
-		*ended = runEnded
+	return inStep(m.run, m.stderr, event.StepPush, pushStepName(m.branch, m.run.System()), stopped, func(out io.Writer) error {
+		proxies, err := openPushProxies(m.run, out)
+		if err != nil {
+			return err
+		}
+		defer proxies.close()
+		*ended, err = pushThen(ctx, m.run, m.branch, nil, proxies, func() error {
+			_, err := w.Push(ctx, proxies.read.proxy, proxies.push.proxy, tested, out)
+			return err
+		}, func() error { return nil })
 		return err
 	})
 }
@@ -317,57 +432,63 @@ func abortFailed(out *session.Outcome, err error) {
 }
 
 // facts is the draft's facts of the next-session request after a session, of a run that merges
-// the base, see [mergesBase]: the head before the merge, the merge's state and the
-// base version it merged or tried to merge; the head alone when no merge ran.
+// the base, see [mergesBase]: those of the run's target, as [folderFact] has them, and of each
+// other folder.
 func (m *baseMerge) facts() provisioner.DraftFacts {
-	r := m.result
-	var d provisioner.DraftFacts
-	switch {
-	case r.State != "":
-		d = provisioner.DraftFacts{DraftVersion: r.DraftVersion, Base: string(r.State), BaseVersion: r.BaseVersion}
-	case r.DraftVersion != "":
-		d = provisioner.DraftFacts{DraftVersion: r.DraftVersion}
-	default:
-		d = provisioner.DraftFacts{DraftVersion: m.branch.Repositories[0].Commit}
-	}
-	d.ChangeRequests = folderFacts(m.branch, m.results, true)
-	return d
+	f := folderFact(m.branch, 0, m.result)
+	return provisioner.DraftFacts{DraftVersion: f.DraftVersion, Base: f.Base, BaseVersion: f.BaseVersion, ChangeRequests: folderFacts(m.branch, m.results, true)}
 }
 
-// firstFacts is the facts of the request before the first session: the merge's state and
-// base version, and no draft version, which only a session that ended has.
+// firstFacts is the facts of the request before the first session: those of [baseMerge.facts]
+// with no draft version, which only a session that ended has.
 func (m *baseMerge) firstFacts() provisioner.DraftFacts {
 	if m == nil {
 		return provisioner.DraftFacts{}
 	}
-	var d provisioner.DraftFacts
-	if m.result.State != "" {
-		d = provisioner.DraftFacts{Base: string(m.result.State), BaseVersion: m.result.BaseVersion}
-	}
-	d.ChangeRequests = folderFacts(m.branch, m.results, false)
-	return d
+	f := folderFact(m.branch, 0, m.result)
+	return provisioner.DraftFacts{Base: f.Base, BaseVersion: f.BaseVersion, ChangeRequests: folderFacts(m.branch, m.results, false)}
 }
 
-// folderFacts is the facts of the folder of each change request of branch other than the
-// working folder, as [baseMerge.facts] has them for the working folder, from results, the
-// last merges by folder: with the folder's head as the draft version after a session, ended,
-// and the merge's state and base version: one entry per folder, its name alone when no merge
-// ran in it before the first session. nil is none.
+// folderFacts is the [folderFact] of the folder of each change request of branch other than the
+// working folder, from results, the last merges by folder: one entry per folder, with no draft
+// version before the first session, ended false. nil is none.
 func folderFacts(branch *preparation.WorkBranch, results map[int]preparation.MergeResult, ended bool) []contracts.NextSessionChangeRequest {
 	var out []contracts.NextSessionChangeRequest
 	for i, r := range branch.Repositories {
 		if !r.Listed || r.Dir == "." {
 			continue
 		}
-		f := contracts.NextSessionChangeRequest{Name: r.Name}
-		res := results[i]
-		if ended {
-			f.DraftVersion = cmp.Or(res.DraftVersion, r.Commit)
-		}
-		if res.State != "" {
-			f.Base, f.BaseVersion = string(res.State), res.BaseVersion
+		f := folderFact(branch, i, results[i])
+		if !ended {
+			f.DraftVersion = ""
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+// folderFact is what the next-session request says of the folder of the repository i of branch,
+// whose last merge did result: the head at the session's end, before the merge, and the state and
+// the base version of the merge. While the merge commit is in the checkout alone, see
+// [preparation.WorkRepository.Held], it is the pushed head with no merge. The first request after
+// the push that carried a merge has merged, with the base that the branch at the forge has, unless
+// a newer merge has conflicts: then the first request after those. No merge that ran leaves the
+// head alone.
+func folderFact(branch *preparation.WorkBranch, i int, result preparation.MergeResult) contracts.NextSessionChangeRequest {
+	r := branch.Repositories[i]
+	f := contracts.NextSessionChangeRequest{Name: r.Name, DraftVersion: cmp.Or(result.DraftVersion, r.Commit), Base: string(result.State), BaseVersion: result.BaseVersion}
+	if r.Held() {
+		f.DraftVersion = r.Commit
+	}
+	switch {
+	case result.State == preparation.MergeConflicted:
+	case r.LandedBase != "":
+		f.Base, f.BaseVersion = string(preparation.MergeMerged), r.LandedBase
+		if base := branch.PushedBaseIn(i); base != nil {
+			f.BaseVersion = base.Commit
+		}
+	case r.Held():
+		f.Base, f.BaseVersion = "", ""
+	}
+	return f
 }

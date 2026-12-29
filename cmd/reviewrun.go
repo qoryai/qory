@@ -79,19 +79,19 @@ func (f *findingsRun) active() bool {
 	return s.ID != nil && s.Round != nil
 }
 
-// begin records the base of branch, the commit where the branch was cut from the target's
-// history, when pushes is true: the run pushes its target, or qory pushes a merge commit of
+// begin records the base of branch at the forge, the commit where the branch was cut from the
+// target's history, when pushes is true: the run pushes its target, or qory pushes a merge commit of
 // the base in it. Call it once the branch is checked out.
 func (f *findingsRun) begin(branch *preparation.WorkBranch, pushes bool) {
 	if f == nil || branch == nil || !pushes {
 		return
 	}
-	if branch.Base != nil {
-		f.base = branch.Base.Commit
+	if base := branch.PushedBaseIn(0); base != nil {
+		f.base = base.Commit
 	}
 	f.named = nil
 	for i, r := range branch.Repositories {
-		if base := branch.BaseIn(i); r.Listed && r.Dir != "." && base != nil {
+		if base := branch.PushedBaseIn(i); r.Listed && r.Dir != "." && base != nil {
 			f.named = append(f.named, contracts.FindingBase{Target: f.target, Name: r.Name, Base: base.Commit})
 		}
 	}

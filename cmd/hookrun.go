@@ -498,6 +498,9 @@ func (h *sessionHooks) after(ctx, again context.Context, limit time.Time, out se
 // hook ran: false after a restore that failed, or a removal of a hook's container that failed.
 func (h *sessionHooks) restored() bool { return h == nil || !h.unrestored }
 
+// atEnd reports whether hooks run at the session's end.
+func (h *sessionHooks) atEnd() bool { return h != nil && len(h.end) > 0 }
+
 // endedBy is the result of the agent hook's session that ends the run, see
 // [sessionHooks.ended]: the run ends as after a session with that result, with no push and
 // no next-session request. Nil for none.

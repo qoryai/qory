@@ -121,6 +121,18 @@ func SetJoinResult(f func(session.SessionSpec) (*session.Result, error)) func() 
 	return func() { joinSession = before }
 }
 
+// afterOfRuns is what [nowhere.RunAfter] runs, nil for a step that ran no program, see
+// [SetRunAfter].
+var afterOfRuns func(context.Context, session.AfterSpec) (*session.AfterResult, error)
+
+// SetRunAfter makes f the after step of each run with no Real, and returns what restores the
+// default: a step that succeeded and ran no program.
+func SetRunAfter(f func(context.Context, session.AfterSpec) (*session.AfterResult, error)) func() {
+	before := afterOfRuns
+	afterOfRuns = f
+	return func() { afterOfRuns = before }
+}
+
 // SetLaterSessions makes the push step after a run's session stand in for a run of more
 // sessions: after the step, each of sessions runs in turn, as the next session's agent,
 // and the push step runs again after it. A step that fails ends the loop, and the run
@@ -135,6 +147,8 @@ func SetLaterSessions(sessions ...func()) func() {
 				break
 			}
 			agent()
+			// The suite and the hooks are session 1's.
+			p.tests = nil
 			closed, err = before(p, ending, out)
 		}
 		return closed, err
@@ -574,6 +588,8 @@ type Nowhere struct {
 	// ContainerKept is the run's ContainerKept before the close; after it, WallKept is. A
 	// RemoveSetup that returns an error sets it too.
 	ContainerKept bool
+	// AfterKept has ContainerKept true from the first after step on, which returns no error.
+	AfterKept bool
 	// RunAPI is the base URL of the run's run API, "" for a server that returns 404 with
 	// no error code to every request, as Qory Apiary does with its feature workflow_model
 	// off.
@@ -1233,6 +1249,44 @@ func (n *nowhere) RunStep(ctx context.Context, spec session.StepSpec) (*session.
 		return n.values.RunStep(ctx, spec)
 	}
 	return nil, errors.New("this test run runs no step")
+}
+
+// RunAfter is Forager's for a run with Real. Any other run refuses the step as Forager does:
+// while a host step is open, during a join, after Close, and beside an unprivileged setup or an
+// app container. It notes "after" and is one step of kind after, which runs [SetRunAfter]'s.
+func (n *nowhere) RunAfter(ctx context.Context, spec session.AfterSpec) (*session.AfterResult, error) {
+	if n.values.Real {
+		return n.at.run.RunAfter(ctx, spec)
+	}
+	switch {
+	case n.open != nil:
+		return nil, fmt.Errorf("Exit step %d before the step: one host step is open at a time.", n.open.n)
+	case n.joining:
+		return nil, errors.New("run the after step between joins")
+	case n.ended:
+		return nil, errNowhereClosed
+	case !n.walled:
+		return nil, errors.New("Open the run with a wall to run the after step: it runs in a container of the run's image.")
+	case n.setupUp && n.unprivileged:
+		return nil, errors.New("Call RemoveSetup before the after step: the setup container runs with Unprivileged.")
+	case n.appUp:
+		return nil, errors.New("Call RemoveApp before the after step: the app container runs without credentials.")
+	}
+	n.note("after")
+	n.setupUp = false
+	n.steps++
+	step := n.steps
+	n.event(StepEvent{Type: "step_started", Step: step, Name: "after", Kind: event.StepAfter})
+	res := &session.AfterResult{Step: step, State: event.StateSucceeded}
+	if afterOfRuns != nil {
+		var err error
+		if res, err = afterOfRuns(ctx, spec); err != nil {
+			return nil, err
+		}
+	}
+	n.event(StepEvent{Type: "step_exited", Step: step, State: res.State, ExitCode: res.ExitCode})
+	n.values.ContainerKept = n.values.ContainerKept || n.values.AfterKept
+	return res, nil
 }
 
 // StartApp is Forager's for a run with Real. Any other run refuses the start as Forager

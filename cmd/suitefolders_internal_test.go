@@ -334,11 +334,11 @@ func TestOpenSuitesRunsTheSuiteOfEachFolderWithATest(t *testing.T) {
 				t.Fatalf("suite %+v, lines %q", r, said)
 			}
 			want := []string{webFolder, webEntry, "npm ci && npm test", webStart, c.tested, ""}
-			if len(spec.After) != 16 || spec.After[4] != "make test" || !reflect.DeepEqual(spec.After[10:], want) {
-				t.Errorf("After %q, want the folder's words %q", spec.After, want)
+			if len(r.command) != 16 || r.command[4] != "make test" || !reflect.DeepEqual(r.command[10:], want) {
+				t.Errorf("After %q, want the folder's words %q", r.command, want)
 			}
-			if spec.AfterTimeout != 120*time.Minute || r.minutes != 120 {
-				t.Errorf("AfterTimeout %v, minutes %d, want two suites of 60 minutes", spec.AfterTimeout, r.minutes)
+			if r.limit != 120*time.Minute || r.minutes != 120 {
+				t.Errorf("AfterTimeout %v, minutes %d, want two suites of 60 minutes", r.limit, r.minutes)
 			}
 			var names []string
 			for _, f := range r.folders {
@@ -588,11 +588,11 @@ func TestAFolderWithATestRunsItsSuiteWhenTheWorkingFolderSetsNone(t *testing.T) 
 		t.Fatalf("suite %+v", r)
 	}
 	want := []string{webFolder, webEntry, "npm test", webStart, "", ""}
-	if len(spec.After) != 16 || spec.After[4] != "" || !reflect.DeepEqual(spec.After[10:], want) {
-		t.Errorf("After %q, want no command of the working folder and the folder's words %q", spec.After, want)
+	if len(r.command) != 16 || r.command[4] != "" || !reflect.DeepEqual(r.command[10:], want) {
+		t.Errorf("After %q, want no command of the working folder and the folder's words %q", r.command, want)
 	}
-	if spec.AfterTimeout != 60*time.Minute {
-		t.Errorf("AfterTimeout %v, want one suite of 60 minutes", spec.AfterTimeout)
+	if r.limit != 60*time.Minute {
+		t.Errorf("AfterTimeout %v, want one suite of 60 minutes", r.limit)
 	}
 
 	h := newHelper(t)

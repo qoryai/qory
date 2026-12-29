@@ -44,6 +44,7 @@ const (
 	textNotPushed        = "qory run: not pushed from %s: %s %s"
 	textFurtherLines     = "qory run: %d further lines left out"
 	textSetupNotSafe     = "qory run: After the setup, the check of repository %s failed, so the agent did not start: %s; the code is used"
+	textNoTestsRecord    = "qory run: The record of what the full suite and the hooks left in %s failed: %s; the code is used"
 	textNoSetupRecord    = "qory run: The record of what the setup changed in %s failed: %s; the code is used"
 	textNotSafe          = "qory run: The check of repository %s failed, so qory committed and pushed nothing: %s; the code is used"
 	textFetchNotSafe     = "the check of repository %s failed, so qory fetched nothing: %s"
@@ -167,6 +168,9 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 // goes to report, with the first one when ctx ended. After a check that passed at once,
 // [WorkBranch.Merge], when not nil, runs, and the heads, the commits and the version are read
 // again, so a merge commit that it made is pushed, also after a session that left no commit.
+// A merge commit of the base that qory made, before or after the session, is held in a folder
+// where the session left no commit, see [WorkRepository.Held]: the push does not move that
+// folder's branch.
 // When Merge fails, the commits from before it are pushed all the same, so the session's work
 // is kept, and Merge's error is Push's error, with the version that the push left.
 // The commits of the version leave out each base version that [MergeBase] merged or tried to
@@ -174,6 +178,42 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 //
 // A Push that pushes nothing reads the branch as it stands, see [WorkBranch.Standing].
 func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) (pushed []Repository, err error) {
+	w, err := preparePush(ctx, dir, base, b, message, read, agentStopped, check, false, report)
+	if err != nil {
+		return nil, err
+	}
+	w.hold(nil)
+	return w.push(ctx, read, p, report)
+}
+
+// PreparedPush is the work of a [Push] before its push: the commits of what the agent left, checked,
+// with the merge of the base, see [PreparePush].
+type PreparedPush struct {
+	b    *WorkBranch
+	dir  string
+	base []string
+	// folders, heads and commits are the folder, the commit to push, "" for none, and the
+	// commits of the version of each repository of b.
+	folders, heads []string
+	commits        [][]Commit
+	// own is whether the session left a commit in the folder of each repository of b: with none,
+	// qory's merge of the base is all that the push would push there.
+	own []bool
+	// refusal is the first error of the check, and mergeErr the error of the merge or the
+	// refusal: the push still pushes heads.
+	refusal, mergeErr error
+}
+
+// PreparePush is [Push] up to the push: it commits, checks and merges, and pushes nothing. The
+// full suite and the hooks of a session run on those commits, between it and [PreparedPush.Push].
+// So it also merges the commits that a person pushed to a listed change request meanwhile, see
+// [WorkBranch.takeMoved], which [Push] merges as it pushes.
+func PreparePush(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) (w *PreparedPush, err error) {
+	return preparePush(ctx, dir, base, b, message, read, agentStopped, check, true, report)
+}
+
+// preparePush is [PreparePush], which merges a person's new commits only with moved.
+func preparePush(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read proxygit.Proxy, agentStopped bool, check func(version []Repository) error, moved bool, report io.Writer) (w *PreparedPush, err error) {
 	// A Push that stops before its first push leaves no repository of an earlier Push listed.
 	b.landed, b.recorded, b.pushed, b.standing = nil, nil, nil, nil
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
@@ -206,9 +246,9 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 	if err := clearIndexLocks(repositories, workFolders, agentStopped, report); err != nil {
 		return nil, err
 	}
-	heads := make([]string, len(b.Repositories))
+	heads, own := make([]string, len(b.Repositories)), make([]bool, len(b.Repositories))
 	for _, i := range work {
-		r := b.Repositories[i]
+		r := b.Repositories[i].AtCheckout()
 		open, err := commitLeft(ctx, folders[i], r, b.setupChanges[r.Dir], r.mergeHistory, message, report)
 		if err != nil {
 			return nil, noCommitLeft(r, err)
@@ -226,9 +266,10 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 				c.head, c.kept = head, c.kept+head+" "
 			}
 		}
-		if heads[i], err = headPast(ctx, stepGit(noRemote, ""), folders[i], r); err != nil {
+		if heads[i], err = headPast(ctx, stepGit(noRemote, ""), folders[i], b.Repositories[i]); err != nil {
 			return nil, err
 		}
+		own[i] = heads[i] != "" && heads[i] != r.Commit
 	}
 	// No repository is pushed when a commit of one has a path of the outbox.
 	for i, r := range b.Repositories {
@@ -250,24 +291,13 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, heads[i]); err != nil {
 			return nil, listFailed(true, r, r.Start, heads[i], err)
 		}
-		version = b.withFolder(version, r, heads[i], commits[i])
+		if own[i] {
+			version = b.withFolder(version, r, heads[i], commits[i])
+		}
 	}
 	// refusal is the first error of check, nil for none. Past the loop, the shorter heads passed.
 	var refusal error
-	defer func() {
-		if refusal == nil {
-			return
-		}
-		later := err
-		pushed, err = nil, refusal
-		// A run whose context ended prints what ended it in place of Push's error.
-		if ctx.Err() != nil {
-			fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(refusal.Error(), "qory run: "))
-		}
-		if later != refusal {
-			fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(later.Error(), "qory run: "))
-		}
-	}()
+	defer func() { err = refused(ctx, refusal, err, report) }()
 	if check != nil {
 		refusal = check(slices.Clone(version))
 		for err := refusal; err != nil; err = check(slices.Clone(version)) {
@@ -276,7 +306,7 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 				return nil, err
 			}
 			r := b.Repositories[i]
-			heads[i], b.Repositories[i].Head = head, head
+			heads[i], b.Repositories[i].Head, own[i] = head, head, head != r.AtCheckout().Commit
 			if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, head); err != nil {
 				return nil, listFailed(true, r, r.Start, head, err)
 			}
@@ -287,10 +317,22 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 	// are, by the heads read before it, and the merge's error ends the push after them. After a
 	// refusal, no merge runs, since HEAD has the refused commit.
 	mergeErr := refusal
+	took := false
+	for i := range b.Repositories {
+		if moved && refusal == nil && heads[i] != "" && b.takeMoved(ctx, dir, base, i, folders[i], read, report) {
+			took = true
+		}
+	}
 	if b.Merge != nil && refusal == nil {
 		mergeErr = b.Merge(ctx, dir, base, read)
 	}
-	if b.Merge != nil && mergeErr == nil {
+	// A folder with no commit before the merge of the base has one to push after it.
+	for i := range b.Repositories {
+		if moved && mergeErr == nil && heads[i] == "" && b.Repositories[i].Held() {
+			b.takeMoved(ctx, dir, base, i, folders[i], read, report)
+		}
+	}
+	if took || b.Merge != nil && mergeErr == nil {
 		version = b.withoutReads(b.Version)
 		for _, i := range work {
 			r := b.Repositories[i]
@@ -307,6 +349,72 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			version = b.withFolder(version, r, heads[i], commits[i])
 		}
 	}
+	return &PreparedPush{b: b, dir: dir, base: base, folders: folders, heads: heads, commits: commits, own: own, refusal: refusal, mergeErr: mergeErr}, nil
+}
+
+// refused is the error of a Push whose check refused a commit with refusal, nil for none, and that
+// ended with later: the refusal, and later goes to report.
+func refused(ctx context.Context, refusal, later error, report io.Writer) error {
+	if refusal == nil || later == nil {
+		return later
+	}
+	// A run whose context ended prints what ended it in place of Push's error.
+	if ctx.Err() != nil {
+		fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(refusal.Error(), "qory run: "))
+	}
+	if later != refusal {
+		fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(later.Error(), "qory run: "))
+	}
+	return refusal
+}
+
+// Refusal is the error of the check of [PreparePush] that refused a commit, nil for none. After
+// one, no test runs on the commits.
+func (w *PreparedPush) Refusal() error { return w.refusal }
+
+// Push pushes the commits that [PreparePush] recorded, by their id, whatever HEAD and the branch name
+// now. Code that could write the folders ran since, so [safeFolder] checks each folder again
+// before any git runs in it. What that code left uncommitted counts from here on as what the
+// setup left, see [RecordSetup], so no later commit has it. tested reports whether the tests ran
+// on the commit of the folder dir, relative to the working folder: a held merge of the base, see
+// [WorkRepository.Held], is pushed alone only there. nil is no folder.
+func (w *PreparedPush) Push(ctx context.Context, read, p proxygit.Proxy, tested func(dir string) bool, report io.Writer) ([]Repository, error) {
+	ctx = hostgit.WithBase(ctx, proxygit.Env(w.base, nil))
+	for i, r := range w.b.Repositories {
+		if r.ReadOnly {
+			continue
+		}
+		if err := safeFolder(ctx, w.dir, w.folders[i]); err != nil {
+			return nil, notSafe(r, err)
+		}
+	}
+	w.hold(tested)
+	pushed, err := w.push(ctx, read, p, report)
+	if err != nil {
+		return pushed, err
+	}
+	return pushed, recordWith(ctx, w.dir, w.base, w.b, recordTexts{textNoTestsRecord, textNoTestsRecord}, plainStatus)
+}
+
+// hold takes out of w each folder where qory's merge of the base is all that the push would push,
+// and where tested is nil or false.
+func (w *PreparedPush) hold(tested func(dir string) bool) {
+	for i, r := range w.b.Repositories {
+		if !w.own[i] && (tested == nil || !tested(r.Dir)) {
+			w.heads[i] = ""
+		}
+	}
+}
+
+// push is [PreparedPush.Push] without the check of the folders and of the tests.
+func (w *PreparedPush) push(ctx context.Context, read, p proxygit.Proxy, report io.Writer) (pushed []Repository, err error) {
+	b, dir, base, folders, heads, commits, refusal, mergeErr := w.b, w.dir, w.base, w.folders, w.heads, w.commits, w.refusal, w.mergeErr
+	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
+	defer func() {
+		if err = refused(ctx, refusal, err, report); err != nil && refusal != nil {
+			pushed = nil
+		}
+	}()
 	leases := make([]string, len(b.Repositories))
 	// moved is the head that changed of each listed change request's branch, which the push
 	// merges before it pushes, see [WorkBranch.catchUp].
@@ -355,7 +463,9 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		}
 		fmt.Fprintf(report, textPushed+"\n", b.RefOf(r), shownPath(r.Path), shortCommit(heads[i]))
 		// The branch is at heads[i] now, so a later Push of the run starts there.
-		b.Repositories[i].Commit, b.Repositories[i].qoryAt = heads[i], ""
+		at := &b.Repositories[i]
+		at.LandedBase = cmp.Or(at.heldBase, at.LandedBase)
+		at.Commit, at.qoryAt, at.held, at.heldBase, at.pushedBase = heads[i], "", "", "", BranchBase{}
 		b.Version = b.withFolder(slices.Clone(b.Version), r, heads[i], commits[i])
 	}
 	if movedErr != nil {
@@ -1008,11 +1118,18 @@ func leftOut(dir, path string, setup map[string]string) (bool, error) {
 // container can write, see [privateGitDir]. git runs as in [Push], so both read the same
 // list of ignored files.
 func RecordSetup(ctx context.Context, dir string, base []string, b *WorkBranch) error {
-	return recordWith(ctx, dir, base, b, func(env ...string) gitRunner { return stepGit(noRemote, "", env...) })
+	return recordWith(ctx, dir, base, b, recordTexts{textSetupNotSafe, textNoSetupRecord}, plainStatus)
 }
 
+// recordTexts is the texts of a record that failed, each with the repository and the cause:
+// unsafe for a check of the folder that refused it, and failed for any other error.
+type recordTexts struct{ unsafe, failed string }
+
+// plainStatus is the [stepGit] of the git status of a record.
+func plainStatus(env ...string) gitRunner { return stepGit(noRemote, "", env...) }
+
 // recordWith is [RecordSetup], with status as the [stepGit] of its git status.
-func recordWith(ctx context.Context, dir string, base []string, b *WorkBranch, status func(env ...string) gitRunner) error {
+func recordWith(ctx context.Context, dir string, base []string, b *WorkBranch, texts recordTexts, status func(env ...string) gitRunner) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -1021,14 +1138,14 @@ func recordWith(ctx context.Context, dir string, base []string, b *WorkBranch, s
 	b.setupChanges = make(map[string]map[string]string, len(b.Repositories))
 	for _, r := range b.Repositories {
 		folder := filepath.Join(dir, filepath.FromSlash(r.Dir))
-		paths, err := setupPaths(ctx, dir, folder, r, status)
+		paths, err := setupPaths(ctx, dir, folder, r, texts, status)
 		if err != nil {
 			return err
 		}
 		digests := make(map[string]string, len(paths))
 		for _, path := range paths {
 			if digests[path], err = entryDigest(folder, path); err != nil {
-				return fmt.Errorf(textNoSetupRecord, shownPath(r.Path), integration.Printable(exports.HideError(err).Error()))
+				return fmt.Errorf(texts.failed, shownPath(r.Path), integration.Printable(exports.HideError(err).Error()))
 			}
 		}
 		b.setupChanges[r.Dir] = digests
@@ -1040,25 +1157,27 @@ func recordWith(ctx context.Context, dir string, base []string, b *WorkBranch, s
 // working folder root, read through a [privateGitDir] that exists for this call alone.
 // That folder is in [runtemp.Dir], which a run's container does not
 // mount unless a mount of the run lists it. While the merge that [MergeBase] left in progress
-// is open, git status reads from the merge-start commit, not from r.Commit, so the base's
+// is open, git status reads from the merge-start commit, not from the commit that the folder is
+// at, so the base's
 // changes are not the setup's, and a path with a conflict is not one: the session resolves it.
-func setupPaths(ctx context.Context, root, folder string, r WorkRepository, status func(env ...string) gitRunner) ([]string, error) {
+func setupPaths(ctx context.Context, root, folder string, r WorkRepository, texts recordTexts, status func(env ...string) gitRunner) ([]string, error) {
 	private, err := runtemp.MkdirTemp("qory-record-")
 	if err != nil {
-		return nil, checkFailed(textSetupNotSafe, r, local(err))
+		return nil, checkFailed(texts.unsafe, r, local(err))
 	}
 	defer os.RemoveAll(private)
+	r = r.AtCheckout()
 	from := r.Commit
 	if r.conflict.open && r.conflict.start != "" {
 		from = r.conflict.start
 	}
 	if err := privateGitDir(ctx, root, folder, private, from, false); err != nil {
-		return nil, checkFailed(textSetupNotSafe, r, err)
+		return nil, checkFailed(texts.unsafe, r, err)
 	}
 	git := status("GIT_DIR="+private, "GIT_WORK_TREE="+folder, "GIT_OBJECT_DIRECTORY="+filepath.Join(folder, ".git", "objects"))
 	paths, err := changedPaths(ctx, git, folder)
 	if err != nil {
-		return nil, fmt.Errorf(textNoSetupRecord, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
+		return nil, fmt.Errorf(texts.failed, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
 	}
 	if from != r.Commit {
 		conflicted := strings.Split(r.conflict.paths, "\x00")
@@ -1230,6 +1349,7 @@ func (b *WorkBranch) beforeRefused(ctx context.Context, folders []string, err er
 	if head, err = past(ctx, git, folders[i], r, strings.TrimSpace(out)); err != nil || head == "" {
 		return 0, ""
 	}
+	r = r.AtCheckout()
 	if same, err := sameQory(ctx, git, folders[i], cmp.Or(r.qoryAt, r.Commit), head); err != nil || !same {
 		return 0, ""
 	}

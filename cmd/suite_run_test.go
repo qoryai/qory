@@ -1,6 +1,7 @@
 package cmd_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -110,8 +112,8 @@ type suiteEnd struct {
 	cutAfterStart *session.AfterResult
 	// events are lines that the run's events file has, after the after step's start and before its exit.
 	events []string
-	// seen is what the fake join sees of the spec: After and AfterTimeout.
-	seen *session.SessionSpec
+	// seen is the after step's spec, zero for a run with none.
+	seen *session.AfterSpec
 	// fault is whether the agent leaves .qory/outbox/fault.json in the workspace.
 	fault bool
 	// status, when not "", is what the session writes to the status file of the suite's
@@ -120,7 +122,7 @@ type suiteEnd struct {
 }
 
 // suiteRun runs qory run behind the fake wall in a checkout whose agent commits and ends. The after
-// step runs on this machine as the script in spec.After says, with the environment that Forager
+// step runs on this machine as the script in spec.Command says, with the environment that Forager
 // gives it, and the command it runs exits with exit. It returns the output and error of qory run,
 // and the outcome the run closed with.
 func suiteRun(t *testing.T, api *suiteAPI, e suiteEnd) (string, error, session.Outcome) {
@@ -160,9 +162,6 @@ func suiteRun(t *testing.T, api *suiteAPI, e suiteEnd) (string, error, session.O
 		if spec.OnVariables != nil {
 			spec.OnVariables(session.Applied{})
 		}
-		if e.seen != nil {
-			*e.seen = spec
-		}
 		if !e.stay {
 			gitOutput(t, spec.Dir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "--quiet", "--allow-empty", "-m", "agent")
 		}
@@ -172,21 +171,30 @@ func suiteRun(t *testing.T, api *suiteAPI, e suiteEnd) (string, error, session.O
 		if e.status != "" {
 			writeFile(t, filepath.Join(spec.Dir, ".git", "qory-suite", "status"), e.status)
 		}
-		res := &session.Result{State: event.StateSucceeded}
-		if len(spec.After) == 0 {
-			return res, nil
+		return &session.Result{State: event.StateSucceeded}, nil
+	}))
+	t.Cleanup(cmd.SetRunAfter(func(ctx context.Context, spec session.AfterSpec) (*session.AfterResult, error) {
+		if e.seen != nil {
+			*e.seen = spec
 		}
-		res.After = e.after
-		if res.After == nil {
-			res.After = runAfter(t, spec, e)
+		after := e.after
+		if after == nil {
+			after = runAfter(t, spec, e)
 			if e.cutAfterStart != nil {
-				res.After = e.cutAfterStart
+				after = e.cutAfterStart
 			}
+		}
+		if after.State == event.StateCancelled && after.Reason == "" {
+			// Only a stop of qory run cancels the step with no reason.
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			<-ctx.Done()
 		}
 		lines := append([]string{afterLine("step_started", 3, "after")}, e.events...)
 		lines = append(lines, afterLine("step_exited", 90, ""))
 		writeFile(t, filepath.Join(runDir, "events.jsonl"), strings.Join(lines, "\n")+"\n")
-		return res, nil
+		return after, nil
 	}))
 	out, err := run(t, "run", "claude", "--", "-p", "hi")
 	got := outcomes()
@@ -201,22 +209,22 @@ func afterLine(typ string, seq int, kind string) string {
 	return fmt.Sprintf(`{"type":"dev.qory.run.%s","sequence":"%010d","data":{"step":2,"name":"after","kind":"after"}}`, typ, seq)
 }
 
-// runAfter runs spec.After in the workspace as Forager's after step does, and returns its end.
-func runAfter(t *testing.T, spec session.SessionSpec, e suiteEnd) *session.AfterResult {
+// runAfter runs spec.Command in the workspace as Forager's after step does, and returns its end.
+func runAfter(t *testing.T, spec session.AfterSpec, e suiteEnd) *session.AfterResult {
 	t.Helper()
 	res, _ := runAfterStep(t, spec, e, 2)
 	return res
 }
 
 // runAfterStep is runAfter for the after step number step, and returns the step's output
-// too. As Forager does, the step succeeds on 0 and on spec.AfterResultExit.
-func runAfterStep(t *testing.T, spec session.SessionSpec, e suiteEnd, step int) (*session.AfterResult, []byte) {
+// too. As Forager does, the step succeeds on 0 and on spec.ResultExit.
+func runAfterStep(t *testing.T, spec session.AfterSpec, e suiteEnd, step int) (*session.AfterResult, []byte) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
 	if err := os.Mkdir(home, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	c := exec.Command(spec.After[0], spec.After[1:]...)
+	c := exec.Command(spec.Command[0], spec.Command[1:]...)
 	c.Dir = spec.Dir
 	c.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir(),
@@ -233,7 +241,7 @@ func runAfterStep(t *testing.T, spec session.SessionSpec, e suiteEnd, step int) 
 		t.Fatalf("%v\n%s", err, out)
 	}
 	state := event.StateSucceeded
-	if code != 0 && code != spec.AfterResultExit {
+	if code != 0 && code != spec.ResultExit {
 		state = event.StateFailed
 	}
 	return &session.AfterResult{Step: step, State: state, ExitCode: code}, out
@@ -268,7 +276,7 @@ const changesRequested = `{"verdict":"changes-requested","points":[{"text":"The 
 // run closes as its session did, succeeded, with exit status 0. The run does not end failed.
 func TestARedSuiteAfterTheSessionPostsChangesRequestedAndTheRunSucceeds(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
-	var seen session.SessionSpec
+	var seen session.AfterSpec
 	out, err, closed := suiteRun(t, api, suiteEnd{exit: 1, seen: &seen})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -279,11 +287,11 @@ func TestARedSuiteAfterTheSessionPostsChangesRequestedAndTheRunSucceeds(t *testi
 	if posted := api.posted(); len(posted) != 1 || posted[0] != changesRequested {
 		t.Errorf("posted %q, want one changes-requested", posted)
 	}
-	if seen.AfterTimeout != time.Hour {
-		t.Errorf("AfterTimeout = %v, want 60 minutes", seen.AfterTimeout)
+	if seen.Timeout != time.Hour {
+		t.Errorf("Timeout = %v, want 60 minutes", seen.Timeout)
 	}
-	if len(seen.After) < 5 || seen.After[4] != suiteTest {
-		t.Errorf("After = %q, want the test command of qory.yaml and no result file", seen.After)
+	if len(seen.Command) < 5 || seen.Command[4] != suiteTest {
+		t.Errorf("Command = %q, want the test command of qory.yaml and no result file", seen.Command)
 	}
 	wants(t, out, "the full suite failed on ")
 }
@@ -297,7 +305,7 @@ func TestAGreenSuitePostsNothingAndTheRunSucceeds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := newSuiteAPI(t, http.StatusCreated)
-			var seen session.SessionSpec
+			var seen session.AfterSpec
 			out, err, closed := suiteRun(t, api, suiteEnd{commands: c.commands, seen: &seen})
 			if err != nil || closed.State != event.StateSucceeded {
 				t.Fatalf("%v, closed %+v\n%s", err, closed, out)
@@ -305,8 +313,8 @@ func TestAGreenSuitePostsNothingAndTheRunSucceeds(t *testing.T) {
 			if posted := api.posted(); len(posted) != 0 {
 				t.Errorf("posted %q for a green suite", posted)
 			}
-			if len(seen.After) < 5 || seen.After[4] != c.after {
-				t.Errorf("After = %q, want the command %q", seen.After, c.after)
+			if len(seen.Command) < 5 || seen.Command[4] != c.after {
+				t.Errorf("Command = %q, want the command %q", seen.Command, c.after)
 			}
 			wants(t, out, "the full suite passed, so qory posts no verdict")
 		})
@@ -322,14 +330,14 @@ func TestACheckoutWithNoTestCommandRunsNoSuite(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := newSuiteAPI(t, http.StatusCreated)
-			var seen session.SessionSpec
+			var seen session.AfterSpec
 			e.seen = &seen
 			out, err, closed := suiteRun(t, api, e)
 			if err != nil || closed.State != event.StateSucceeded {
 				t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 			}
-			if len(seen.After) != 0 || len(api.posted()) != 0 {
-				t.Errorf("After %q, posted %q", seen.After, api.posted())
+			if len(seen.Command) != 0 || len(api.posted()) != 0 {
+				t.Errorf("Command %q, posted %q", seen.Command, api.posted())
 			}
 		})
 	}
@@ -341,7 +349,7 @@ func TestACheckoutWithNoTestCommandRunsNoSuite(t *testing.T) {
 // step has no tested commit.
 func TestASessionWithNoCommitRunsNoSuiteWhenTheRunHasNoResult(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
-	var seen session.SessionSpec
+	var seen session.AfterSpec
 	end := suiteEnd{exit: 1, stay: true, seen: &seen}
 	out, err, closed := suiteRun(t, api, end)
 	if err != nil || closed.State != event.StateSucceeded {
@@ -350,8 +358,8 @@ func TestASessionWithNoCommitRunsNoSuiteWhenTheRunHasNoResult(t *testing.T) {
 	if posted := api.posted(); len(posted) != 0 {
 		t.Errorf("posted %q, want nothing", posted)
 	}
-	if len(seen.After) != 10 || seen.After[5] == "" || seen.After[6] != "" {
-		t.Errorf("After = %q, want 10 words, the start commit and no tested commit", seen.After)
+	if len(seen.Command) != 10 || seen.Command[5] == "" || seen.Command[6] != "" {
+		t.Errorf("Command = %q, want 10 words, the start commit and no tested commit", seen.Command)
 	}
 	wants(t, out, "the full suite did not run: HEAD has no new commit\n")
 }
@@ -360,13 +368,13 @@ func TestASessionWithNoCommitRunsNoSuiteWhenTheRunHasNoResult(t *testing.T) {
 // after step.
 func TestARunWithFullSuiteFalseRunsNoSuite(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
-	var seen session.SessionSpec
+	var seen session.AfterSpec
 	out, err, closed := suiteRun(t, api, suiteEnd{exit: 1, noFullSuite: true, seen: &seen})
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
-	if len(seen.After) != 0 || len(api.posted()) != 0 {
-		t.Errorf("After %q, posted %q", seen.After, api.posted())
+	if len(seen.Command) != 0 || len(api.posted()) != 0 {
+		t.Errorf("Command %q, posted %q", seen.Command, api.posted())
 	}
 }
 
@@ -398,14 +406,14 @@ func TestTheRepositorysCapReplacesSixtyMinutes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := newSuiteAPI(t, http.StatusCreated)
-			var seen session.SessionSpec
+			var seen session.AfterSpec
 			cut := &session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}
 			out, err, closed := suiteRun(t, api, suiteEnd{extensions: c.extensions, cutAfterStart: cut, seen: &seen})
 			if err != nil || closed.State != event.StateSucceeded {
 				t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 			}
-			if seen.AfterTimeout != c.limit {
-				t.Errorf("AfterTimeout = %v, want %v", seen.AfterTimeout, c.limit)
+			if seen.Timeout != c.limit {
+				t.Errorf("Timeout = %v, want %v", seen.Timeout, c.limit)
 			}
 			posted := api.posted()
 			if len(posted) != 1 || !strings.Contains(posted[0], c.minutes) {
@@ -455,14 +463,14 @@ func TestTheCapBeforeTheCommandIsARedSuite(t *testing.T) {
 func TestTheCapBeforeTheCommandNamesTheRepositorysLimit(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	cut := &session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}
-	var seen session.SessionSpec
+	var seen session.AfterSpec
 	extensions := "    software-factory:\n      command_limits_minutes: {full_suite: 7}\n"
 	out, err, closed := suiteRun(t, api, suiteEnd{after: cut, extensions: extensions, seen: &seen})
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
-	if seen.AfterTimeout != 7*time.Minute {
-		t.Errorf("AfterTimeout = %v, want 7 minutes", seen.AfterTimeout)
+	if seen.Timeout != 7*time.Minute {
+		t.Errorf("Timeout = %v, want 7 minutes", seen.Timeout)
 	}
 	want := `{"verdict":"changes-requested","points":[{"text":"The full suite did not start: the after step used its 7 minutes before the command.","action":"run_again"}]}`
 	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
