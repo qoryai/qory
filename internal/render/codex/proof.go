@@ -404,7 +404,11 @@ func (p *proof) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 	}
 	if !main && !answered {
-		if p.begun || !p.agents(p.at) {
+		switch {
+		case r.Context().Err() != nil:
+			// Codex ended, as at the time limit, while its agent waited.
+			p.fault = cmp.Or(p.fault, textUnfinished)
+		case p.begun || !p.agents(p.at):
 			p.fault = cmp.Or(p.fault, "started an agent that qory had refused")
 		}
 		p.begun = true
