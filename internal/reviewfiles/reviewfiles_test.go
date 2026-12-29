@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/BurntSushi/toml"
 )
 
 // copyRoot is a reviewer's copy with a file, a folder with Go files, a binary file, a link
@@ -64,7 +63,7 @@ type received struct {
 func serve(t *testing.T, root string, messages ...string) ([]received, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := Serve(root, strings.NewReader(strings.Join(messages, "\n")+"\n"), &out)
+	err := Serve([]string{root}, []string{".env*"}, strings.NewReader(strings.Join(messages, "\n")+"\n"), &out)
 	var responses []received
 	for line := range strings.Lines(out.String()) {
 		var r received
@@ -76,9 +75,14 @@ func serve(t *testing.T, root string, messages ...string) ([]received, error) {
 	return responses, err
 }
 
-// call is the text and the isError of tools/call of name with args on root.
-func call(t *testing.T, root, name string, args any) (string, bool) {
+// call is the text and the isError of tools/call of name with args on root. A path of args
+// is one below root, as it is after a slash.
+func call(t *testing.T, root, name string, args map[string]any) (string, bool) {
 	t.Helper()
+	if p, ok := args["path"].(string); ok && !strings.HasPrefix(p, "/") {
+		args = maps.Clone(args)
+		args["path"] = root + "/" + p
+	}
 	data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	if err != nil {
@@ -193,7 +197,7 @@ func TestReadFile(t *testing.T) {
 	if text, _ := call(t, root, "read_file", map[string]any{"path": "README.md", "start_line": 3, "end_line": 9}); text != "3\tline three\n" {
 		t.Errorf("lines 3 to 9: %q", text)
 	}
-	if text, _ := call(t, root, "read_file", map[string]any{"path": "README.md", "start_line": 9}); text != "[README.md has 3 lines]" {
+	if text, _ := call(t, root, "read_file", map[string]any{"path": "README.md", "start_line": 9}); text != "["+root+"/README.md has 3 lines]" {
 		t.Errorf("line 9: %q", text)
 	}
 	// A link that stays inside the copy is read.
@@ -280,22 +284,27 @@ func TestListDirectory(t *testing.T) {
 	}
 }
 
+// below is lines with each path put below root.
+func below(root, lines string) string {
+	return root + "/" + strings.ReplaceAll(strings.TrimSuffix(lines, "\n"), "\n", "\n"+root+"/") + "\n"
+}
+
 func TestSearchInFiles(t *testing.T) {
 	root := copyRoot(t)
 	// The link to a folder outside the copy is not followed, and the binary file is skipped.
 	text, bad := call(t, root, "search_in_files", map[string]any{"pattern": "needle"})
-	want := "src/lib/needle.go:3:// needle is a needle.\nsrc/lib/needle.go:4:func needle() {}\nsrc/main.go:3:func main() { needle() }\nsrc/notes.txt:1:a needle in a text file\n"
+	want := below(root, "src/lib/needle.go:3:// needle is a needle.\nsrc/lib/needle.go:4:func needle() {}\nsrc/main.go:3:func main() { needle() }\nsrc/notes.txt:1:a needle in a text file\n")
 	if bad || text != want {
 		t.Errorf("needle: %q", text)
 	}
 	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": `^func \w+\(\)`, "path": "src", "glob": "*.go"}); text != "src/lib/needle.go:4:func needle() {}\nsrc/main.go:3:func main() { needle() }\n" {
 		t.Errorf("a regular expression with a glob: %q", text)
 	}
-	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "needle", "glob": "src/lib/*"}); text != "src/lib/needle.go:3:// needle is a needle.\nsrc/lib/needle.go:4:func needle() {}\n" {
+	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "needle", "glob": "src/lib/*"}); text != below(root, "src/lib/needle.go:3:// needle is a needle.\nsrc/lib/needle.go:4:func needle() {}\n") {
 		t.Errorf("a glob with a path: %q", text)
 	}
 	// An invalid expression is searched as literal text.
-	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "a(b"}); text != "src/notes.txt:2:a(b literal\n" {
+	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "a(b"}); text != below(root, "src/notes.txt:2:a(b literal\n") {
 		t.Errorf("a literal: %q", text)
 	}
 	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "absent words"}); text != "[no line matches]" {
@@ -322,38 +331,98 @@ func TestSearchInFilesKeepsToItsLimit(t *testing.T) {
 	if len(lines) != MaxMatches+1 || lines[MaxMatches] != fmt.Sprintf("[cut at %d lines: give a narrower pattern, path or glob]", MaxMatches) {
 		t.Fatalf("%d lines, the last %q", len(lines), lines[len(lines)-1])
 	}
-	if want := "many.txt:1:" + string([]rune("hit " + long)[:MaxMatchText]) + "…"; lines[0] != want {
+	if want := root + "/many.txt:1:" + string([]rune("hit " + long)[:MaxMatchText]) + "…"; lines[0] != want {
 		t.Errorf("the first line has %d characters", len(lines[0]))
 	}
 }
 
-func TestEveryToolReturnsAnErrorForAPathOutsideTheCopy(t *testing.T) {
+func TestEveryToolReturnsAnErrorForAPathOutsideTheFolders(t *testing.T) {
 	root := copyRoot(t)
-	paths := map[string]string{
-		"/etc/passwd":               "is absolute",
-		"../outside/secret.txt":     "leaves the root through ..",
-		"src/../../outside":         "leaves the root through ..",
-		"..":                        "leaves the root through ..",
-		"secret-link":               "goes through a link that points out of the root",
-		"up-link":                   "goes through a link that points out of the root",
-		"src/folder-out":            "goes through a link that points out of the root",
-		"src/folder-out/secret.txt": "goes through a link that points out of the root",
-		"src/\x00x":                 "has a NUL",
-	}
-	for p, want := range paths {
+	for _, c := range []struct{ path, want string }{
+		{"/etc/passwd", "is outside"},
+		{"../outside/secret.txt", "is outside"},
+		{"src/../../outside", "is outside"},
+		{"..", "is outside"},
+		{"secret-link", "goes through a link that points out of its folder"},
+		{"up-link", "goes through a link that points out of its folder"},
+		{"src/folder-out", "goes through a link that points out of its folder"},
+		{"src/folder-out/secret.txt", "goes through a link that points out of its folder"},
+		{"src/\x00x", "has a NUL"},
+	} {
 		for _, tool := range ToolNames {
-			args := map[string]any{"path": p}
+			args := map[string]any{"path": c.path}
 			if tool == SearchInFiles {
 				args["pattern"] = "needle"
 			}
 			text, bad := call(t, root, tool, args)
-			if !bad || !strings.HasPrefix(text, "Give a path relative to the copy's root, inside it.\n") || !strings.HasSuffix(text, want+".") {
-				t.Errorf("%s %q: %v %q", tool, p, bad, text)
+			if !bad || !strings.HasPrefix(text, "Give a") || !strings.Contains(text, c.want) {
+				t.Errorf("%s %q: %v %q", tool, c.path, bad, text)
 			}
-			if strings.Contains(text, "secret") && strings.Contains(text, "needle in") {
-				t.Errorf("%s %q returned the secret: %q", tool, p, text)
+			if strings.Contains(text, "needle in") {
+				t.Errorf("%s %q returned the secret: %q", tool, c.path, text)
 			}
 		}
+	}
+}
+
+// TestSeveralFolders: the server reads each folder that it is given, one that is made after
+// its start too, and nothing beside them. A folder in another one is searched once.
+func TestSeveralFolders(t *testing.T) {
+	root := copyRoot(t)
+	base := filepath.Dir(root)
+	folders := []string{root, filepath.Join(root, "src"), filepath.Join(base, "later"), root}
+	ask := func(name, args string) string {
+		var out bytes.Buffer
+		message := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+		if err := Serve(folders, nil, strings.NewReader(message+"\n"), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	later := fmt.Sprintf(`{"path":%q}`, base+"/later/a.md")
+	if text := ask("read_file", later); !strings.Contains(text, "is missing") {
+		t.Errorf("a folder that is not there: %s", text)
+	}
+	if text := ask("search_in_files", `{"pattern":"func main"}`); strings.Count(text, "main.go") != 1 {
+		t.Errorf("a search with a folder that is not there: %s", text)
+	}
+	if err := os.Mkdir(filepath.Join(base, "later"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "later", "a.md"), []byte("func main later\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if text := ask("read_file", later); !strings.Contains(text, "func main later") {
+		t.Errorf("a folder made after the start: %s", text)
+	}
+	if text := ask("search_in_files", `{"pattern":"func main"}`); !strings.Contains(text, "main.go") || !strings.Contains(text, "later/a.md") {
+		t.Errorf("a search of every folder: %s", text)
+	}
+	if text := ask("read_file", `{"path":"README.md"}`); !strings.Contains(text, "is relative") {
+		t.Errorf("a relative path: %s", text)
+	}
+}
+
+// TestFilesOfSecretsAreLeftOut: a read, a read through a link and a search pass over a file
+// whose name is left out.
+func TestFilesOfSecretsAreLeftOut(t *testing.T) {
+	root := copyRoot(t)
+	if err := os.WriteFile(filepath.Join(root, "src", ".env.local"), []byte("KEY=needle-secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".env.local", filepath.Join(root, "src", "settings.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"src/.env.local", "src/settings.txt", "src/lib/../.env.local"} {
+		if text, bad := call(t, root, "read_file", map[string]any{"path": p}); !bad || !strings.HasPrefix(text, "Leave this file out") {
+			t.Errorf("read %s: %q", p, text)
+		}
+		if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "KEY", "path": p}); strings.Contains(text, "needle-secret") {
+			t.Errorf("search %s: %q", p, text)
+		}
+	}
+	if text, _ := call(t, root, "search_in_files", map[string]any{"pattern": "needle-secret"}); text != "[no line matches]" {
+		t.Errorf("a search: %q", text)
 	}
 }
 
@@ -415,41 +484,7 @@ func TestRequestsOfTheWrongForm(t *testing.T) {
 	if err == nil || len(responses) != 1 || responses[0].Error == nil || responses[0].Error.Code != -32700 {
 		t.Errorf("a message that is no JSON: %v, %+v", err, responses)
 	}
-	if _, err := serve(t, filepath.Join(root, "README.md")); err == nil || !strings.HasPrefix(err.Error(), "Give qory review-files the folder of the reviewer's copy.\n") {
-		t.Errorf("a root that is a file: %v", err)
-	}
-}
-
-func TestCodexConfigEnablesTheThreeTools(t *testing.T) {
-	text, err := CodexConfig("/qory/qory", "/review/commit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(text, "[mcp_servers.qory_review]\n") {
-		t.Errorf("the table starts %q", text)
-	}
-	var doc struct {
-		MCPServers map[string]struct {
-			Command      string   `toml:"command"`
-			Args         []string `toml:"args"`
-			EnabledTools []string `toml:"enabled_tools"`
-		} `toml:"mcp_servers"`
-	}
-	meta, err := toml.Decode(text, &doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(meta.Undecoded()) != 0 {
-		t.Errorf("the table has the keys %v too", meta.Undecoded())
-	}
-	server, ok := doc.MCPServers["qory_review"]
-	if !ok || len(doc.MCPServers) != 1 {
-		t.Fatalf("the servers are %v", doc.MCPServers)
-	}
-	if server.Command != "/qory/qory" || !slices.Equal(server.Args, []string{"review-files", "/review/commit"}) {
-		t.Errorf("the server starts %s %v", server.Command, server.Args)
-	}
-	if !slices.Equal(server.EnabledTools, []string{"read_file", "list_directory", "search_in_files"}) {
-		t.Errorf("enabled_tools is %v", server.EnabledTools)
+	if _, err := serve(t, "copy"); err == nil || !strings.HasPrefix(err.Error(), "Give qory review-files absolute folders.\n") {
+		t.Errorf("a relative folder: %v", err)
 	}
 }
