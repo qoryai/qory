@@ -1,6 +1,7 @@
 package cmd_test
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -323,9 +324,14 @@ func TestARunCodeStartsTheHelloExampleOnEachRuntime(t *testing.T) {
 // checks the mounts, the mount at /etc/codex among them, and starts the agent's
 // container, which binds the folder etc-codex of the run's codex-fixed read-only at
 // /etc/codex, which hides any folder the image has there. While the session runs, the
-// folder has mode 0755 and contains hooks.json alone, mode 0644.
+// folder has mode 0755 and contains hooks.json alone, mode 0644. Over that hooks.json, the
+// container binds Forager's, with the harness's hook as qory wrote it, then Forager's.
 func TestForagerBindsQorysFolderOverEtcCodex(t *testing.T) {
-	exportingCheckout(t, fakeRuntime(t))
+	root, _ := exportingCheckout(t, fakeRuntime(t))
+	writeFile(t, filepath.Join(root, "modules", "core", "settings", "codex", "hooks.json"), `{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "exit 2"}]}]}}`)
+	if out, err := run(t, "harness", "compose", "--no-links"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	log := walledForager(t)
 	t.Setenv("QORY_RUN_KEY", "")
 	var modes map[string]os.FileMode
@@ -359,6 +365,28 @@ func TestForagerBindsQorysFolderOverEtcCodex(t *testing.T) {
 	}
 	if modes["etc-codex"] != 0o755|os.ModeDir || modes["hooks.json"] != 0o644 || !slices.Equal(names, []string{"hooks.json"}) {
 		t.Errorf("the bound folder: modes %v, entries %q", modes, names)
+	}
+	bind = regexp.MustCompile(`--mount type=bind,src=(\S+),dst=/etc/codex/hooks.json,readonly( |$)`).FindStringSubmatch(string(data))
+	if bind == nil {
+		t.Fatalf("no read-only bind of Forager's hooks.json:\n%s", data)
+	}
+	var merged struct {
+		Hooks map[string][]struct{ Hooks []struct{ Command string } }
+	}
+	if data, err = os.ReadFile(bind[1]); err == nil {
+		err = json.Unmarshal(data, &merged)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	for _, group := range merged.Hooks["PreToolUse"] {
+		for _, h := range group.Hooks {
+			commands = append(commands, h.Command)
+		}
+	}
+	if len(commands) != 2 || commands[0] != "exit 2" || !strings.Contains(commands[1], "forward") {
+		t.Errorf("the PreToolUse hooks %q, want the harness's, then Forager's", commands)
 	}
 }
 

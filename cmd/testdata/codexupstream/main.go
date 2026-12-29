@@ -20,6 +20,10 @@
 // with "__SESSION__" and no such tool output gets status 400, which ends the Codex run.
 // QORY_TEST_UPSTREAM_AGENT_SCRIPT is such a list for the requests of an agent that the
 // session starts, whose lines in the file have agent true.
+//
+// QORY_TEST_UPSTREAM_SOCKET is a path at which the stub also listens on a Unix socket, in
+// place of the socket of a run. It appends the lines of one connection after the other to
+// /tmp/records.jsonl.
 package main
 
 import (
@@ -48,6 +52,9 @@ import (
 
 // logFile is the file the stub appends each request to.
 const logFile = "/tmp/upstream.jsonl"
+
+// recordFile is the file with the lines that the stub got at its socket.
+const recordFile = "/tmp/records.jsonl"
 
 // entry is one request as the stub logs it.
 type entry struct {
@@ -143,7 +150,11 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, `{"error":{"message":"stub: step %d needs a session ID, and no tool output has one","type":"invalid_request_error"}}`, n)
 				return
 			}
-			answerStep(w, *next, n, session)
+			id := fmt.Sprint(n)
+			if e.Agent {
+				id = "agent_" + id
+			}
+			answerStep(w, *next, id, session)
 			return
 		}
 		answer(w)
@@ -201,9 +212,8 @@ func needsSession(st step) bool {
 }
 
 // answerStep streams a response of the Responses API with the one output item of st,
-// the script's step number n, with each argument "__SESSION__" replaced by session.
-func answerStep(w http.ResponseWriter, st step, n int, session string) {
-	id := fmt.Sprint(n)
+// whose ids end with id, with each argument "__SESSION__" replaced by session.
+func answerStep(w http.ResponseWriter, st step, id, session string) {
 	var item map[string]any
 	switch {
 	case st.Call != "":
@@ -278,6 +288,30 @@ func leaf() (*tls.Certificate, error) {
 	return &tls.Certificate{Certificate: [][]byte{der, ca.Raw}, PrivateKey: key}, nil
 }
 
+// record listens at the Unix socket path and appends what each connection sends to
+// [recordFile].
+func record(path string) error {
+	f, err := os.Create(recordFile)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(f, conn)
+			_ = conn.Close()
+		}
+	}()
+	return nil
+}
+
 func main() {
 	s := &stub{}
 	for name, script := range map[string]*[]step{"QORY_TEST_UPSTREAM_SCRIPT": &s.script, "QORY_TEST_UPSTREAM_AGENT_SCRIPT": &s.agent} {
@@ -286,6 +320,12 @@ func main() {
 				fmt.Fprintln(os.Stderr, "upstream: the script:", err)
 				os.Exit(1)
 			}
+		}
+	}
+	if path := os.Getenv("QORY_TEST_UPSTREAM_SOCKET"); path != "" {
+		if err := record(path); err != nil {
+			fmt.Fprintln(os.Stderr, "upstream:", err)
+			os.Exit(1)
 		}
 	}
 	var ln net.Listener

@@ -295,7 +295,7 @@ const textHookKind = "Write each PreToolUse hook of the harness as a command.\n 
 // keepInput makes each PreToolUse hook of hooks, a hooks.json, one that changes no input of
 // a call: Codex runs the hooks of a call side by side, so the guard would have checked
 // another input than the one that runs. A hook whose output has updatedInput refuses the
-// call instead. No command of a hook runs in a test run, see [codex.Prove].
+// call instead. No command of a harness's hook runs in a test run, see [codex.Prove].
 func keepInput(hooks []byte) ([]byte, error) {
 	var file struct {
 		Hooks map[string][]map[string]any `json:"hooks"`

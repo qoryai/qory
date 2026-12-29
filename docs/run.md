@@ -7913,6 +7913,13 @@ user, so the container can show them with an owner other than root. The bind is 
 so a write, a rename or a replacement of `hooks.json` fails, and so does a new file in the
 folder.
 
+Over that `hooks.json`, Forager binds a read-only copy, in which its hooks follow the
+harness's. Forager's record the prompt, each tool call and each subagent in `events.jsonl`.
+Codex runs no hook for a failure: a shell command that failed has the same events as one that
+succeeded. A call that a hook refused, a failed call of another tool, and a command that
+outlived its turn have a start and no end. The main agent's texts come from the output of
+`codex exec --json`. A Codex run without a wall has only those.
+
 A bind does not hide a link: Docker binds the folder at the link's target, so a link from
 `/etc/codex` to `/var/lib/qory-codex-home` would show the writable home there in place of qory's
 folder. Forager stops such a run before Codex starts. Before it starts the agent's container, it
@@ -9660,9 +9667,10 @@ working folder, with its files, flags and model, but with no key, no hook or ser
 harness, and a stand-in for the model inside `qory`. The stand-in makes Codex try what the
 limits are about: a shell command, a patch, the start of an agent, a call whose hook is killed,
 text for a running shell, a script that opens a file or a connection, and each other tool that
-Codex has. One agent does start, and tries a shell command and a patch. The session starts
-only when `qory` was asked about each call and no refused one had an effect. Otherwise, and
-when the test does not finish within 60 seconds, the error names the cause:
+Codex has. One agent does start, and tries a shell command and a patch. `events.jsonl` has none
+of these calls. The session starts only when `qory` was asked about each call and no refused
+one had an effect. Otherwise, and when the test does not finish within 60 seconds, the error
+names the cause:
 
 ```
 Pin a version of codex that qory can limit, or update qory.
