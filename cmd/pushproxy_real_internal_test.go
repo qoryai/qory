@@ -75,7 +75,7 @@ const narrowRunDocument = `{"version":1,"security_policy":{"version":1,"egress":
 // and a push credential, and a forge that is git over https. It calls
 // [foragerRun.HostProxy] and [foragerRun.PushProxy] itself and runs git through each, so
 // it tests those two wrappers and Forager's gateway, not the push step: the tests with a
-// fake run, such as TestThePushGoesThroughThePushProxy, cover which of the two [pushWork]
+// fake run, such as TestThePushGoesThroughThePushProxy, cover which of the two the step
 // calls. The git push through the run's proxy, which HostProxy reaches, fails and reaches
 // the forge with no push credential and as no push of the branch; the push through
 // PushProxy reaches the forge with the push credential and the branch is there.

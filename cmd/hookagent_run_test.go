@@ -48,6 +48,17 @@ func agentHookFiles(t *testing.T) map[string]string {
 	}
 }
 
+// firstWrites is [writesAndCommits] for the first join alone: a hook's session writes nothing.
+func firstWrites(t *testing.T) func(string) {
+	t.Helper()
+	writes, joins := writesAndCommits(t), 0
+	return func(dir string) {
+		if joins++; joins == 1 {
+			writes(dir)
+		}
+	}
+}
+
 // hookSessionReport is qory.hook_session.report of the inputs.json in the home of spec, ""
 // for a session that is no agent hook's.
 func hookSessionReport(t *testing.T, spec session.SessionSpec) string {
@@ -201,7 +212,7 @@ func TestAnAgentHookRunsOnCodex(t *testing.T) {
 		}
 		hooks = append(hooks, found)
 	}
-	r := p.run(t, writesAndCommits(t), numbered())
+	r := p.run(t, firstWrites(t), numbered())
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if len(joins.specs) != 2 || joins.reports[1] == "" {
 		t.Fatalf("%d joins with the reports %q, want session 1 and then the hook\n%s", len(joins.specs), joins.reports, r.out)
@@ -242,7 +253,7 @@ func TestAnAgentHookThatEndsTheRunEndsItWithNoPush(t *testing.T) {
 			p := newPushRepoWith(t, "write", agentHookFiles(t))
 			verdicts := verdictAPI(p)
 			joins := 0
-			r := p.run(t, writesAndCommits(t), func() (*session.Result, error) {
+			r := p.run(t, firstWrites(t), func() (*session.Result, error) {
 				joins++
 				if joins == 1 {
 					return &session.Result{State: event.StateSucceeded, Session: 1}, nil

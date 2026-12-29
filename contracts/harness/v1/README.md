@@ -947,7 +947,7 @@ code wrote the file, 1 to 64 characters: `core` for the core module's checks, an
 "The checks script exited 2: install the test runner in the stack's image.", "module":
 "core"}`. Its schema is [fault.schema.json](fault.schema.json). qory reads the file once the
 session ends, before the full suite and the hooks at the session's end. With the file there,
-qory posts no suite verdict, runs no hook at the session's end, stores no output, starts no
+qory runs no full suite, runs no hook at the session's end, stores no output, starts no
 later session of the run, and writes the module and the reason to the run's log and to
 qory's output. It pushes the session's commits with the same checks as after a session that
 timed out. The run closes `failed` with `harness_invalid` after a

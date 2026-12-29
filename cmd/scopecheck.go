@@ -144,6 +144,8 @@ func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.Work
 		}
 	}()
 	for _, r := range branch.Repositories {
+		// qory's merge of the base that no push carried yet is no commit of the session.
+		r = r.AtCheckout()
 		head := r.Head
 		if r.ReadOnly || head == "" || head == r.Commit {
 			continue

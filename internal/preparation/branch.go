@@ -274,6 +274,28 @@ type WorkRepository struct {
 	// [commitLeft]: "" for Commit. [CheckQory] sets it to qory's merge commit, which brought
 	// the target version's .qory to a branch that was behind, until a push moves Commit.
 	qoryAt string
+	// held is qory's merge commit of the base that the folder is at and that no push carried to
+	// the branch yet, "" for none, heldBase the base version that it merged, and pushedBase the
+	// folder's [WorkBranch.BaseIn] before the first such merge, zero for none.
+	held, heldBase string
+	pushedBase     BranchBase
+	// LandedBase is the base version of the last held merge that a push carried to the branch,
+	// "" for none. The caller clears it.
+	LandedBase string
+}
+
+// Held reports whether the folder is at a merge commit of the base that qory made and that no
+// push carried to the branch yet: a push pushes one with a session's commits, or once the tests
+// ran on it, see [PreparedPush.Push].
+func (r WorkRepository) Held() bool { return r.held != "" }
+
+// AtCheckout is r with the commit that a session's work starts at as its Commit: the held merge
+// commit, see [WorkRepository.Held], or r itself.
+func (r WorkRepository) AtCheckout() WorkRepository {
+	if r.held != "" {
+		r.Commit, r.qoryAt = r.held, ""
+	}
+	return r
 }
 
 // RefOf is the branch of r, a repository of b: [WorkRepository.Ref], or [WorkBranch.Ref].

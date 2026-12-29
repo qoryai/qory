@@ -48,12 +48,12 @@ func TestAReviewAfterASessionWithNoCommitStartsWithNoSuiteResult(t *testing.T) {
 	if len(joins) != 2 {
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
-	after := joins[0].spec.After
+	after := joins[0].after.Command
 	if len(after) != 10 || after[5] != p.first || after[6] != "" {
 		t.Errorf("session 1 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
-	if len(joins[1].spec.After) != 0 {
-		t.Errorf("the review session has the after step %q, want none", joins[1].spec.After)
+	if len(joins[1].after.Command) != 0 {
+		t.Errorf("the review session has the after step %q, want none", joins[1].after.Command)
 	}
 	seen := reviewSessionOf(t, joins, 1)
 	if seen.commit != p.first {
@@ -87,7 +87,7 @@ func TestASecondSessionWithNoCommitRunsNoSuiteAndKeepsTheFirstsRecord(t *testing
 	if len(joins) != 3 {
 		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
 	}
-	if after := joins[1].spec.After; head == "" || head == p.first || len(after) != 10 || after[5] != head || after[6] != head {
+	if after := joins[1].after.Command; head == "" || head == p.first || len(after) != 10 || after[5] != head || after[6] != head {
 		t.Errorf("session 2 has the after step %q, want the start and the tested commit %s", after, head)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-1.json"}) {
@@ -126,7 +126,7 @@ func TestAFirstRoundWithNoCommitDoesNotHoldBackTheNextRound(t *testing.T) {
 	if len(joins) != 3 {
 		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
 	}
-	if after := joins[1].spec.After; len(after) != 10 || after[5] != p.first || after[6] != "" {
+	if after := joins[1].after.Command; len(after) != 10 || after[5] != p.first || after[6] != "" {
 		t.Errorf("session 2 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-2.json"}) {
@@ -155,13 +155,13 @@ func TestARunThatStartsAtAnEarlierRunsCommitRunsNoSuiteWhenHeadDoesNotMove(t *te
 	suiteServed(t, p, nil)
 	old := p.earlierPush(t)
 	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
-	var spec session.SessionSpec
-	p.mountsOf = func(s session.SessionSpec) { spec = s }
+	var spec session.AfterSpec
+	suiteAfter(t, func() string { return p.h.runDir }, suiteEnd{exit: 1}, func(s session.AfterSpec) { spec = s })
 	p.noOutput = true
-	r := p.run(t, nil, suiteResultsIn(t, &spec, func() string { return p.h.runDir }))
+	r := p.run(t, nil, numbered())
 	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(spec.After) != 10 || spec.After[5] != old || spec.After[6] != "" {
-		t.Fatalf("the after step is %q, want the start commit %s and no tested commit\n%s", spec.After, old, r.out)
+	if len(spec.Command) != 10 || spec.Command[5] != old || spec.Command[6] != "" {
+		t.Fatalf("the after step is %q, want the start commit %s and no tested commit\n%s", spec.Command, old, r.out)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); len(got) != 0 {
 		t.Errorf("the suite result files are %v, want none", got)
@@ -174,16 +174,7 @@ func TestARunThatStartsAtAnEarlierRunsCommitRunsNoSuiteWhenHeadDoesNotMove(t *te
 // line, as after a fault file, and the review does not join.
 func TestASuiteThatDidNotStartEndsTheRunBeforeTheReview(t *testing.T) {
 	t.Cleanup(cmd.SetGOOS("linux"))
-	r, joins, _ := reviewRunWith(t, reviewCfg{writes: []int{}, result: func(func() string) func() (*session.Result, error) {
-		n := numbered()
-		return func() (*session.Result, error) {
-			res, err := n()
-			if res.Session == 1 {
-				res.After = &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: -1}
-			}
-			return res, err
-		}
-	}}, answerFor(2, "review-changes"))
+	r, joins, _ := reviewRunWith(t, reviewCfg{writes: []int{}, after: &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: -1}}, answerFor(2, "review-changes"))
 	if len(joins) != 1 {
 		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
 	}
@@ -204,7 +195,7 @@ func TestAFailedSessionWithNoCommitRunsNoSuiteAndGetsNoVerdictForIt(t *testing.T
 	if len(joins) == 0 {
 		t.Fatalf("no session joined\n%s", r.out)
 	}
-	if after := joins[0].spec.After; len(after) != 10 || after[5] != p.first || after[6] != "" {
+	if after := joins[0].after.Command; len(after) != 10 || after[5] != p.first || after[6] != "" {
 		t.Errorf("session 1 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); len(got) != 0 {
@@ -236,17 +227,13 @@ func TestASessionWithNoCommitAfterAMergeRunsTheSuiteOnTheMerge(t *testing.T) {
 	r, joins, p := reviewRunWith(t, reviewCfg{
 		writes: []int{1},
 		setup:  func(q *pushRepo) { p = q },
-		joined: func(session.SessionSpec) {
-			if joined++; joined == 2 {
-				moveMain(t, p, map[string]string{"base.txt": "base\n"})
-			}
-		},
-		next: func(q *pushRepo, n int) {
-			switch n {
+		joined: func(spec session.SessionSpec) {
+			switch joined++; joined {
 			case 2:
-				first = q.branchHead(t)
+				first = p.branchHead(t)
+				moveMain(t, p, map[string]string{"base.txt": "base\n"})
 			case 3:
-				merged = q.branchHead(t)
+				merged = gitHead(t, spec.Dir)
 			}
 		},
 	}, answerFor(2, "review-changes"), withSuite, answerFor(4, "review-changes"))
@@ -257,8 +244,8 @@ func TestASessionWithNoCommitAfterAMergeRunsTheSuiteOnTheMerge(t *testing.T) {
 	if first == "" || merged == "" || merged == first || len(parentsOf(t, p, merged)) != 2 {
 		t.Fatalf("session 1's commit %q, the commit after the merge %q\n%s", first, merged, r.out)
 	}
-	if s := joins[2].spec; len(s.After) != 10 || s.After[5] != first || s.After[6] != first || s.After[7] != merged || s.AfterResultExit != suite.ExitMergeRed {
-		t.Errorf("session 3 has the after step %.400q and AfterResultExit %d, want the start and the tested commit %s and the merge commit %s", s.After[3:], s.AfterResultExit, first, merged)
+	if s := joins[2].after; len(s.Command) != 10 || s.Command[5] != first || s.Command[6] != first || s.Command[7] != merged || s.ResultExit != suite.ExitMergeRed {
+		t.Errorf("session 3 has the after step %.400q and ResultExit %d, want the start and the tested commit %s and the merge commit %s", s.Command[3:], s.ResultExit, first, merged)
 	}
 	file, err := os.ReadFile(filepath.Join(p.h.runDir, "review", "suite-3.json"))
 	if err != nil || !strings.Contains(string(file), "qory-suite-head "+merged) || !strings.Contains(string(file), `"exit":1`) {
@@ -271,8 +258,8 @@ func TestASessionWithNoCommitAfterAMergeRunsTheSuiteOnTheMerge(t *testing.T) {
 }
 
 // TestASessionWithNoCommitAfterThePushStepsMergeEndsItsAfterStepSucceeded is a write run
-// whose session 1 commits while the base moves, so the push step after it merges the base,
-// and whose session 2 makes no commit. Session 2's red suite runs on qory's merge commit,
+// whose session 1 runs no suite and commits while the base moves, so qory merges the base after
+// it, and whose session 2 makes no commit. Session 2's red suite runs on qory's merge commit,
 // exits suite.ExitMergeRed, and ends its after step succeeded, and qory keeps the suite red.
 func TestASessionWithNoCommitAfterThePushStepsMergeEndsItsAfterStepSucceeded(t *testing.T) {
 	var p *pushRepo
@@ -280,8 +267,9 @@ func TestASessionWithNoCommitAfterThePushStepsMergeEndsItsAfterStepSucceeded(t *
 	joined := 0
 	withSuite := strings.Replace(answerFor(2, "hello"), `"full_suite":false`, `"full_suite":true`, 1)
 	r, joins, p := reviewRunWith(t, reviewCfg{
-		writes: []int{1},
-		setup:  func(q *pushRepo) { p = q },
+		writes:  []int{1},
+		noSuite: true,
+		setup:   func(q *pushRepo) { p = q },
 		joined: func(session.SessionSpec) {
 			if joined++; joined == 1 {
 				moveMain(t, p, map[string]string{"base.txt": "base\n"})
@@ -300,40 +288,14 @@ func TestASessionWithNoCommitAfterThePushStepsMergeEndsItsAfterStepSucceeded(t *
 	if merged == "" || len(parentsOf(t, p, merged)) != 2 {
 		t.Fatalf("the commit after the push step %q is no merge\n%s", merged, r.out)
 	}
-	if s := joins[1].spec; len(s.After) != 10 || s.After[7] != merged || s.AfterResultExit != suite.ExitMergeRed {
-		t.Errorf("session 2 has the merge commit %q and AfterResultExit %d, want %s and %d", s.After[7], s.AfterResultExit, merged, suite.ExitMergeRed)
+	if s := joins[1].after; len(s.Command) != 10 || s.Command[7] != merged || s.ResultExit != suite.ExitMergeRed {
+		t.Errorf("session 2 has the merge commit %q and ResultExit %d, want %s and %d", s.Command[7], s.ResultExit, merged, suite.ExitMergeRed)
 	}
 	file, err := os.ReadFile(filepath.Join(p.h.runDir, "review", "suite-2.json"))
 	if err != nil || !strings.Contains(string(file), "qory-suite-head "+merged) || !strings.Contains(string(file), `"exit":1`) {
 		t.Errorf("session 2's suite result file is %q (%v), want a red suite on %s", file, err, merged)
 	}
 	wants(t, r.out, "The checks ran on the merge of main, because the session made no commit: some failed.")
-}
-
-// TestAReviewAfterChangesLeftBySessionWithNoCommitStopsWithTheirText is a write run whose
-// session 1 makes no commit and leaves a file uncommitted: its after step runs no suite, the
-// push step commits the file on top of the start commit, and the review join stops with the
-// text of changes left, with that start commit on line 2.
-func TestAReviewAfterChangesLeftBySessionWithNoCommitStopsWithTheirText(t *testing.T) {
-	joined := 0
-	r, joins, p := reviewRunWith(t, reviewCfg{
-		writes: []int{},
-		joined: func(spec session.SessionSpec) {
-			if joined++; joined == 1 {
-				writeFile(t, filepath.Join(spec.Dir, "left.txt"), "left\n")
-			}
-		},
-	}, answerFor(2, "review-changes"))
-	if len(joins) != 1 {
-		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
-	}
-	r.wantsClose(t, event.StateFailed, 1)
-	head := p.branchHead(t)
-	want := "The agent left changes uncommitted,\n  so the suite did not run on the pushed commit and the review did not start\n" +
-		"  The push committed them as " + head + " on top of " + p.first + ", the commit the session started from; the code is used"
-	if r.err == nil || r.err.Error() != want {
-		t.Errorf("the error is %v, want %q\n%s", r.err, want, r.out)
-	}
 }
 
 // TestAFolderWithNoNewCommitRunsNoSuiteAndItsReviewReadsNone is a write run on the change
@@ -397,7 +359,7 @@ func withSetsid(t *testing.T) {
 }
 
 // TestASessionWithNoCommitAfterAReadingSessionRunsTheSuiteOnTheMergeBeforeIt is a write run
-// whose session 1 commits while the base moves, so the push step after it merges the base.
+// whose session 1 runs no suite and commits while the base moves, so qory merges the base after it.
 // Session 2 is a reading session, and session 3 makes no commit. Session 3 starts from session
 // 1's commit, as it does with no session between them, so its suite runs on qory's merge
 // commit, and the review in session 4 reads that result.
@@ -407,8 +369,9 @@ func TestASessionWithNoCommitAfterAReadingSessionRunsTheSuiteOnTheMergeBeforeIt(
 	joined := 0
 	withSuite := strings.Replace(answerFor(3, "hello"), `"full_suite":false`, `"full_suite":true`, 1)
 	r, joins, p := reviewRunWith(t, reviewCfg{
-		writes: []int{1},
-		setup:  func(q *pushRepo) { p = q },
+		writes:  []int{1},
+		noSuite: true,
+		setup:   func(q *pushRepo) { p = q },
 		joined: func(session.SessionSpec) {
 			if joined++; joined == 1 {
 				moveMain(t, p, map[string]string{"base.txt": "base\n"})
@@ -428,8 +391,8 @@ func TestASessionWithNoCommitAfterAReadingSessionRunsTheSuiteOnTheMergeBeforeIt(
 	if merged == "" || len(parents) != 2 {
 		t.Fatalf("the commit after the push step %q is no merge\n%s", merged, r.out)
 	}
-	if s := joins[2].spec; len(s.After) != 10 || s.After[5] != parents[0] || s.After[7] != merged || s.AfterResultExit != suite.ExitMergeRed {
-		t.Errorf("session 3 has the after step %.400q and AfterResultExit %d, want the start commit %s and the merge commit %s", s.After, s.AfterResultExit, parents[0], merged)
+	if s := joins[2].after; len(s.Command) != 10 || s.Command[5] != parents[0] || s.Command[7] != merged || s.ResultExit != suite.ExitMergeRed {
+		t.Errorf("session 3 has the after step %.400q and ResultExit %d, want the start commit %s and the merge commit %s", s.Command, s.ResultExit, parents[0], merged)
 	}
 	wants(t, r.out, "The checks ran on the merge of main, because the session made no commit: some failed.")
 	if seen := reviewSessionOf(t, joins, 3); seen.commit != merged || !seen.hasSuite || !strings.Contains(seen.suite, "qory-suite-head "+merged) {

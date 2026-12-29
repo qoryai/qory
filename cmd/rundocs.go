@@ -147,6 +147,9 @@ type codeRun struct {
 	shared bool
 	// baseHeld is the documents' base_held: qory makes no merge of the base before session 1.
 	baseHeld bool
+	// unfinishedHeld is the documents' unfinished_held: qory pushes no unfinished work, see
+	// [sessionPush.unfinishedHeld].
+	unfinishedHeld bool
 	// modelCredential is the model key the session joins with, the
 	// model_provider_credential_name of a later session's next-session answer; "" for the
 	// run's default model provider credential, as session 1 has.
@@ -298,7 +301,7 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 	}
 	listed, entries, reads, refused := changeRequestFolders(doc)
 	target.Reads, target.Listed = reads, listed
-	r := &codeRun{refused: refused, targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access, sessionAccess: doc.SessionAccess}
+	r := &codeRun{refused: refused, targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, unfinishedHeld: doc.UnfinishedHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access, sessionAccess: doc.SessionAccess}
 	if doc.Subject != nil {
 		r.subjectKind = doc.Subject.Kind
 	}
@@ -1183,8 +1186,8 @@ func runtimeLimitsIn(list func() ([]foragerRuntime, error), d time.Duration, run
 
 // inputCommit is one entry of [qoryInputs.StartCommits]: the repository's folder, as an
 // absolute path that the session sees ([insideInputs]), its
-// [preparation.WorkRepository.Commit], and ReadOnly for a read target,
-// which the run does not push; an entry of any other repository has no member read_only.
+// commit at the session's start, see [preparation.WorkRepository.AtCheckout], and ReadOnly for a
+// read target, which the run does not push; an entry of any other repository has no member read_only.
 type inputCommit struct {
 	Path     string `json:"path"`
 	Commit   string `json:"commit"`
@@ -1225,6 +1228,7 @@ func startCommits(branch *preparation.WorkBranch, cwd string) []inputCommit {
 	}
 	out := []inputCommit{}
 	for _, r := range branch.Repositories {
+		r = r.AtCheckout()
 		out = append(out, inputCommit{Path: filepath.Join(cwd, filepath.FromSlash(r.Dir)), Commit: r.Commit, ReadOnly: r.ReadOnly})
 	}
 	return out

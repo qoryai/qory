@@ -676,36 +676,31 @@ func suiteServed(t *testing.T, p *pushRepo, hang func(n int) bool) (order func()
 	}
 }
 
-// suiteResults is the result of each join of a run, numbered by the gateway from 1, whose
-// session that has an after step runs it with a red suite, as Forager's after step does.
-// spec is the spec of the session that joins, which [pushRepo.mountsOf] sets.
-func suiteResults(t *testing.T, spec *session.SessionSpec) func() (*session.Result, error) {
-	return suiteResultsIn(t, spec, nil)
+// suiteResults makes the after step of each run a red suite, see [suiteAfter], and returns the
+// result of each join, numbered by the gateway from 1.
+func suiteResults(t *testing.T) func() (*session.Result, error) {
+	suiteAfter(t, nil, suiteEnd{exit: 1}, nil)
+	return numbered()
 }
 
-// suiteResultsIn is suiteResults for a run whose events file is in the folder runDir
-// returns, which the loop reads the output of each after step from: each after step gets
-// a step number that no other has, and its output is appended to the events.
-func suiteResultsIn(t *testing.T, spec *session.SessionSpec, runDir func() string) func() (*session.Result, error) {
-	return suiteResultsEnding(t, spec, runDir, suiteEnd{exit: 1})
-}
-
-// suiteResultsEnding is suiteResultsIn for a suite that ends as end.
-func suiteResultsEnding(t *testing.T, spec *session.SessionSpec, runDir func() string, end suiteEnd) func() (*session.Result, error) {
-	n := numbered()
-	step := 1
-	return func() (*session.Result, error) {
-		res, err := n()
-		if len(spec.After) > 0 {
-			step++
-			var out []byte
-			res.After, out = runAfterStep(t, *spec, end, step)
-			if runDir != nil {
-				appendAfterEvents(t, runDir(), step, out)
-			}
+// suiteAfter runs each after step of the runs of t as Forager does, with a suite that ends as
+// end, and calls seen, when set, with its spec first. Each step has a number that no other has.
+// Its output is appended to the events in the folder that runDir returns, which qory reads it
+// from; nil for none.
+func suiteAfter(t *testing.T, runDir func() string, end suiteEnd, seen func(session.AfterSpec)) {
+	t.Helper()
+	step := 100
+	t.Cleanup(cmd.SetRunAfter(func(_ context.Context, spec session.AfterSpec) (*session.AfterResult, error) {
+		if seen != nil {
+			seen(spec)
 		}
-		return res, err
-	}
+		step++
+		res, out := runAfterStep(t, spec, end, step)
+		if runDir != nil {
+			appendAfterEvents(t, runDir(), step, out)
+		}
+		return res, nil
+	}))
 }
 
 // fullSuiteAnswer is laterAnswer with full_suite true in type_settings.
@@ -720,24 +715,20 @@ func fullSuiteAnswer(n int, minutes int) string {
 func TestASessionsSuiteIsPostedBeforeTheNextSessionRequest(t *testing.T) {
 	p, requests := sharedPushRepo(t, fullSuiteAnswer(2, 30))
 	order := suiteServed(t, p, nil)
-	var spec session.SessionSpec
-	var afters []bool
-	p.mountsOf = func(s session.SessionSpec) {
-		spec = s
-		afters = append(afters, len(s.After) > 0)
-	}
 	joins := 0
+	var afters []int
+	suiteAfter(t, nil, suiteEnd{exit: 1}, func(session.AfterSpec) { afters = append(afters, joins) })
 	r := p.run(t, func(d string) {
 		joins++
 		writeFile(t, filepath.Join(d, "file-"+strconv.Itoa(joins)+".txt"), "text\n")
 		commitAll(t, d, "Add file "+strconv.Itoa(joins))
-	}, suiteResults(t, &spec))
+	}, numbered())
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if joins != 2 || requests() != 2 {
 		t.Fatalf("%d joins and %d next-session requests, want 2 and 2\n%s", joins, requests(), r.out)
 	}
-	if !slices.Equal(afters, []bool{false, true}) {
-		t.Errorf("the sessions have an after step: %v, want only session 2", afters)
+	if !slices.Equal(afters, []int{2}) {
+		t.Errorf("the suite ran after the sessions %v, want session 2 alone", afters)
 	}
 	if got, want := order(), []string{"next", "verdict", "next"}; !slices.Equal(got, want) {
 		t.Errorf("the requests arrived in the order %q, want %q", got, want)
@@ -773,11 +764,9 @@ func TestEachSessionEndsAtItsTimeLimit(t *testing.T) {
 					}
 				}(p.api.post)
 			}
-			var spec session.SessionSpec
 			var limits []time.Duration
 			var second time.Time
 			p.mountsOf = func(s session.SessionSpec) {
-				spec = s
 				limits = append(limits, s.Timeout)
 				second = time.Now()
 			}
@@ -786,7 +775,7 @@ func TestEachSessionEndsAtItsTimeLimit(t *testing.T) {
 				joins++
 				writeFile(t, filepath.Join(d, "file-"+strconv.Itoa(joins)+".txt"), "text\n")
 				commitAll(t, d, "Add file "+strconv.Itoa(joins))
-			}, suiteResults(t, &spec))
+			}, suiteResults(t))
 			took := time.Since(second)
 			if joins != 2 || len(limits) != 2 {
 				t.Fatalf("%d joins, want 2\n%s", joins, r.out)

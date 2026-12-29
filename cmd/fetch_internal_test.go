@@ -33,11 +33,11 @@ func TestTheSuiteRunsTheFetchCommandsBetweenInstallAndTest(t *testing.T) {
 				commands: commands, fetch: c.fetch,
 				run: apiRun{api: newFakeAPI(t), dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
-			if r == nil || len(spec.After) < 5 {
-				t.Fatalf("suite %v, After %q", r, spec.After)
+			if r == nil || len(r.command) < 5 {
+				t.Fatalf("suite %+v, want a command", r)
 			}
 			dir := t.TempDir()
-			sh := exec.Command("/bin/sh", "-c", spec.After[4])
+			sh := exec.Command("/bin/sh", "-c", r.command[4])
 			sh.Dir = dir
 			code := 0
 			var exited *exec.ExitError

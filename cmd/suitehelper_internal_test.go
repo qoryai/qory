@@ -1150,8 +1150,8 @@ func TestTheSuiteCapIsTheTimeLimitOfTheAfterStep(t *testing.T) {
 			if r == nil {
 				t.Fatalf("no suite: %q", said)
 			}
-			if spec.AfterTimeout != c.want {
-				t.Errorf("AfterTimeout = %v, want %v", spec.AfterTimeout, c.want)
+			if r.limit != c.want {
+				t.Errorf("AfterTimeout = %v, want %v", r.limit, c.want)
 			}
 		})
 	}
@@ -1211,15 +1211,15 @@ func TestOpenSuitesSetsTheAfterStepOnlyWhereTheSessionRunsTheSuite(t *testing.T)
 				run:      apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: c.walled, readOnly: c.readOnly, fullSuite: c.fullSuite,
 				said: func(l string) { said = append(said, l) },
 			})
-			if (r != nil) != (c.wantAfter != "" || c.fault) || (len(spec.After) > 0) != (c.wantAfter != "") || (r != nil && r.fault != nil) != c.fault {
-				t.Fatalf("suite %v, After %q, want After %q and fault %v", r != nil, spec.After, c.wantAfter, c.fault)
+			if (r != nil) != (c.wantAfter != "" || c.fault) || (r != nil && len(r.command) > 0) != (c.wantAfter != "") || (r != nil && r.fault != nil) != c.fault {
+				t.Fatalf("suite %+v, want the command %q and fault %v", r, c.wantAfter, c.fault)
 			}
 			if c.line == "" && len(said) != 0 || c.line != "" && (len(said) != 1 || !strings.HasPrefix(said[0], c.line)) {
 				t.Errorf("lines %q, want one that starts %q", said, c.line)
 			}
 			if c.wantAfter != "" {
-				if spec.After[4] != c.wantAfter || len(spec.After[5]) != 40 {
-					t.Errorf("After = %q", spec.After)
+				if r.command[4] != c.wantAfter || len(r.command[5]) != 40 {
+					t.Errorf("After = %q", r.command)
 				}
 			}
 			if api.indexCalls != 0 {
@@ -1254,8 +1254,8 @@ func TestTheTestedCommitIsTheMarkerCommitOfALastSuiteWithAResultFile(t *testing.
 				commands: testCommands, last: c.last,
 				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
-			if r == nil || len(spec.After) != 10 || spec.After[6] != c.want || len(spec.After[5]) != 40 {
-				t.Errorf("suite %v, After %q, want the tested commit %q after the start commit", r, spec.After, c.want)
+			if r == nil || len(r.command) != 10 || r.command[6] != c.want || len(r.command[5]) != 40 {
+				t.Errorf("suite %+v, want the tested commit %q after the start commit", r, c.want)
 			}
 		})
 	}

@@ -125,9 +125,10 @@ func TestAReadSessionWithNoReviewGroupReadsTheCheckoutBetweenTwoWriteSessions(t 
 	wantsWriting(t, 1, joins[0], p.h.dir)
 	wantsReading(t, 2, joins[1], p.h.dir)
 	wantsWriting(t, 3, joins[2], p.h.dir)
-	// Session 1's push step removed the setup container, and the steps before session 2 once more.
-	if joins[1].removed != 2 {
-		t.Errorf("RemoveSetup had been called %d times when session 2 joined, want 2", joins[1].removed)
+	// Session 1's push step removed the setup container, and its suite and the steps before
+	// session 2 once more each.
+	if joins[1].removed != 3 {
+		t.Errorf("RemoveSetup had been called %d times when session 2 joined, want 3", joins[1].removed)
 	}
 	if before != after || before.head == "" || before.posts != 1 {
 		t.Errorf("the forge has %+v before session 2 ends and %+v after, want session 1's push alone", before, after)
@@ -265,11 +266,11 @@ func TestAReadingSessionLeavesTheLevelToTheFirstSessionAbove(t *testing.T) {
 	}
 }
 
-// TestAMergeAfterAReadingSessionPushesQorysMergeCommitAlone is a run of three sessions whose
-// base moves while session 2, a reading session, runs: after it, qory merges the base and
-// pushes the merge commit, whose parents are session 1's commit and the base's head. With
-// base_held in the answer that starts session 2, no merge follows it.
-func TestAMergeAfterAReadingSessionPushesQorysMergeCommitAlone(t *testing.T) {
+// TestAMergeAfterAReadingSessionWaitsForTheNextPush is a run of three sessions whose base moves
+// while session 2, a reading session, runs: after it, qory merges the base and pushes nothing.
+// Session 3's push carries out the merge commit, whose parents are session 1's commit and the
+// base's head. With base_held in the answer that starts session 2, no merge follows it.
+func TestAMergeAfterAReadingSessionWaitsForTheNextPush(t *testing.T) {
 	for _, holds := range []bool{false, true} {
 		t.Run(map[bool]string{false: "merges", true: "base_held"}[holds], func(t *testing.T) {
 			var base, first, after string
@@ -294,14 +295,15 @@ func TestAMergeAfterAReadingSessionPushesQorysMergeCommitAlone(t *testing.T) {
 				},
 			}, second, answerFor(3, "hello"))
 			r.wantsClose(t, event.StateSucceeded, 0)
+			if after != first {
+				t.Errorf("the branch is at %s when session 3 runs, want session 1's %s", after, first)
+			}
 			if holds {
-				if after != first {
-					t.Errorf("the branch is at %s when session 3 runs, want session 1's %s", after, first)
-				}
 				return
 			}
-			if parents := parentsOf(t, p, after); len(parents) != 2 || parents[0] != first || parents[1] != base {
-				t.Errorf("the branch's head %s has the parents %v when session 3 runs, want %s and %s", after, parents, first, base)
+			merge := strings.TrimSpace(proxygittest.Git(t, p.bare, "rev-list", "--merges", "-n", "1", p.branchHead(t)))
+			if parents := parentsOf(t, p, merge); len(parents) != 2 || parents[0] != first || parents[1] != base {
+				t.Errorf("the merge commit %q has the parents %v, want %s and %s", merge, parents, first, base)
 			}
 		})
 	}
@@ -347,7 +349,8 @@ func TestAReadingSessionHasTheStopsOfAReadRun(t *testing.T) {
 		{name: "session 2 with a setup inside", first: "hello", beforeRun: inside, joins: 1, reason: event.ReasonReadNeedsSetupOutside,
 			line: "The workflow plain-read only reads the checkout and wall.setup is inside,\n  so the session did not start\n  A setup inside runs in the agent's container, which sees the checkout read-only; the code is used"},
 		{name: "session 2 with a setup not removed", first: "hello", joins: 1, remove: func(call int) error {
-			if call == 2 {
+			// The first two are session 1's: its push step's and its suite's.
+			if call == 3 {
 				return os.ErrDeadlineExceeded
 			}
 			return nil

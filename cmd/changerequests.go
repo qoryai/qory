@@ -270,7 +270,8 @@ const (
 
 // readFolderExtensions sets HarnessExtensions and Commands of each entry of c.changeRequests
 // whose folder is not ".": harness.extensions and commands of the folder's qory.yaml or
-// harness.yaml at its start commit in branch, {} and none when the commit has neither or
+// harness.yaml at the commit that the checkout is at, qory's merge of the base
+// included, {} and none when the commit has neither or
 // branch lacks the folder. git reads the commit with [preparation.CommitFiles], never the
 // files that a session can write. A file stops the run as the working folder's file
 // would, see [config.Extensions] and [stopCompose], with the file's path in the working folder
@@ -312,7 +313,7 @@ func folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd s
 	if i < 0 {
 		return map[string]any{}, config.Commands{}, nil
 	}
-	commit := branch.Repositories[i].Commit
+	commit := branch.Repositories[i].AtCheckout().Commit
 	folder := filepath.Join(cwd, filepath.FromSlash(e.Folder))
 	files, err := preparation.CommitFiles(ctx, os.Environ(), cwd, folder, commit, config.Names, maxFolderFile)
 	var refused *preparation.CommitFileError

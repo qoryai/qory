@@ -97,12 +97,12 @@ func TestOpenSuitesReadsHEADWithNoGit(t *testing.T) {
 				commands: config.Commands{Test: "make test"},
 				run:      apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
-			if r == nil || r.fault != nil || len(spec.After) == 0 {
+			if r == nil || r.fault != nil || len(r.command) == 0 {
 				t.Fatalf("the suite does not run: %+v", r)
 			}
 			// The words of the script end with the start commit, the tested commit, the merge commit,
 			// the protocol name and the fault flag.
-			if got := spec.After[len(spec.After)-5]; got != want {
+			if got := r.command[len(r.command)-5]; got != want {
 				t.Errorf("the start commit is %q, want %q", got, want)
 			}
 			// Every caller reads HEAD through headCommit.
