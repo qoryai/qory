@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/claude"
+	"github.com/qoryai/qory/internal/sessionguard"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -531,6 +532,38 @@ func TestTheSessionStashesAndResetsOnlyAsStepBeginPrints(t *testing.T) {
 	// The * of the stash rule is a wildcard, so a stash that keeps only .qory/x out runs too.
 	if !m.bash("git stash push --include-untracked -- ':/' ':!/[.]qory/x'") {
 		t.Error("':!/[.]qory/x' is denied: the Lets of the stash form is out of date")
+	}
+}
+
+// guardRules are the limits of the session for a runtime whose guard asks sessionguard for
+// each call, with the skills at the folder of these tests' tables, so one table of calls
+// checks both.
+func guardRules(t *testing.T) sessionguard.Rules {
+	t.Helper()
+	rules, err := render.CheckWriterRules(places, filepath.Dir(checks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rules
+}
+
+// TestTheGuardDecidesTheSameCommands: a runtime whose guard asks for each call runs the
+// commands of the session that Claude Code's rules run, and refuses those that they deny.
+func TestTheGuardDecidesTheSameCommands(t *testing.T) {
+	rules := guardRules(t)
+	for _, c := range allowedForms {
+		if err := rules.Command("", c); err != nil {
+			t.Errorf("the guard refuses %q: %v", c, err)
+		}
+	}
+	denied := slices.Clone(deniedForms)
+	for _, form := range notTyped {
+		denied = append(denied, checks+" "+form, "QORY_HARNESS_HOME="+home+" "+checks+" "+form)
+	}
+	for _, c := range denied {
+		if rules.Command("", c) == nil {
+			t.Errorf("the guard runs %q", c)
+		}
 	}
 }
 
