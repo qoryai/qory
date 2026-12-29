@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ const textGuardLate = "Try the call again: qory did not check it in time, so it 
 // the [render.HomeGuard] of the runtime with the [sessionguard.Rules] of the file, prints
 // nothing for a call that may run, and ends with [exitRefused] and the refusal on standard
 // error for any other, for one that it cannot read, and after [render.HomeGuard.Deadline].
+// After the refusal it calls [reportRefusal], which changes neither.
 func newSessionGuard() *cobra.Command {
 	return &cobra.Command{
 		Use:         "session-guard runtime rules",
@@ -41,12 +43,14 @@ func newSessionGuard() *cobra.Command {
 		Annotations: map[string]string{inWall: "session-guard"},
 		Args:        exactArgs(2, "a runtime and the file of the session's rules"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var call []byte
 			guard, err := homeGuardOf(args[0])
 			if err == nil {
-				err = checkInTime(guard, args[1], cmd.InOrStdin())
+				call, err = checkInTime(guard, args[1], cmd.InOrStdin())
 			}
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), err)
+				reportRefusal(call, err.Error())
 				return reported(&exitError{code: exitRefused})
 			}
 			return nil
@@ -54,31 +58,72 @@ func newSessionGuard() *cobra.Command {
 	}
 }
 
-// checkInTime is [checkCall], or the refusal textGuardLate after [render.HomeGuard.Deadline].
-func checkInTime(guard render.HomeGuard, path string, in io.Reader) error {
-	done := make(chan error, 1)
-	go func() { done <- checkCall(guard, path, in) }()
+// checkInTime is the call that in has, nil when it did not come to its end in time, and
+// [checkCall] for it, or the refusal textGuardLate after [render.HomeGuard.Deadline].
+func checkInTime(guard render.HomeGuard, path string, in io.Reader) (call []byte, err error) {
+	late := time.After(guard.Deadline())
+	read, done := make(chan []byte, 1), make(chan error, 1)
+	go func() {
+		call, err := io.ReadAll(in)
+		read <- call
+		if err == nil {
+			err = checkCall(guard, path, call)
+		}
+		done <- err
+	}()
 	select {
-	case err := <-done:
-		return err
-	case <-time.After(guard.Deadline()):
-		return errors.New(textGuardLate)
+	case call = <-read:
+	case <-late:
+		return nil, errors.New(textGuardLate)
+	}
+	select {
+	case err = <-done:
+		return call, err
+	case <-late:
+		return call, errors.New(textGuardLate)
 	}
 }
 
-// checkCall is the refusal by guard of the call that in has, with the rules in the file at
-// path; nil when it may run.
-func checkCall(guard render.HomeGuard, path string, in io.Reader) error {
+// reportTime is the most that a refusal waits for its report.
+const reportTime = 250 * time.Millisecond
+
+// reportRefusal sends the refusal of call, with its reason, to the run's record as the hook
+// record ToolDenied, since Codex runs no hook after a refusal. It returns after reportTime at
+// the latest, and a report that fails or panics is lost.
+func reportRefusal(call []byte, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), reportTime)
+	defer cancel()
+	go func() {
+		defer cancel()
+		defer func() { _ = recover() }()
+		var input map[string]any
+		if json.Unmarshal(call, &input) != nil {
+			return
+		}
+		record := map[string]any{"hook_event_name": "ToolDenied", "reason": reason}
+		for _, key := range []string{"session_id", "tool_name", "tool_use_id", "agent_id", "agent_type"} {
+			if value, ok := input[key]; ok {
+				record[key] = value
+			}
+		}
+		data, err := json.Marshal(record)
+		if err != nil {
+			return
+		}
+		_ = session.Forward(ctx, bytes.NewReader(data))
+	}()
+	<-ctx.Done()
+}
+
+// checkCall is the refusal by guard of call, with the rules in the file at path; nil when it
+// may run.
+func checkCall(guard render.HomeGuard, path string, call []byte) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	var rules sessionguard.Rules
 	if err := json.Unmarshal(data, &rules); err != nil {
-		return err
-	}
-	call, err := io.ReadAll(in)
-	if err != nil {
 		return err
 	}
 	return guard.Call(rules, call)

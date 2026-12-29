@@ -275,7 +275,8 @@ var noEnds = []string{"a long command again", "text for it in a cell"}
 
 // checkSteps checks the steps of r: each of calls that reaches a hook has one start, those of
 // agent as the calls of an agent, all in one session, and a shell command that ran has one
-// end, but for [noEnds]. A write_stdin and a tool that the agent lacks reach no hook.
+// end, but for [noEnds]. A write_stdin and a tool that the agent lacks reach no hook. qory
+// reported each call that it refused once, and none of the test run.
 func checkSteps(t *testing.T, name string, r limitedRun, calls, agent []limitedCall) {
 	t.Helper()
 	type step struct {
@@ -284,6 +285,7 @@ func checkSteps(t *testing.T, name string, r limitedRun, calls, agent []limitedC
 		tool       string
 	}
 	steps, sessions := map[string]*step{}, map[string]bool{}
+	var denied []string
 	for _, e := range r.events {
 		str := func(key string) string { s, _ := e.Data[key].(string); return s }
 		id := str("tool_use_id")
@@ -301,6 +303,8 @@ func checkSteps(t *testing.T, name string, r limitedRun, calls, agent []limitedC
 			s.start++
 		case "dev.qory.runtime.tool_finished":
 			s.end++
+		case "dev.qory.runtime.tool_denied":
+			denied = append(denied, str("message"))
 		}
 	}
 	for _, of := range []struct {
@@ -333,6 +337,20 @@ func checkSteps(t *testing.T, name string, r limitedRun, calls, agent []limitedC
 		if got != starts || ended != ends {
 			t.Errorf("%s, agent %v: %d calls and %d ends of shell commands, want %d and %d", name, of.agent, got, ended, starts, ends)
 		}
+	}
+	refusals := 0
+	for _, call := range slices.Concat(calls, agent) {
+		want, ok := strings.CutPrefix(call.want, "blocked by PreToolUse hook: ")
+		if !ok || call.want == harnessRefusal {
+			continue
+		}
+		refusals++
+		if !slices.ContainsFunc(denied, func(reason string) bool { return strings.HasPrefix(reason, want) }) {
+			t.Errorf("%s: no report of the refusal of %s in %q", name, call.name, denied)
+		}
+	}
+	if len(denied) != refusals {
+		t.Errorf("%s: %d reports of refusals, want %d: %q", name, len(denied), refusals, denied)
 	}
 	if len(sessions) != 1 {
 		t.Errorf("%s: calls of %d sessions, want those of one", name, len(sessions))

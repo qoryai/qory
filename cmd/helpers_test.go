@@ -110,13 +110,15 @@ func TestMain(m *testing.M) {
 			realMarkers[marker] = os.Getenv(marker)
 		}
 	}
-	// The child of each test of a real walled Codex run that runRealCodexChild starts keeps
+	// The child of each test, or subtest, of a real walled Codex run that runRealCodexChild starts keeps
 	// its setup, QORY_TEST_REAL_CODEX_CHILD, in the same way. Without it, the child starts
 	// another child binary, which does the same, until the time runs out.
 	realCodex := ""
 	for _, name := range []string{"TestARealWalledCodexRunReachesTheModelThroughTheGateway", "TestARealWalledCodexRunsAHookOfEtcCodexTurnedOff",
 		"TestARealWalledCodexRunsTheGuardHook", "TestARealWalledCodexRunsTheReportsGuardOfTheHarness"} {
-		if slices.Contains(os.Args, "-test.run=^"+name+"$") {
+		if slices.ContainsFunc(os.Args, func(arg string) bool {
+			return arg == "-test.run=^"+name+"$" || strings.HasPrefix(arg, "-test.run=^"+name+"/")
+		}) {
 			realCodex = os.Getenv("QORY_TEST_REAL_CODEX_CHILD")
 		}
 	}
