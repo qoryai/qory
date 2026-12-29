@@ -80,7 +80,7 @@ func headlessStart(runtime, name string) []string {
 	case "claude":
 		return []string{"--output-format", "stream-json", "--verbose", "--add-dir", in, "-p", "/harness:" + name + " " + file}
 	case "codex":
-		return []string{"exec", "--json", "--add-dir", in, "$" + name + " " + file}
+		return []string{"exec", "--json", "--skip-git-repo-check", "--add-dir", in, "$" + name + " " + file}
 	case "cursor":
 		return []string{"--print", "--output-format", "stream-json", "--add-dir", in, "/" + name + " " + file}
 	case "gemini":

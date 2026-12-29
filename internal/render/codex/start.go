@@ -16,21 +16,23 @@ import (
 	"github.com/qoryai/qory/internal/render"
 )
 
-// HeadlessArgs are codex exec: the session's events as JSON lines on stdout, in added
-// to the folders Codex writes, and the prompt $<name> <arg>, Codex's mention of a
-// skill. Codex renders no command, so a command has no form.
-// Source: codex exec --help and https://developers.openai.com/codex/noninteractive, codex-cli 0.162.1.
+// HeadlessArgs are codex exec: the session's events as JSON lines on stdout, a start also
+// in a folder that is no git repository, in added to the folders Codex writes, and the
+// prompt $<name> <arg>, Codex's mention of a skill. Codex renders no command, so a
+// command has no form. --skip-git-repo-check trusts no project: it only skips the check
+// that stops codex exec outside a repository (codex-rs/exec/src/lib.rs).
+// Source: codex exec --help and https://developers.openai.com/codex/noninteractive, codex-cli 0.180.0.
 func (codex) HeadlessArgs(kind, name, arg, in string) ([]string, bool) {
 	if kind != "skills" {
 		return nil, false
 	}
-	return []string{"exec", "--json", "--add-dir", in, "$" + name + " " + arg}, true
+	return []string{"exec", "--json", "--skip-git-repo-check", "--add-dir", in, "$" + name + " " + arg}, true
 }
 
 // HookArgs are [codex.HeadlessArgs] with prompt as it is. Codex has no flag that picks
 // the main agent: the hook's home has the agent's keys at the top of config.toml.
 func (codex) HookArgs(_, prompt, in string) []string {
-	return []string{"exec", "--json", "--add-dir", in, prompt}
+	return []string{"exec", "--json", "--skip-git-repo-check", "--add-dir", in, prompt}
 }
 
 // flags is Codex's flags that take a value, before exec and after it. Codex parses its
@@ -146,11 +148,16 @@ scan:
 // WalledArgs are args with --sandbox danger-full-access after exec, so Codex runs
 // commands outside a Codex sandbox: inside the wall, every other sandbox mode fails
 // before it runs a command, since bubblewrap cannot create a namespace there, and the
-// wall is the limit of what the agent changes. The flag is left out when args have no
-// exec, an interactive start, and when any argument before -- sets a sandbox mode, in
-// the forms --sandbox, --sandbox=<mode>, -s, -s=<mode> and -s<mode>, bypasses one, or
-// asks for --approve-for-me or its alias --not-so-yolo, which Codex refuses beside
-// --sandbox (codex-rs/utils/cli/src/shared_options.rs).
+// wall is the limit of what the agent changes. After it comes --config
+// approval_policy="never": in a folder that config.toml marks untrusted, Codex since
+// 0.174.0 otherwise asks a person before each patch and each command that no rule allows,
+// and codex exec, which has nobody to ask, refuses it. The harness's hooks and the
+// forbidden commands of rules/ still refuse theirs. Both are left out when args have no
+// exec, an interactive start, and when any argument before -- bypasses the sandbox or asks
+// for --approve-for-me or its alias --not-so-yolo, which Codex refuses beside --sandbox
+// (codex-rs/utils/cli/src/shared_options.rs). An argument before -- that sets a sandbox
+// mode, in the forms --sandbox, --sandbox=<mode>, -s, -s=<mode> and -s<mode>, leaves out
+// --sandbox alone.
 //
 // The last argument after exec, the prompt, mentions the skill of [HeadlessArgs] by its
 // path in the home that a walled run binds at [HomeInWall] when it starts with $<name>
@@ -179,15 +186,19 @@ func (codex) WalledArgs(args []string, home string) ([]string, error) {
 			return err == nil && info.Mode().IsRegular()
 		})
 	}
+	add := []string{"--sandbox", "danger-full-access", "--config", `approval_policy="never"`}
 	for _, a := range args {
 		if a == "--" {
 			break
 		}
-		if setsSandbox(a) {
+		if setsApproval(a) {
 			return args, nil
 		}
+		if setsSandbox(a) {
+			add = []string{"--config", `approval_policy="never"`}
+		}
 	}
-	return slices.Concat(args[:i+1], []string{"--sandbox", "danger-full-access"}, args[i+1:]), nil
+	return slices.Concat(args[:i+1], add, args[i+1:]), nil
 }
 
 // StartDirs are the folders that args, a walled run's Codex arguments, start Codex in:
@@ -508,12 +519,17 @@ func mentionByPath(prompt string, isSkill func(string) bool) string {
 	return "[$" + name + "](" + path.Join(HomeInWall, "skills", name, "SKILL.md") + ")" + rest[end:]
 }
 
-// setsSandbox reports whether the argument a sets Codex's sandbox mode, bypasses the
-// sandbox, or asks for a mode that conflicts with --sandbox.
-func setsSandbox(a string) bool {
+// setsApproval reports whether the argument a sets who approves a command together with the
+// sandbox: it bypasses both, or asks for a mode that conflicts with --sandbox.
+func setsApproval(a string) bool {
 	switch a {
-	case "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--approve-for-me", "--not-so-yolo":
+	case "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--approve-for-me", "--not-so-yolo":
 		return true
 	}
-	return strings.HasPrefix(a, "--sandbox=") || strings.HasPrefix(a, "-s") && !strings.HasPrefix(a, "--")
+	return false
+}
+
+// setsSandbox reports whether the argument a sets Codex's sandbox mode alone.
+func setsSandbox(a string) bool {
+	return a == "--sandbox" || strings.HasPrefix(a, "--sandbox=") || strings.HasPrefix(a, "-s") && !strings.HasPrefix(a, "--")
 }
