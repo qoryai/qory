@@ -1162,9 +1162,10 @@ release may change what an existing document does, and states it under Upgrading
   folder above the runtimes folder. An instance address with a path, such as
   `https://apiary.example/base`, stops the run, and `qory run pool` at its start: the
   token route is on the instance's host alone.
-- On Codex, an agent whose `tools` key lists no shell tool (`Bash` or `PowerShell`) gets
-  `[features]` `shell_tool = false` in its agent file, so it has no shell. An agent with no
-  `tools` key keeps the shell. An agent without write tools can still write files through Codex's
+- On Codex, an agent whose `tools` key lists none of `Read`, `Grep`, `Glob`, `Bash` and
+  `PowerShell` gets `[features]` `shell_tool = false` in its agent file, so it has no shell.
+  Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can
+  also run commands there. An agent with no `tools` key keeps the shell. An agent without write tools can still write files through Codex's
   `apply_patch` tool.
 - A run of a work item works on the branch `qory/<work item id>`, at the head of the
   version of the target's artifact that its stage starts from. The harness still comes from

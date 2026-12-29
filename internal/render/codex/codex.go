@@ -133,13 +133,13 @@ func (codex) Reserved() []render.Reserved {
 // the launch's, see [EnvAt], then one agents/<name>.toml per agent containing the agent's
 // name, description and its body as developer_instructions, the model its tier maps to as
 // model and the tier's effort, when the entry sets one, as model_reasoning_effort, and a
-// [features] table with shell_tool = false for an agent that declares no shell tool, see
-// [keepsShell]. A home composed for Codex and another runtime gets no tier, see
-// [render.AloneModel], and an agent whose tier has no map gets neither key. In the home of
-// a session that runs as an agent, [compose.Result.Agent], config.toml also has that
+// [features] table with shell_tool = false for an agent that declares no tool that needs
+// the shell, see [keepsShell]. A home composed for Codex and another runtime gets no tier,
+// see [render.AloneModel], and an agent whose tier has no map gets neither key. In the home
+// of a session that runs as an agent, [compose.Result.Agent], config.toml also has that
 // agent's developer_instructions, model and model_reasoning_effort at the top level, and
-// features.shell_tool = false when the agent declares no shell tool, since Codex applies
-// an agent file only to an agent that a session starts.
+// features.shell_tool = false when the agent declares no tool that needs the shell, since
+// Codex applies an agent file only to an agent that a session starts.
 //
 // config.toml also gets features.unified_exec_tty = false, so the agent cannot start a
 // shell with a terminal and send it commands with write_stdin, for which Codex 0.170.0
@@ -250,7 +250,8 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 
 // roleOf is the table of agents/<name>.toml for e, a composed agent: its name, its
 // description, its body as developer_instructions, the model and effort of its tier when
-// the tier has a map, and features.shell_tool = false when it declares no shell tool.
+// the tier has a map, and features.shell_tool = false when it declares no tool that needs
+// the shell, see [keepsShell].
 func roleOf(res *compose.Result, e compose.Entry) (map[string]any, error) {
 	doc, err := render.ReadDocument(res, render.Bare, e)
 	if err != nil {
@@ -311,18 +312,22 @@ func (codex) AgentEfforts() []string {
 // not reach them.
 func (codex) TiersAlone() {}
 
+// shellTools are the tools of an agent that need Codex's shell: the shells, and the tools
+// that read files, since Codex reads a text file only through its shell.
+var shellTools = []string{"Bash", "PowerShell", "Read", "Grep", "Glob"}
+
 // keepsShell reports whether a role keeps Codex's shell tool. A role with no tools key
 // keeps it, since Claude Code gives an agent with no tools key every tool. A role whose
-// tools key lists tools keeps it only when a listed tool is a shell: Bash or PowerShell,
-// alone or with a rule such as Bash(git:*). Codex has no setting for any other tool of a
-// role, and a role's file cannot set its sandbox.
+// tools key lists tools keeps it only when a listed tool is in [shellTools], alone or
+// with a rule such as Bash(git:*). Codex has no setting for any other tool of a role, and
+// a role's file cannot set its sandbox.
 func keepsShell(front map[string]any) bool {
 	if v, ok := front["tools"]; !ok || v == nil {
 		return true
 	}
 	for _, t := range module.ToolsOf(front) {
 		name, _, _ := strings.Cut(t, "(")
-		if name = strings.TrimSpace(name); name == "Bash" || name == "PowerShell" {
+		if slices.Contains(shellTools, strings.TrimSpace(name)) {
 			return true
 		}
 	}
