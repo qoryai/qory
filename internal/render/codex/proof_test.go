@@ -209,7 +209,7 @@ func (f fakeCodex) tool(from, name, text string) string {
 func proofHome(t *testing.T, fault, before string) (program string) {
 	t.Helper()
 	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[mcp_servers.db]\ncommand = \"db\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[mcp_servers.\"db.main\"]\ncommand = \"db\"\n[mcp_servers.qory_review]\ncommand = \"qory\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CODEX_HOME", home)
@@ -290,8 +290,8 @@ func TestProveStopsACodexThatPassesALimit(t *testing.T) {
 }
 
 // TestProveRunsCodexAsTheSessionDoes: the test run has the session's working folder, its
-// flags on their side of exec, the files of its home and its variables, but no key, no proxy
-// and no flag that names a file or a session.
+// flags on their side of exec, the files of its home and its variables, but no key, no proxy,
+// no server of the harness and no flag that names a file or a session.
 func TestProveRunsCodexAsTheSessionDoes(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	program := proofHome(t, "", `if [ "$1" != --version ]; then { pwd; env | sort; echo "args: $*"; cat "$CODEX_HOME/config.toml"; } > '`+log+`'; fi`)
@@ -310,14 +310,14 @@ func TestProveRunsCodexAsTheSessionDoes(t *testing.T) {
 	}
 	text := string(data)
 	for _, want := range []string{
-		filepath.Base(dir) + "\n", "SESSION_SETTING=kept\n", "HOME=" + os.Getenv("HOME") + "\n", "[mcp_servers.db]",
-		"args: -c features.x=true exec --sandbox read-only --add-dir /in --strict-config --model=m -c mcp_servers.db.enabled=false -c notify=[]",
+		filepath.Base(dir) + "\n", "SESSION_SETTING=kept\n", "HOME=" + os.Getenv("HOME") + "\n", "[mcp_servers.qory_review]",
+		"args: -c features.x=true exec --sandbox read-only --add-dir /in --strict-config --model=m -c notify=[]",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the test run lacks %q:\n%s", want, text)
 		}
 	}
-	for _, not := range []string{"sk-none", "http://proxy", "/out", "the prompt", "resume"} {
+	for _, not := range []string{"sk-none", "http://proxy", "/out", "the prompt", "resume", "db.main"} {
 		if strings.Contains(text, not) {
 			t.Errorf("the test run has %q", not)
 		}

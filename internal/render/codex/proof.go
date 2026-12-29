@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/reviewfiles"
 )
 
@@ -111,22 +113,30 @@ func (g codex) Prove(ctx context.Context, program string, args []string) error {
 	return fmt.Errorf(textProof, strings.Join(strings.Fields(Runtime+" "+name+" "+p.fault), " "))
 }
 
-// settings links the files of the session's home into the folder of p, and returns the
-// arguments of the test run before its prompt: exec with the flags of args, each on its side
-// of exec, but those that name a file or a session, then the stand-in as the model's
-// provider, no server and no notifier of the harness, and a hook that is not qory's, which
-// Codex must leave out.
+// settings links the files of the session's home into the folder of p, with a config.toml
+// that lacks the servers of the harness, and returns the arguments of the test run before
+// its prompt: exec with the flags of args, each on its side of exec, but those that name a
+// file or a session, then the stand-in as the model's provider, no notifier of the harness,
+// and a hook that is not qory's, which Codex must leave out.
 func (p *proof) settings(args []string) ([]string, error) {
 	home := os.Getenv(HomeVariable)
-	for _, name := range []string{"config.toml", "environments.toml", "AGENTS.md", "AGENTS.override.md", "rules", "skills", "agents"} {
+	for _, name := range []string{"environments.toml", "AGENTS.md", "AGENTS.override.md", "rules", "skills", "agents"} {
 		if err := os.Symlink(filepath.Join(home, name), p.path(name)); err != nil {
 			return nil, err
 		}
 	}
-	var config struct {
-		Servers map[string]any `toml:"mcp_servers"`
-	}
+	config := map[string]any{}
 	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil {
+		return nil, err
+	}
+	if servers, ok := config["mcp_servers"].(map[string]any); ok {
+		maps.DeleteFunc(servers, func(name string, _ any) bool { return name != reviewfiles.ServerID })
+	}
+	data, err := render.EncodeTOML(config)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(p.path("config.toml"), data, 0o600); err != nil {
 		return nil, err
 	}
 	var out []string
@@ -143,11 +153,6 @@ func (p *proof) settings(args []string) ([]string, error) {
 	}
 	if !started {
 		out = append(out, "exec", "--skip-git-repo-check")
-	}
-	for name := range config.Servers {
-		if name != reviewfiles.ServerID {
-			out = append(out, "-c", "mcp_servers."+name+".enabled=false")
-		}
 	}
 	return append(out, "-c", "notify=[]", "-c", "model_provider=qory_proof", "-c", "model_providers.qory_proof.name=proof",
 		"-c", "model_providers.qory_proof.wire_api=responses", "-c", `model_providers.qory_proof.base_url="`+p.url+`/v1"`,
