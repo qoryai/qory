@@ -1,0 +1,3 @@
+agents/proposal-reviewer core
+agents/scope-reviewer core
+skills/workflow-propose-changes core

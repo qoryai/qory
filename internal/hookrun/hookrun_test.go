@@ -127,6 +127,40 @@ func TestProgramRefusesALinkAFolderAndAMissingEntry(t *testing.T) {
 	}
 }
 
+// TestFileProgramReadsWhatProgramReads: from a folder with the files of the commit, the program is
+// the file, and a link, a folder and a missing entry are refused as in git.
+func TestFileProgramReadsWhatProgramReads(t *testing.T) {
+	dir, commit := t.TempDir(), strings.Repeat("ab", 20)
+	write(t, dir, "real/check.sh", "#!/bin/sh\n")
+	for name, target := range map[string]string{"check.sh": "real/check.sh", "tools": "real"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		"real/check.sh":     "",
+		"check.sh":          "check.sh is a link in git at abababababab",
+		"tools/check.sh":    "tools/check.sh passes through the link tools in git at ",
+		"real":              "real is a folder in git at ",
+		"real/missing.sh":   "real/missing.sh has no entry in git at ",
+		"../outside.sh":     "../outside.sh is not a path from the checkout's root",
+		"real/check.sh/sub": "real/check.sh/sub has no entry",
+	} {
+		dest := filepath.Join(t.TempDir(), "0")
+		err := hookrun.FileProgram(dir, commit, path, dest)
+		if want != "" {
+			if !errors.As(err, new(*hookrun.Refused)) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %v, want a refusal with %q", path, err, want)
+			}
+			continue
+		}
+		got, _ := os.ReadFile(dest)
+		if info, statErr := os.Stat(dest); err != nil || statErr != nil || string(got) != "#!/bin/sh\n" || info.Mode().Perm() != 0o555 {
+			t.Errorf("%s: the program is %q, %v, %v", path, got, err, statErr)
+		}
+	}
+}
+
 // TestProgramRefusesAnObjectThatDoesNotMatchItsID: the loose object of the program's blob in
 // .git/objects replaced with other bytes, as a process that writes .git can replace it, is
 // refused, so the hook never runs those bytes.

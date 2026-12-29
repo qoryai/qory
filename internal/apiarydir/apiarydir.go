@@ -1,7 +1,7 @@
 // Package apiarydir is where qory keeps its keys for one Qory Apiary server on this
 // computer: a diagnostics key, an access key of kind diagnostics, which lists runs and
 // reads their diagnostics, and a member key, an access key of kind member, which acts as
-// one person and sets and unsets variables and secrets. Each server has one directory,
+// one person, for their work items, variables and secrets. Each server has one directory,
 // <user dir>/apiary/<host>, where <user dir> is [config.UserDir] and <host> is
 // [HostName] of the server's URL. The diagnostics key is in that directory, and the
 // member key in its directory member, [KeyDir]; each key's directory has the same files:
@@ -16,9 +16,10 @@
 // package is never read from or written to forager.yaml or its directory, so a node's
 // access key and these keys never share a file.
 //
-// [Write] stores a key, and [Read] reads one back. qory apiary enrol stores a key in steps
-// instead: [Prepare], the secret in access-key-secret.new, then [WriteSettings] once
-// Qory Apiary has enrolled the key; [HasKey] reports a key already there.
+// [Write] stores a key, and [Read] reads one back. qory apiary enrol, for the diagnostics
+// key, and qory apiary login, for the member key, store it in steps instead: [Prepare], the
+// secret in access-key-secret.new, then [WriteSettings] once Qory Apiary has enrolled the
+// key; [HasKey] reports a key already there.
 //
 // [Read] returns an error for a secret file that is a symbolic link, is not a regular
 // file, or grants anything to the group or to others, with an error whose first line
@@ -323,15 +324,22 @@ func settingsJSON(s Settings) ([]byte, error) {
 // access-key-secret or no apiary.json.
 var ErrNoKey = errors.New("no key")
 
-// EnrolAgain is the fix of a key in dir, a key's directory, that does not read or that
-// the server does not accept, for the server at server, or for any server when server is
-// empty. The key's two files are removed first, since enrol stops at a directory with a
-// key; the other key of the server stays.
-func EnrolAgain(dir foragerdir.Dir, server string) string {
+// EnrolAgain is the fix of the key of kind in dir, its directory, that does not read or
+// that the server does not accept, for the server at server, or for any server when server
+// is empty: an enrolment, or a log-in for a member key. The key's two files are removed
+// first, since both stop at a key that does not read; the other key of the server stays.
+func EnrolAgain(dir foragerdir.Dir, kind, server string) string {
+	remove := "Remove " + SecretFile + " and " + SettingsFile + " from " + string(dir)
+	if kind == KindMember {
+		if server == "" {
+			server = "<address>"
+		}
+		return remove + ", then run `qory apiary login " + server + "` again"
+	}
 	if server == "" {
 		server = "<server>"
 	}
-	return "Remove " + SecretFile + " and " + SettingsFile + " from " + string(dir) + ", then run `qory apiary enrol " + server + " <code>` again"
+	return remove + ", then run `qory apiary enrol " + server + " <code>` again"
 }
 
 // Read reads the key of kind of the server directory host under root, from [KeyDir],
@@ -367,6 +375,14 @@ func Read(root, host, kind string) (*Key, error) {
 	return &Key{Kind: kind, Dir: dir, Host: host, Server: s.Server, AccessKeyID: s.AccessKeyID, Pin: pin, Secret: secret}, nil
 }
 
+// renewal is how a person gets a key of kind in place of one that is no key.
+func renewal(kind string) string {
+	if kind == KindMember {
+		return "log in"
+	}
+	return "enrol the " + kind + " key"
+}
+
 // checkDir returns an error for the directory of a key of kind that is a link, is not a
 // directory, or grants anything to the group or to others, with the fix first.
 func checkDir(dir, kind string) error {
@@ -378,7 +394,7 @@ func checkDir(dir, kind string) error {
 	case info.Mode()&fs.ModeSymlink != 0:
 		return fmt.Errorf("Replace the symbolic link %s with the directory itself, mode 0700: qory reads a %s key only from a directory.", dir, kind)
 	case !info.IsDir():
-		return fmt.Errorf("Remove %s, and enrol the %s key again: it is not a directory.", dir, kind)
+		return fmt.Errorf("Remove %s, and %s again: it is not a directory.", dir, renewal(kind))
 	case info.Mode().Perm()&0o077 != 0:
 		return fmt.Errorf("Run `chmod 700 %s`: the directory is mode %04o, which grants access to the group or others, and it contains a %s key.", dir, info.Mode().Perm(), kind)
 	}
@@ -397,9 +413,13 @@ func checkFile(path, kind string) error {
 	case info.Mode()&fs.ModeSymlink != 0:
 		return fmt.Errorf("Replace the symbolic link %s with the file itself, mode 0600: qory reads a %s key only from a regular file.", path, kind)
 	case !info.Mode().IsRegular():
-		return fmt.Errorf("Remove %s, and enrol the %s key again: it is not a regular file.", path, kind)
+		return fmt.Errorf("Remove %s, and %s again: it is not a regular file.", path, renewal(kind))
 	case info.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("Run `chmod 600 %s`, and enrol a new %s key if anyone else could have read the file: it is mode %04o, which grants access to the group or others.", path, kind, info.Mode().Perm())
+		renew := "enrol a new " + kind + " key"
+		if kind == KindMember {
+			renew = "log out on your account page and in again"
+		}
+		return fmt.Errorf("Run `chmod 600 %s`, and %s if anyone else could have read the file: it is mode %04o, which grants access to the group or others.", path, renew, info.Mode().Perm())
 	}
 	return nil
 }
@@ -413,16 +433,16 @@ func readSecret(dir foragerdir.Dir, server, kind string) (*accesskey.Key, error)
 	}
 	b, err := dir.ReadFile(SecretFile, maxSecretFile, "an access key secret")
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", EnrolAgain(dir, server), err)
+		return nil, fmt.Errorf("%s: %w", EnrolAgain(dir, kind, server), err)
 	}
 	defer clear(b)
 	line := bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r"))
 	k, err := accesskey.ParseSecret(string(line))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s is not an access key secret, one line of %s and 43 characters of base64url.", EnrolAgain(dir, server), path, accesskey.SecretPrefix)
+		return nil, fmt.Errorf("%s: %s is not an access key secret, one line of %s and 43 characters of base64url.", EnrolAgain(dir, kind, server), path, accesskey.SecretPrefix)
 	}
 	if k.PublicKey().Fixture() {
-		return nil, fmt.Errorf("%s: %s contains the published fixture key of the Forager contract, whose secret anyone can read.", EnrolAgain(dir, server), path)
+		return nil, fmt.Errorf("%s: %s contains the published fixture key of the Forager contract, whose secret anyone can read.", EnrolAgain(dir, kind, server), path)
 	}
 	return k, nil
 }
@@ -433,7 +453,7 @@ func readSecret(dir foragerdir.Dir, server, kind string) (*accesskey.Key, error)
 // [accesskey.ParsePin] does not read.
 func readSettings(dir foragerdir.Dir, host, kind string) (*Settings, accesskey.Pin, error) {
 	path := dir.Path(SettingsFile)
-	again := EnrolAgain(dir, "")
+	again := EnrolAgain(dir, kind, "")
 	if err := checkFile(path, kind); err != nil {
 		return nil, nil, err
 	}
@@ -451,7 +471,7 @@ func readSettings(dir foragerdir.Dir, host, kind string) (*Settings, accesskey.P
 	if got, err := HostName(s.Server); err != nil || got != host {
 		return nil, nil, fmt.Errorf("%s: the server in %s is not the server of the directory %s.", again, path, host)
 	}
-	again = EnrolAgain(dir, s.Server)
+	again = EnrolAgain(dir, kind, s.Server)
 	if err := accesskey.CheckID(s.AccessKeyID); err != nil {
 		return nil, nil, fmt.Errorf("%s: %s: access_key_id: %w", again, path, err)
 	}

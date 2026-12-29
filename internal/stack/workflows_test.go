@@ -193,6 +193,40 @@ func TestLoadReadsReviewGroup(t *testing.T) {
 	}
 }
 
+// TestLoadReadsReviewers reads reviewers as written, and a workflow that leaves it out as
+// none. A value that is no list of names, an empty list, a name listed twice, and
+// reviewers beside a review_group are refused, each first line within 100 characters with
+// the longest workflow id.
+func TestLoadReadsReviewers(t *testing.T) {
+	isolate(t)
+	p, err := Load(write(t, withWorkflows("  a:\n    reviewers: [proposal-reviewer, coder]\n  b: {}\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := p.Workflows["a"].Reviewers, p.Workflows["b"].Reviewers; !slices.Equal(a, []string{"proposal-reviewer", "coder"}) || b != nil {
+		t.Errorf("reviewers %q and %q", a, b)
+	}
+	id := "a" + strings.Repeat("b", 54)
+	for _, c := range []struct{ body, want string }{
+		{"reviewers: coder", "cannot unmarshal !!str into a list"},
+		{"reviewers:", "cannot unmarshal !!null into a list"},
+		{"reviewers: [5]", "cannot unmarshal !!int into string"},
+		{"reviewers: [\"\"]", "cannot unmarshal !!str into string"},
+		{"reviewers: []", "Add an agent to workflows." + id + ".reviewers.\n  The list is empty.\n  workflows." + id + " is in "},
+		{"reviewers: [coder, tester, coder]", "Remove the repeat in workflows." + id + ".reviewers.\n  The list has \"coder\" twice.\n  workflows." + id + " is in "},
+		{"reviewers: [coder]\n    review_group: reviewers", "Remove reviewers or review_group from " + id + ".\n  A workflow has one of the two.\n  workflows." + id + " is in "},
+	} {
+		_, err := Load(write(t, withWorkflows("  "+id+":\n    "+c.body+"\n")))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v, want %q", c.body, err, c.want)
+			continue
+		}
+		if first, _, _ := strings.Cut(err.Error(), "\n"); len("✗ "+first) > 102 {
+			t.Errorf("%q: the first line is too long: %s", c.body, first)
+		}
+	}
+}
+
 // TestLoadReadsTheTier reads each workflow's tier as written, and a workflow with no
 // tier, or none listed, as none.
 func TestLoadReadsTheTier(t *testing.T) {
@@ -413,6 +447,11 @@ func TestTheSchemaTakesTheWorkflows(t *testing.T) {
 		{"  hello:\n    access: write-no-push\n", true},
 		{"  hello:\n    access: admin\n", false},
 		{"  hello:\n    access: Write\n", false},
+		{"  hello:\n    reviewers: [coder, tester]\n", true},
+		{"  hello:\n    reviewers: []\n", false},
+		{"  hello:\n    reviewers: [coder, coder]\n", false},
+		{"  hello:\n    reviewers: coder\n", false},
+		{"  hello:\n    reviewers: [coder]\n    review_group: reviewers\n", false},
 		{"  hello:\n    tier: light\n", true},
 		{"  hello:\n    tier: balanced\n", true},
 		{"  hello:\n    tier: thinking\n    access: read\n", true},

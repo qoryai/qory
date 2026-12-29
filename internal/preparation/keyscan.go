@@ -52,18 +52,35 @@ type KeyFind struct {
 // the forge has it already. More than [KeyScanCommits] commits, or a file over [KeyScanFile]
 // bytes that a commit adds or changes, is a find too. base is the environment git starts
 // from, as [Push] takes it. An error is the cause alone.
+//
+// For a member's push, each commit that it brings to the server is checked too, whatever r has as
+// the start. A merge among those has a find only when it has one against each parent: what it
+// takes from a parent is at the server, or is checked there.
 func FindKey(ctx context.Context, base []string, dir string, r WorkRepository, head string, kind func(line string) string) (*KeyFind, error) {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	git := stepGit(noRemote, "")
-	args := slices.Concat([]string{"rev-list", "--parents", "--max-count=" + strconv.Itoa(KeyScanCommits+1), head, "^" + r.Commit},
-		excluded(presentCommits(ctx, git, dir, r.baseVersions())), []string{"--"})
-	out, err := git(ctx, dir, args...)
-	if err != nil {
-		return nil, cloneFailed("the list of the commits", err)
+	list := func(not []string) ([]string, error) {
+		out, err := git(ctx, dir, slices.Concat([]string{"rev-list", "--parents", "--max-count=" + strconv.Itoa(KeyScanCommits+1), head}, not, []string{"--"})...)
+		if err != nil {
+			return nil, cloneFailed("the list of the commits", err)
+		}
+		return strings.FieldsFunc(out, func(c rune) bool { return c == '\n' }), nil
 	}
-	commits := strings.Split(strings.TrimSpace(out), "\n")
-	if out == "" {
-		commits = nil
+	commits, err := list(append(excluded(presentCommits(ctx, git, dir, r.baseVersions())), "^"+r.Commit))
+	if err != nil {
+		return nil, err
+	}
+	since := len(commits)
+	if r.atServer != "" {
+		brought, err := list(excluded(strings.Fields(r.atServer)))
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range brought {
+			if !slices.Contains(commits[:since], line) {
+				commits = append(commits, line)
+			}
+		}
 	}
 	if len(commits) > KeyScanCommits {
 		return &KeyFind{TooMany: true}, nil
@@ -72,23 +89,33 @@ func FindKey(ctx context.Context, base []string, dir string, r WorkRepository, h
 	if err != nil {
 		return nil, err
 	}
-	slices.Reverse(commits)
-	for _, line := range commits {
+	for i, line := range slices.Backward(commits) {
 		ids := strings.Fields(line)
 		if find, err := keyInCommit(ctx, git, dir, ids[0], kind); find != nil || err != nil {
 			return find, err
 		}
 		froms := [][]string{ids[1:min(2, len(ids))]}
-		if from := bringsIn(ids[0], ids[1:]); from != nil {
+		from, each := bringsIn(ids[0], ids[1:]), i >= since && len(ids) > 2
+		if each {
+			from = ids[1:]
+		}
+		if from != nil {
 			froms = nil
 			for _, f := range from {
 				froms = append(froms, []string{f})
 			}
 		}
+		var find *KeyFind
 		for _, from := range froms {
-			if find, err := keyInChanges(ctx, git, dir, ids[0], from, kind); find != nil || err != nil {
-				return find, err
+			if find, err = keyInChanges(ctx, git, dir, ids[0], from, kind); err != nil {
+				return nil, err
 			}
+			if (find == nil) == each {
+				break
+			}
+		}
+		if find != nil {
+			return find, nil
 		}
 	}
 	return nil, nil

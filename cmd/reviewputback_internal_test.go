@@ -122,7 +122,7 @@ func writePutBackOf(t *testing.T, p *reviewJoinPlan) ([]byte, error) {
 	t.Helper()
 	spec := &runSpec{}
 	spec.RunID = "r1"
-	err := p.writePutBack(t.Context(), copyRun{}, spec, &bytes.Buffer{})
+	err := p.writePutBack(t.Context(), copyInContainer(copyRun{}, spec), &bytes.Buffer{})
 	data, readErr := os.ReadFile(filepath.Join(p.stepResults, passSecond, putBackName))
 	if readErr != nil {
 		data = nil

@@ -1,13 +1,17 @@
 package checkout
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/qoryai/qory/internal/hostgit"
@@ -22,7 +26,7 @@ func Root(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := gitPath(abs, "rev-parse", "--show-toplevel")
+	out, err := gitPath(hostgit.FromRoot(context.Background()), abs, "rev-parse", "--show-toplevel")
 	if stopped(err) {
 		return "", err
 	}
@@ -31,6 +35,32 @@ func Root(dir string) (string, error) {
 	}
 	return out, nil
 }
+
+// Place is where a checkout is: Root of its working tree, and its git folder, GitDir. A folder
+// outside a checkout has no GitDir. A git with [Place.Env] works on this checkout, whatever an
+// agent has put into the folder that git runs in, such as a .git, since the place was read.
+type Place struct{ Root, GitDir string }
+
+// PlaceOf returns the [Place] of the checkout that dir is in, with the root of [Root].
+func PlaceOf(dir string) (Place, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Place{}, err
+	}
+	ctx := hostgit.FromRoot(context.Background())
+	root, err := gitPath(ctx, abs, "rev-parse", "--show-toplevel")
+	if stopped(err) {
+		return Place{}, err
+	}
+	if err != nil {
+		return Place{Root: abs}, nil
+	}
+	gitDir, err := gitPath(ctx, abs, "rev-parse", "--absolute-git-dir")
+	return Place{root, gitDir}, err
+}
+
+// Env are the variables with which git works on the checkout p.
+func (p Place) Env() []string { return []string{"GIT_DIR=" + p.GitDir, "GIT_WORK_TREE=" + p.Root} }
 
 // remotePath is the path part of a remote URL: what follows the host in a URL with a
 // scheme, or the colon in an scp-like remote such as git@git.example.com:acme/app.git.
@@ -142,7 +172,7 @@ func Init(dir string) error {
 // git is not installed. The file itself need not exist. The error is the
 // [*hostgit.GitVersionError] of a git older than 2.38.
 func ExcludeFile(root string) (string, error) {
-	out, err := gitPath(root, "rev-parse", "--git-path", "info/exclude")
+	out, err := gitPath(context.Background(), root, "rev-parse", "--git-path", "info/exclude")
 	if stopped(err) {
 		return "", err
 	}
@@ -247,6 +277,136 @@ func Changes(root, path string) ([]string, error) {
 	return paths, nil
 }
 
+// Uncommitted returns the files of the checkout p with changes that no commit has:
+// changed, staged, deleted and untracked ones, without ignored ones and those of [Dir]. A
+// folder with only untracked files is one entry that ends in a slash. submodules are the
+// submodules at another commit than the one that the checkout has for them.
+//
+// It starts no program that the checkout names, since an agent can write the checkout: git
+// goes into no submodule, whatever .gitmodules says, writes no index, which would run a hook
+// of the configuration, and runs only the filters of the person's configuration.
+func (p Place) Uncommitted() (files, submodules []string, err error) {
+	none, _, err := p.NoPrograms()
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd, err := hostgit.Command(hostgit.FromRoot(context.Background()), p.Root, "--no-optional-locks", "status", "--porcelain=v2", "-z",
+		"--untracked-files=normal", "--ignore-submodules=dirty", "--", ".", ":(exclude)"+Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.Env = append(cmd.Env, none...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, nil, err
+	}
+	// The number of fields of an entry by its kind, the path last. The third says whether it
+	// is a submodule.
+	count := map[string]int{"1": 9, "2": 10, "u": 11, "?": 2}
+	entries := strings.Split(string(out), "\x00")
+	for i := 0; i < len(entries); i++ {
+		kind, _, _ := strings.Cut(entries[i], " ")
+		fields := strings.SplitN(entries[i], " ", max(count[kind], 1))
+		if len(fields) != count[kind] {
+			continue
+		}
+		path := fields[len(fields)-1]
+		if len(fields) > 2 && strings.HasPrefix(fields[2], "S") {
+			submodules = append(submodules, path)
+		} else {
+			files = append(files, path)
+		}
+		if kind == "2" {
+			// The name of before a rename or a copy is the next entry.
+			i++
+		}
+	}
+	return files, submodules, nil
+}
+
+// OffFilter is a filter that only the configuration of a checkout defines.
+type OffFilter struct {
+	// Name is its name, such as git-crypt.
+	Name string
+	// Required is true when the checkout sets it as required: its files are of no use without
+	// it.
+	Required bool
+}
+
+// NoPrograms are the variables of [Place.Env], and those with which a git that writes the
+// working tree or the index starts no program that the configuration of p defines, in .git/config or a
+// file that it includes, which can be one of the checkout: no filter and no hook. A filter
+// that the person's configuration defines too runs as defined there. Each git needs a new call
+// right before it: the git before it can have written a file that the configuration includes.
+// off are the filters that only the checkout defines, by name, which do not run.
+//
+// shortcut: a change of an included file between this and git's start is not seen; replace it
+// when git can leave out the includes of a repository's configuration.
+func (p Place) NoPrograms() (env []string, off []OffFilter, err error) {
+	cmd, err := hostgit.Command(hostgit.FromRoot(context.Background()), p.Root, "config", "--show-scope", "--includes", "-z", "--get-regexp", `^(filter|hook)\.`)
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.Env = append(cmd.Env, p.Env()...)
+	out, err := cmd.Output()
+	var none *exec.ExitError
+	if errors.As(err, &none) && none.ExitCode() == 1 {
+		return p.Env(), nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	person, own, needed := map[string]string{}, map[string]bool{}, map[string]bool{}
+	var names, hooks []string
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		key, value, set := strings.Cut(fields[i+1], "\n")
+		name := key[:strings.LastIndex(key, ".")]
+		if strings.HasPrefix(key, "hook.") {
+			hooks = append(hooks, name)
+			continue
+		}
+		if scope := fields[i]; scope == "system" || scope == "global" {
+			person[key] = value
+			continue
+		}
+		own[key] = true
+		if key == name+".required" {
+			// A key with no value is true.
+			needed[name] = !set || !slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(value))
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var set [][2]string
+	for _, name := range slices.Compact(names) {
+		if person[name+".clean"]+person[name+".smudge"]+person[name+".process"] == "" {
+			off = append(off, OffFilter{Name: strings.TrimPrefix(name, "filter."), Required: needed[name]})
+		}
+		required := cmp.Or(person[name+".required"], "false")
+		// An empty process also turns the two others off, so only what the checkout defines is set.
+		for _, key := range []string{name + ".clean", name + ".smudge", name + ".process"} {
+			if own[key] {
+				set = append(set, [2]string{key, person[key]})
+				if person[key] == "" {
+					required = "false"
+				}
+			}
+		}
+		set = append(set, [2]string{name + ".required", required})
+	}
+	slices.Sort(hooks)
+	for _, name := range slices.Compact(hooks) {
+		set = append(set, [2]string{name + ".enabled", "false"})
+	}
+	env = append(p.Env(), "GIT_CONFIG_COUNT="+strconv.Itoa(len(set)))
+	for i, kv := range set {
+		n := strconv.Itoa(i)
+		env = append(env, "GIT_CONFIG_KEY_"+n+"="+kv[0], "GIT_CONFIG_VALUE_"+n+"="+kv[1])
+	}
+	return env, off, nil
+}
+
 // git runs one git command in dir through [hostgit.Command] and returns its standard
 // output with surrounding space trimmed. The error carries git's message in the Stderr
 // field of [os/exec.ExitError], and every caller in this package discards it and falls back
@@ -268,8 +428,8 @@ func git(dir string, args ...string) (string, error) {
 // gitPath runs one git command in dir that prints one path, as [git] does, and returns
 // the path: git prints it unchanged and then one line end, so a line end or a space in
 // the path, also at its end, stays.
-func gitPath(dir string, args ...string) (string, error) {
-	cmd, err := hostgit.Command(context.Background(), dir, args...)
+func gitPath(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd, err := hostgit.Command(ctx, dir, args...)
 	if err != nil {
 		return "", &checkError{err: err}
 	}

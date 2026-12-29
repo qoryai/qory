@@ -132,9 +132,9 @@ Each command takes one scope:
   --target <org>/<workspace>/<target>    a target, by the tg_ id in the address of
                                          its page, such as acme/web/tg_0123456789abcdef
 
-list signs its request with the diagnostics key. set and unset sign theirs with your
-member key, so Qory Apiary shows you as the person who made the change. qory apiary
-enrol enrols both keys.
+list signs its request with the diagnostics key, which qory apiary enrol makes. set and
+unset sign theirs with your member key, which qory apiary login makes, so Qory Apiary
+shows you as the person who made the change.
 
 More: ` + apiaryDocs,
 	}

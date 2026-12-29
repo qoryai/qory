@@ -32,6 +32,7 @@
 package hostgit
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"os"
@@ -159,6 +160,16 @@ func Base(ctx context.Context) []string {
 	return os.Environ()
 }
 
+type fromRootKey struct{}
+
+// FromRoot returns ctx for a git in the checkout of a member: each git started with it starts in
+// the root folder and goes to its folder itself. The git of a member can be the shim of a version
+// manager, which picks the program that it starts by a file of its working folder, and a
+// repository can have that file.
+func FromRoot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fromRootKey{}, true)
+}
+
 // envOf is [Env] for a git started with ctx: [Base] of ctx in place of this process's
 // environment.
 func envOf(ctx context.Context) []string { return envFrom(Base(ctx)) }
@@ -244,10 +255,14 @@ func commandIn(ctx context.Context, dir string, env []string, args ...string) *e
 	return commandOf(ctx, dir, slices.Concat(env, noProtocol), slices.Concat(flags, noFetch, args))
 }
 
-// commandOf is git with all of its arguments and environment, at [gitIn]'s path.
+// commandOf is git with all of its arguments and environment, at [gitIn]'s path. With a ctx of
+// [FromRoot], dir is an argument.
 func commandOf(ctx context.Context, dir string, env, args []string) *exec.Cmd {
 	c := exec.CommandContext(ctx, "git", args...)
 	c.Dir = dir
+	if abs, err := filepath.Abs(dir); err == nil && ctx.Value(fromRootKey{}) != nil {
+		c.Dir, c.Args = string(filepath.Separator), slices.Insert(c.Args, 1, "-C", abs)
+	}
 	c.Env = env
 	c.Path, c.Err = gitIn(c.Env)
 	if c.Err == nil {
@@ -280,6 +295,24 @@ func Remote(ctx context.Context, dir string, base []string, args ...string) (*ex
 		return nil, err
 	}
 	return commandOf(ctx, dir, slices.Concat(env, []string{NoLazyFetch}), slices.Concat(flags, args)), nil
+}
+
+// AskNothing is the variable that keeps ssh from asking in the terminal, for a git of [Remote]
+// in dir with the environment base; none when the person chose the ssh that git runs. The look
+// for core.sshCommand reads no configuration of a repository around dir.
+func AskNothing(ctx context.Context, dir string, base []string) ([]string, error) {
+	if os.Getenv("GIT_SSH_COMMAND") != "" || os.Getenv("GIT_SSH") != "" {
+		return nil, nil
+	}
+	config, err := Unchecked(ctx, dir, base, "config", "--get", "core.sshCommand")
+	if err != nil {
+		return nil, err
+	}
+	config.Env = append(config.Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
+	if out, _ := config.Output(); len(bytes.TrimSpace(out)) > 0 {
+		return nil, nil
+	}
+	return []string{"GIT_SSH_COMMAND=ssh -o BatchMode=yes"}, nil
 }
 
 // LazyFetch is [Unchecked] for a git of a person's qory worktree command that needs the

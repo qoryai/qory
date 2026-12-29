@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/apiarydir"
-	"github.com/qoryai/qory/internal/foragerdir"
 )
 
 // memberKeyID is the id of the member key the tests store.
@@ -38,6 +36,8 @@ type variablesServer struct {
 	status      int
 	body        []byte
 	unsigned    bool
+	// date is the Date of the responses, when it is not empty.
+	date string
 	// received counts every request that reached the server, and the last one's method,
 	// path as sent, query, body and headers are kept.
 	received int
@@ -58,6 +58,9 @@ func variablesKeyed(t *testing.T) *variablesServer {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
+		if s.date != "" {
+			w.Header().Set("Date", s.date)
+		}
 		s.received++
 		s.method, s.path, s.query, s.sent, s.headers = r.Method, r.URL.EscapedPath(), r.URL.RawQuery, body, r.Header.Clone()
 		req := accesskey.Request{
@@ -285,7 +288,7 @@ func TestApiaryVariableUnsetRemovesTheName(t *testing.T) {
 	}
 }
 
-func TestApiaryVariableSetAndUnsetNeedAMemberKey(t *testing.T) {
+func TestApiaryVariableSetAndUnsetNeedALogIn(t *testing.T) {
 	for _, args := range [][]string{
 		{"set", "API_URL", "--org", "acme"},
 		{"unset", "API_URL", "--org", "acme"},
@@ -301,16 +304,78 @@ func TestApiaryVariableSetAndUnsetNeedAMemberKey(t *testing.T) {
 		}
 		_, _, err := runSplit(t, "value\n", append([]string{"apiary", "variable"}, args...)...)
 		if err == nil {
-			t.Fatalf("%s without a member key succeeded", args[0])
+			t.Fatalf("%s without a log-in succeeded", args[0])
 		}
-		if got := err.Error(); got != "Enrol a member key first: make a code on your account page." {
+		if got := err.Error(); got != "Log in first: qory apiary login <address>" {
 			t.Errorf("%s: %q", args[0], got)
 		}
 		if cmd.ExitCode(err) != cmd.ExitInput {
 			t.Errorf("%s: exit %d", args[0], cmd.ExitCode(err))
 		}
+		_, _, err = runSplit(t, "value\n", append(append([]string{"apiary", "variable"}, args...), "--server", s.URL)...)
+		if want := "Log in first: qory apiary login " + s.URL; err == nil || err.Error() != want {
+			t.Errorf("%s --server: %v, want %q", args[0], err, want)
+		}
 		if s.received != 0 {
 			t.Errorf("%s: %d requests sent", args[0], s.received)
+		}
+	}
+}
+
+// TestApiaryVariableSetWithAWrongClock gets a 401 whose Date is an hour ago: the clock is why,
+// not the log-in.
+func TestApiaryVariableSetWithAWrongClock(t *testing.T) {
+	s := variablesKeyed(t)
+	s.set(http.StatusUnauthorized, nil)
+	s.date = time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+	_, _, err := setVariable(t, "value\n", "API_URL", "--org", "acme")
+	if want := "Check this computer's clock, then try again: your log-in was not accepted."; err == nil || err.Error() != want {
+		t.Errorf("%v, want %q", err, want)
+	}
+}
+
+// TestApiaryVariableWithoutAnAnswer sets and unsets a variable while a proxy answers for
+// Qory Apiary, while the answer gets lost, and while nothing listens: qory cannot tell
+// whether the change was saved, but for a request that never left.
+func TestApiaryVariableWithoutAnAnswer(t *testing.T) {
+	const maybe = "\nqory cannot tell whether Qory Apiary saved the change."
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	for name, c := range map[string]struct {
+		answer      http.HandlerFunc
+		first, last string
+	}{
+		"502": {status(http.StatusBadGateway), "Check that <server> is reachable, then try again: 502 Bad Gateway.", maybe},
+		"503": {status(http.StatusServiceUnavailable), "Check that <server> is reachable, then try again: 503 Service Unavailable.", maybe},
+		"504": {status(http.StatusGatewayTimeout), "Check that <server> is reachable, then try again: 504 Gateway Timeout.", maybe},
+		"no answer": {func(_ http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			panic(http.ErrAbortHandler)
+		}, "Check that <server> is reachable: ", maybe},
+		"half an answer": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "10")
+			io.WriteString(w, "{")
+		}, "Check that <server> is reachable: reading the response: ", maybe},
+		"no connection": {nil, "Check that <server> is reachable: ", ""},
+	} {
+		for _, verb := range []string{"set", "unset"} {
+			t.Run(name+" "+verb, func(t *testing.T) {
+				s := variablesKeyed(t)
+				if c.answer == nil {
+					s.Close()
+				} else {
+					s.Config.Handler = c.answer
+				}
+				_, _, err := runSplit(t, "value\n", "apiary", "variable", verb, "API_URL", "--org", "acme")
+				if err == nil {
+					t.Fatal("it succeeded")
+				}
+				got, first := err.Error(), strings.ReplaceAll(c.first, "<server>", s.URL)
+				if !strings.HasPrefix(got, first) || !strings.HasSuffix(got, c.last) || c.last == "" && strings.Contains(got, "\n") {
+					t.Errorf("%q, want %q and %q", got, first, c.last)
+				}
+			})
 		}
 	}
 }
@@ -379,8 +444,8 @@ func TestApiaryVariableStopsAtABadName(t *testing.T) {
 
 // TestApiaryVariableSetShowsTheRefusal sets a variable that qory does not send, or that
 // Qory Apiary refuses or answers unsigned: each error is the line for the case, and a
-// value qory does not send is an input error with no request. <host>, <server> and <dir>
-// stand for the server's directory name, its URL and the member key's directory.
+// value qory does not send is an input error with no request. <host> and <server> stand for
+// the server's directory name and its URL.
 func TestApiaryVariableSetShowsTheRefusal(t *testing.T) {
 	for _, c := range []struct {
 		status   int
@@ -398,10 +463,9 @@ func TestApiaryVariableSetShowsTheRefusal(t *testing.T) {
 		{http.StatusServiceUnavailable, `{"error":"unavailable"}`,
 			"Check API_URL on acme/web with the instance admin of <host>: the request was not accepted: unavailable (503).", "", false},
 		{http.StatusUnauthorized, "",
-			"Remove access-key-secret and apiary.json from <dir>, then run `qory apiary enrol <server> <code>` again: <host> did not accept the member key " + memberKeyID + " (401).\n" +
-				"If the key is still on your account page, set this computer's clock: Qory Apiary refuses a request more than 300 seconds from its clock.", "", false},
+			"Log in again: qory apiary login <server>", "", false},
 		{http.StatusNoContent, "",
-			"Check that <server> is the server the member key in <dir> was enrolled with: its response (204) is not signed with the pinned server key, so qory cannot tell whether Qory Apiary saved the change.", "", true},
+			"Check the address <server>, then log in again: another server answered.\nThe response (204) is not signed with the server key of the log-in, so qory cannot tell whether Qory Apiary saved the change.", "", true},
 		{0, "", "Pass a value of at most 16384 bytes on standard input: the value is longer.", strings.Repeat("v", 16385), false},
 		{0, "", "Pass the value as UTF-8 text on standard input: the value has bytes that are not UTF-8.", "va\xfflue", false},
 	} {
@@ -413,9 +477,8 @@ func TestApiaryVariableSetShowsTheRefusal(t *testing.T) {
 			value = "https://api.example.com\n"
 		}
 		_, _, err := setVariable(t, value, "API_URL", "--workspace", "acme/web")
-		root, _ := apiarydir.Root()
 		host, _ := apiarydir.HostName(s.URL)
-		want := strings.NewReplacer("<host>", host, "<server>", s.URL, "<dir>", string(apiarydir.KeyDir(root, host, apiarydir.KindMember))).Replace(c.want)
+		want := strings.NewReplacer("<host>", host, "<server>", s.URL).Replace(c.want)
 		if err == nil || err.Error() != want {
 			t.Errorf("%d: %v, want %q", c.status, err, want)
 		}
@@ -429,82 +492,5 @@ func TestApiaryVariableSetShowsTheRefusal(t *testing.T) {
 		if s.received != received {
 			t.Errorf("%d: %d requests sent, want %d", c.status, s.received, received)
 		}
-	}
-}
-
-// TestApiaryEnrolStoresAMemberKeyBesideTheDiagnosticsKey enrols a member code for a
-// server with a diagnostics key: the member key goes to the directory member, and the
-// diagnostics key stays as it was.
-func TestApiaryEnrolStoresAMemberKeyBesideTheDiagnosticsKey(t *testing.T) {
-	s := diagnosticsEnrolServer(t)
-	dir := storeDiagnosticsKey(t, s.URL, json.RawMessage(s.keys()), newKey(t))
-	before, err := os.ReadFile(filepath.Join(dir, apiarydir.SecretFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.kind = "member"
-	out, _, err := enrolApiary(t, s, s.code(1, false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	host := filepath.Base(dir)
-	if want := "Enrolled member key ak_0123456789abcdef for " + host + ".\n"; out != want {
-		t.Errorf("stdout %q, want %q", out, want)
-	}
-	member := filepath.Join(dir, apiarydir.MemberDirName)
-	wantMode(t, member, 0o700)
-	for _, name := range []string{apiarydir.SecretFile, apiarydir.SettingsFile, foragerdir.InstanceFile} {
-		wantMode(t, filepath.Join(member, name), 0o600)
-	}
-	for _, name := range []string{foragerdir.NewSecretFile, foragerdir.PendingFile, foragerdir.AnswerFile} {
-		wantNoFile(t, filepath.Join(member, name))
-	}
-	root, _ := apiarydir.Root()
-	key, err := apiarydir.Read(root, host, apiarydir.KindMember)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sent := s.sent(); key.Secret.PublicKey().String() != sent[len(sent)-1].PublicKey {
-		t.Error("the member key is not the key the server enrolled")
-	}
-	after, _ := os.ReadFile(filepath.Join(dir, apiarydir.SecretFile))
-	if string(after) != string(before) {
-		t.Error("the diagnostics key changed")
-	}
-	if _, err := apiarydir.Read(root, host, apiarydir.KindDiagnostics); err != nil {
-		t.Errorf("the diagnostics key does not read: %v", err)
-	}
-}
-
-// TestEnrolStopsAtAMemberCode is a qecm_ code given to qory access-key enrol: the command
-// stops with an error whose first line points to qory apiary enrol, before a key is made
-// or anything is sent.
-func TestEnrolStopsAtAMemberCode(t *testing.T) {
-	emptyDir(t)
-	srv := newEnrolServer(t)
-	srv.kind = "member"
-	writeFile(t, foragerFile(), commentedForager)
-	dir := configDir()
-	before := snapshot(t, string(dir))
-	code := srv.code(1, false)
-	out, errOut, err := runSplit(t, "", "access-key", "enrol", srv.URL, code)
-	if err == nil {
-		t.Fatal("enrol with a member code succeeded")
-	}
-	if want := "This is a member code: run `qory apiary enrol <server> <code>`."; firstLine(err.Error()) != want {
-		t.Errorf("first line %q does not start with %q", firstLine(err.Error()), want)
-	}
-	if cmd.ExitCode(err) != cmd.ExitInput {
-		t.Errorf("exit %d", cmd.ExitCode(err))
-	}
-	if out != "" || errOut != "" {
-		t.Errorf("printed\n%s%s", out, errOut)
-	}
-	if n := len(srv.sent()); n != 0 {
-		t.Errorf("%d requests reached the server", n)
-	}
-	after := snapshot(t, string(dir))
-	if len(after) != len(before) {
-		t.Errorf("files before %v, after %v", before, after)
 	}
 }

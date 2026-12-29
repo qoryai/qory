@@ -439,12 +439,9 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 	wants := []string{head, tip}
 	var start string
 	if !clean {
-		message := fmt.Sprintf("Merge branch %s, with conflict markers", ref)
-		out, err := h.commit(ctx, h.dir, "commit-tree", "--no-gpg-sign", "-p", head, "-p", tip, "-m", message, tree)
-		if err != nil {
+		if start, err = h.commitTree(ctx, head, tip, fmt.Sprintf(mergeStartMessage, ref), tree); err != nil {
 			return MergeResult{}, gitFailedWith(err)
 		}
-		start = strings.TrimSpace(out)
 		wants = append(wants, start)
 	}
 	if err := h.copyInto(ctx, folder, wants); err != nil {
@@ -551,6 +548,9 @@ func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i 
 	r.conflict = mergeConflict{head: head, base: tip, start: start, paths: strings.Join(paths, "\x00") + "\x00", open: true}
 	return done(MergeConflicted)
 }
+
+// mergeStartMessage is the message of a merge-start commit, with the branch that it merges.
+const mergeStartMessage = "Merge branch %s, with conflict markers"
 
 // identity is the author and the committer of the commits that qory makes, as [commitLeft]
 // has them.
@@ -680,8 +680,11 @@ var errMergeHeadBad error = &mergeError{contracts.EndCodeRepositoryCheckFailed, 
 // readMergeHead is the commit that .git/MERGE_HEAD of the repository at dir names, "" when
 // there is no such file. It reads the file once and follows no link: a file that is not a
 // regular one, or that is not one full commit id on one line, is an error.
-func readMergeHead(dir string) (string, error) {
-	f, err := os.OpenFile(filepath.Join(dir, ".git", "MERGE_HEAD"), os.O_RDONLY|render.OpenFlags, 0)
+func readMergeHead(dir string) (string, error) { return mergeHeadOf(filepath.Join(dir, ".git")) }
+
+// mergeHeadOf is [readMergeHead] of the git folder gitDir.
+func mergeHeadOf(gitDir string) (string, error) {
+	f, err := os.OpenFile(filepath.Join(gitDir, "MERGE_HEAD"), os.O_RDONLY|render.OpenFlags, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
@@ -755,6 +758,14 @@ type mergeHistory struct {
 	// in dir.
 	read, commit gitRunner
 	dir, url     string
+	// env are more variables of the git of mergeTree, as read and commit have them.
+	env []string
+}
+
+// commitTree makes the commit of tree with the parents head and tip, and returns it.
+func (h *mergeHistory) commitTree(ctx context.Context, head, tip, message, tree string) (string, error) {
+	out, err := h.commit(ctx, h.dir, "commit-tree", "--no-gpg-sign", "-p", head, "-p", tip, "-m", message, tree)
+	return strings.TrimSpace(out), err
 }
 
 // openMergeHistory is the history repository of b, made at the first call with the commits
@@ -961,7 +972,7 @@ func (h *mergeHistory) mergeTree(ctx context.Context, head, tip string) (tree st
 	if err != nil {
 		return "", nil, false, err
 	}
-	cmd.Env = append(proxygit.Env(cmd.Env, noRemote), ceiling(h.dir))
+	cmd.Env = slices.Concat(proxygit.Env(cmd.Env, noRemote), []string{ceiling(h.dir)}, h.env)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = time.Second

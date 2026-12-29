@@ -161,7 +161,7 @@ func (p *reviewJoinPlan) listedAt(dir string) int {
 	return slices.IndexFunc(p.listed, func(l listedReview) bool { return l.dir == dir })
 }
 
-// writePutBack makes the copy of each further repository of put_back.base, in a container
+// writePutBack makes the copy of each further repository of put_back.base, with run,
 // as [reviewJoinPlan.makeCopy] makes the copy of the run's repository, from the private
 // git source that the steps were cloned from, and writes put-back.json to the folder
 // second of the step results, see [putBackFile]. Everything comes from the objects of the
@@ -170,7 +170,7 @@ func (p *reviewJoinPlan) listedAt(dir string) int {
 //
 // A change request folder of put_back.base has the copy that [reviewJoinPlan.copyListed]
 // makes, its commit_folder, which must be of the commit that the steps ran on.
-func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
+func (p *reviewJoinPlan) writePutBack(ctx context.Context, run copyRunner, out io.Writer) error {
 	if !p.stepsPutBack() {
 		return nil
 	}
@@ -189,7 +189,7 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 		if err != nil {
 			return reviewCopyStop(err)
 		}
-		left, err := copyInContainer(ctx, run, spec, s, r.Source, f.folder, "-"+strconv.Itoa(f.index), out)
+		left, err := run(ctx, s, r.Source, f.folder, "-"+strconv.Itoa(f.index), out)
 		if err != nil {
 			return err
 		}
@@ -294,36 +294,36 @@ func writePutBackFile(dir string, file putBackFile) (err error) {
 	return err
 }
 
-// copyInContainer runs s, the copy session of folder, in a container of the run's image,
-// with source, the git folder that it reads, read-only and the copy's folder writable,
-// and no other bind, and returns the paths of the commit that the copy leaves out. name
-// is added to the container's name. Its lines go to out. Each error is a [reviewStop], or
-// ctx's error once ctx has ended.
-func copyInContainer(ctx context.Context, run openedRun, spec *runSpec, s reviewcopy.Session, source string, folder reviewcopy.Folder, name string, out io.Writer) ([]reviewcopy.Entry, error) {
-	c := gitContainerFor(run, spec, spec.RunID, runcopy.GitSession{Command: s.Command, Args: s.Args, Env: s.Env, Dir: s.Dir},
-		[]wall.Mount{{Path: source, ReadOnly: true}, {Path: folder.Root()}}, out)
-	c.Name = "qory-review-copy-" + spec.RunID + name
-	limited, cancel := context.WithTimeout(ctx, runcopy.SessionMax)
-	defer cancel()
-	code, err := runGitContainer(limited, c)
-	switch {
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case limited.Err() != nil:
-		return nil, reviewStop(fmt.Sprintf("The session that copies the commit passed its limit of %s, so the review did not start", runcopy.SessionMax), "")
-	case err != nil:
-		return nil, reviewStop("The container that copies the commit did not start, so the review did not start", shownError(err))
+// copyInContainer is the [copyRunner] of a run on a machine: a container of the run's image,
+// with the source read-only and the copy's folder writable, and no other bind. The name is
+// added to the container's name.
+func copyInContainer(run openedRun, spec *runSpec) copyRunner {
+	return func(ctx context.Context, s reviewcopy.Session, source string, folder reviewcopy.Folder, name string, out io.Writer) ([]reviewcopy.Entry, error) {
+		c := gitContainerFor(run, spec, spec.RunID, runcopy.GitSession{Command: s.Command, Args: s.Args, Env: s.Env, Dir: s.Dir},
+			[]wall.Mount{{Path: source, ReadOnly: true}, {Path: folder.Root()}}, out)
+		c.Name = "qory-review-copy-" + spec.RunID + name
+		limited, cancel := context.WithTimeout(ctx, runcopy.SessionMax)
+		defer cancel()
+		code, err := runGitContainer(limited, c)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case limited.Err() != nil:
+			return nil, reviewStop(fmt.Sprintf("The session that copies the commit passed its limit of %s, so the review did not start", runcopy.SessionMax), "")
+		case err != nil:
+			return nil, reviewStop("The container that copies the commit did not start, so the review did not start", shownError(err))
+		}
+		left, rerr := folder.Result()
+		switch {
+		case code != 0 && rerr != nil:
+			return nil, reviewStop(fmt.Sprintf("The session that copies the commit exited with %d, so the review did not start", code), shownError(rerr))
+		case code != 0:
+			return nil, reviewStop(fmt.Sprintf("The session that copies the commit exited with %d, so the review did not start", code), "")
+		case rerr != nil:
+			return nil, reviewCopyStop(rerr)
+		}
+		return left, nil
 	}
-	left, rerr := folder.Result()
-	switch {
-	case code != 0 && rerr != nil:
-		return nil, reviewStop(fmt.Sprintf("The session that copies the commit exited with %d, so the review did not start", code), shownError(rerr))
-	case code != 0:
-		return nil, reviewStop(fmt.Sprintf("The session that copies the commit exited with %d, so the review did not start", code), "")
-	case rerr != nil:
-		return nil, reviewCopyStop(rerr)
-	}
-	return left, nil
 }
 
 // linksLeftOut is n, the count of links and submodules a copy leaves out, as a line

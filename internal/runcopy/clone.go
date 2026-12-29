@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/qoryai/qory/internal/checkout"
+	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/preparation"
 )
 
@@ -327,16 +328,10 @@ func (d Dir) copySettings(ctx context.Context, src, bare, dest string) error {
 	default:
 		return err
 	}
-	for _, key := range []string{"user.name", "user.email"} {
-		value, err := git(ctx, src, "config", "--local", "--get", key)
-		if err != nil {
-			continue
-		}
-		if _, err := git(ctx, dest, "config", key, strings.TrimSpace(value)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return hostgit.CopyIdentity(
+		func(args ...string) (string, error) { return git(ctx, src, args...) },
+		func(args ...string) (string, error) { return git(ctx, dest, args...) },
+	)
 }
 
 // withoutCredentials is the remote address raw with no password and no query, and with no

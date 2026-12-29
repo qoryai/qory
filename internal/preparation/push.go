@@ -797,7 +797,7 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 			return false, err
 		}
 	}
-	if err := commitIndex(ctx, git, dir, message); err != nil {
+	if err := commitIndex(ctx, git, stepGit(noRemote, "", identity...), dir, message); err != nil {
 		return false, err
 	}
 	if merging == "" {
@@ -805,7 +805,7 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 	}
 	// git reset removed MERGE_HEAD: the merge stays open for the next session. git update-ref
 	// writes no MERGE_HEAD, so the file is written as git merge writes it.
-	if err := writeMergeHead(dir, merging); err != nil {
+	if err := writeMergeHead(filepath.Join(dir, ".git"), merging); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -831,10 +831,10 @@ func ownMarkers(ctx context.Context, git gitRunner, dir, history string, c merge
 	return unfinished(ctx, git, dir, history, c.start, c.paths, "HEAD")
 }
 
-// writeMergeHead writes .git/MERGE_HEAD of the repository at dir with commit, in place of
-// a file there and never through a link.
-func writeMergeHead(dir, commit string) error {
-	path := filepath.Join(dir, ".git", "MERGE_HEAD")
+// writeMergeHead writes MERGE_HEAD of the git folder gitDir with commit, in place of a file
+// there and never through a link.
+func writeMergeHead(gitDir, commit string) error {
+	path := filepath.Join(gitDir, "MERGE_HEAD")
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -849,16 +849,15 @@ func writeMergeHead(dir, commit string) error {
 	return err
 }
 
-// commitIndex commits the index of the repository at dir with message, as [commitName], when
-// it differs from HEAD.
-func commitIndex(ctx context.Context, git gitRunner, dir, message string) error {
+// commitIndex commits the index of the repository at dir with message, when it differs from
+// HEAD. commit is git with the author and the committer.
+func commitIndex(ctx context.Context, git, commit gitRunner, dir, message string) error {
 	// hostgit sets diff.ignoreSubmodules=all, which would hide a repository in the repository.
 	if _, err := git(ctx, dir, "diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none"); err == nil {
 		return nil
 	} else if ge := (*gitError)(nil); !errors.As(err, &ge) || ge.exit != 1 {
 		return err
 	}
-	commit := stepGit(noRemote, "", "GIT_AUTHOR_NAME="+commitName, "GIT_AUTHOR_EMAIL="+commitEmail, "GIT_COMMITTER_NAME="+commitName, "GIT_COMMITTER_EMAIL="+commitEmail)
 	// The diff found a change, and git commit counts none in a gitlink alone.
 	_, err := commit(ctx, dir, "commit", "--quiet", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", message)
 	return err
@@ -1065,22 +1064,29 @@ func restoreSetup(ctx context.Context, git gitRunner, dir string, c mergeConflic
 	return resetPaths(ctx, dir, c.start, paths)
 }
 
-// changedPaths is each path git status lists in dir, with no rename, so a moved file is
-// two paths. With a gitlink, .gitmodules can make git status run git status in the
-// repository there, and with it a program set in that repository's configuration, which
-// no check read: --ignore-submodules=all wins over .gitmodules.
+// changedPaths is each path git status lists in dir, see [changedEntries].
 func changedPaths(ctx context.Context, git gitRunner, dir string) ([]string, error) {
-	status, err := git(ctx, dir, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all")
+	entries, err := changedEntries(ctx, git, dir)
 	if err != nil {
 		return nil, err
 	}
 	var paths []string
-	for _, entry := range strings.Split(status, "\x00") {
-		if len(entry) >= 4 {
-			paths = append(paths, entry[3:])
-		}
+	for _, entry := range entries {
+		paths = append(paths, entry[3:])
 	}
 	return paths, nil
+}
+
+// changedEntries is each entry git status lists in dir, two letters, a space and the path, with
+// no rename, so a moved file is two entries. With a gitlink, .gitmodules can make git status run
+// git status in the repository there, and with it a program set in that repository's
+// configuration, which no check read: --ignore-submodules=all wins over .gitmodules.
+func changedEntries(ctx context.Context, git gitRunner, dir string) ([]string, error) {
+	status, err := git(ctx, dir, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(strings.Split(status, "\x00"), func(entry string) bool { return len(entry) < 4 }), nil
 }
 
 // leftOut reports whether path, relative to the repository at dir, stays out of a commit:

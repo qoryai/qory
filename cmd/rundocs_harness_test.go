@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -424,7 +425,7 @@ func TestARunCodeComposesAHarnessDocumentThatDefinesAStack(t *testing.T) {
 					Workflows map[string]contracts.HarnessWorkflow `json:"workflows"`
 				} `json:"harness"`
 			}
-			if json.Unmarshal(data, &doc) != nil || doc.Harness.Workflows["hello"] != (contracts.HarnessWorkflow{Access: "write", Plan: "build-plan", Tier: "thinking"}) {
+			if json.Unmarshal(data, &doc) != nil || !reflect.DeepEqual(doc.Harness.Workflows["hello"], contracts.HarnessWorkflow{Access: "write", Plan: "build-plan", Tier: "thinking"}) {
 				t.Errorf("harness.yaml has:\n%s", data)
 			}
 			r.noAddress(t)

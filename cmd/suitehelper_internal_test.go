@@ -64,7 +64,9 @@ type fakeVersion struct {
 	cancelled      bool
 	withdrawn      bool
 	// approved is whether a gate approved this version of its artifact.
-	approved      bool
+	approved bool
+	// stage is the id of the stage that the version was written in, "" for none.
+	stage         string
 	file, content string
 }
 
@@ -100,6 +102,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		type version struct {
 			ID        string        `json:"id"`
 			Number    int           `json:"number"`
+			Stage     string        `json:"stage_id,omitempty"`
 			Writer    runapi.Writer `json:"writer"`
 			Cancelled bool          `json:"cancelled"`
 			Withdrawn bool          `json:"withdrawn"`
@@ -128,7 +131,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 				a.Approved = &id
 			}
 			a.Versions = append(a.Versions, version{
-				ID: id, Number: v.number,
+				ID: id, Number: v.number, Stage: v.stage,
 				Writer:    runapi.Writer{Kind: "run", RunID: v.runID},
 				Cancelled: v.cancelled, Withdrawn: v.withdrawn,
 				Files: []file{{v.file, len(v.content), hex.EncodeToString(sum[:])}},
@@ -1283,7 +1286,7 @@ func TestThePointTextsHaveAtMost100Characters(t *testing.T) {
 	for _, text := range []string{
 		fmt.Sprintf(textPointExit, -1),
 		fmt.Sprintf(textPointNoStartExit, 125), textPointNoStartShell, textPointNoStartMac, textPointNoStartNone, textPointNoStartFolder,
-		textPointNoStartClone, textPointNoStartHead, fmt.Sprintf(textPointNoStartCap, 60), fmt.Sprintf(textPointTimeout, 60), textPointStopped,
+		textPointNoStartClone, textPointNoStartHead, fmt.Sprintf(textPointNoStartCap, "60 minutes"), fmt.Sprintf(textPointTimeout, "60 minutes"), textPointStopped,
 		textPointDenied,
 	} {
 		if len(text) > 100 || !validPoint(runapi.Point{Text: text, Action: "run_again"}) || strings.HasSuffix(text, "..") {
@@ -1323,7 +1326,7 @@ func TestTheLinesOfQoryRunStartWithTheFixInAtMost100Characters(t *testing.T) {
 	}
 	for _, text := range []string{
 		fmt.Sprintf(textPointNoStartExit, 125), fmt.Sprintf(textPointNoStartExit, 100000), textPointNoStartMac, textPointNoStartNone,
-		textPointNoStartShell, textPointNoStartFolder, textPointNoStartClone, textPointNoStartHead, fmt.Sprintf(textPointNoStartCap, 60),
+		textPointNoStartShell, textPointNoStartFolder, textPointNoStartClone, textPointNoStartHead, fmt.Sprintf(textPointNoStartCap, "60 minutes"),
 	} {
 		lines = append(lines, shownLine(text))
 	}

@@ -636,3 +636,25 @@ func TestASealedMemoResolvesWithNoLookup(t *testing.T) {
 		t.Errorf("git ran: %v", commands)
 	}
 }
+
+// TestAGitOfAPersonHidesTheAddress has the git of the person, with their configuration, and a
+// failed fetch that names the source as the texts of the run do.
+func TestAGitOfAPersonHidesTheAddress(t *testing.T) {
+	url, _, second := remote(t)
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	run(t, t.TempDir(), "config", "--global", "url."+url+".insteadOf", "https://git.example.com/acme/harness")
+	named := source.NewNamed("the workspace's harness")
+	opts := source.Options{Cache: t.TempDir(), Git: &source.Git{Named: named, AsPerson: true}, Name: named.Base()}
+	src := stack.Source{Git: "https://git.example.com/acme/harness", Ref: "main", Path: "modules/core"}
+	r, err := source.Resolve(t.TempDir(), src, opts)
+	if err != nil || r.Commit != second {
+		t.Fatalf("got %+v, %v, want %s", r, err, second)
+	}
+	src.Git += "-gone"
+	_, err = source.Resolve(t.TempDir(), src, opts)
+	var fetch *source.FetchError
+	if !errors.As(err, &fetch) || fetch.Error() != "the fetch of "+named.Base()+" failed" {
+		t.Errorf("the error is %v", err)
+	}
+}

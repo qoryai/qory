@@ -40,8 +40,8 @@ func TestLoginDocuments(t *testing.T) {
 // TestApiaryEnrolRefusesAHostName has qory apiary enrol refuse a host name that does not
 // fit a key's name: only the log-in makes one fit.
 func TestApiaryEnrolRefusesAHostName(t *testing.T) {
-	const code = "qecm_01JB8Z3K5Q7R9T2V4W6X8Y0A1C.uoES-kuj1vk0sq0qoGlmAg"
-	err := apiaryEnrol(t.Context(), io.Discard, io.Discard, "https://apiary.example", code, accesskey.DefaultName("Dana's MacBook"))
+	const code = "qecd_01JB8Z3K5Q7R9T2V4W6X8Y0A1C.uoES-kuj1vk0sq0qoGlmAg"
+	err := apiaryEnrol(t.Context(), io.Discard, io.Discard, kindDiagnostics, "https://apiary.example", code, accesskey.DefaultName("Dana's MacBook"))
 	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "Give this computer a host name of letters, digits, dots, underscores and dashes: ") {
 		t.Errorf("the error is %v", err)
 	}

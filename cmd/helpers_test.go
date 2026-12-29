@@ -1,6 +1,7 @@
 package cmd_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/parserfetch"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/testenv"
@@ -31,6 +33,9 @@ func TestMain(m *testing.M) {
 	// No test reaches npm: qory run installs its runtime only in the tests of the
 	// install, which set a stub registry.
 	cmd.SetInstallRuntimes(false)
+	// Nor does a session of a member, which gets no parsers but in their test.
+	cmd.SetMemberParsers(func(context.Context, io.Writer) (parserfetch.Folder, error) { return parserfetch.Folder{}, nil })
+	cmd.KeepTempFolders()
 	// CI runs the tests as root, which a walled run stops for. The uid of the check is the
 	// uid of wall.user in the tests' forager.yaml, 1000:1000.
 	cmd.SetQoryUID(1000)
@@ -53,6 +58,14 @@ func TestMain(m *testing.M) {
 	if address := os.Getenv("QORY_TEST_APIARY_LOGIN"); address != "" {
 		root := cmd.Root()
 		root.SetArgs([]string{"apiary", "login", address})
+		os.Exit(cmd.ExitCode(root.Execute()))
+	}
+	// A test that stops qory apiary mcp as a separate process starts this binary with the
+	// address in QORY_TEST_APIARY_MCP and the composed home in QORY_TEST_APIARY_MCP_HOME.
+	if address := os.Getenv("QORY_TEST_APIARY_MCP"); address != "" {
+		cmd.SetMemberHome(os.Getenv("QORY_TEST_APIARY_MCP_HOME"), 0)
+		root := cmd.Root()
+		root.SetArgs([]string{"apiary", "mcp", address})
 		os.Exit(cmd.ExitCode(root.Execute()))
 	}
 	// A test that needs qory run agent-env as a separate process, since it replaces

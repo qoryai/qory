@@ -557,8 +557,8 @@ func TestTheReviewJoinStopsOnAFoldersSuiteOfAnotherCommit(t *testing.T) {
 	last := &suiteRecord{folders: map[string]*suiteRecord{webEntry: {path: "/x/s.json", head: strings.Repeat("c", 40)}}}
 	spec := &runSpec{}
 	spec.Wall, spec.Dir, spec.Mounts = &wall.Docker{}, cwd, []wall.Mount{{Path: cwd}}
-	_, err := planReviewJoin(t.Context(), reviewJoinSetup{
-		spec: spec, workflow: "review-implementation", root: cwd, cwd: cwd, in: t.TempDir(),
+	_, err := planReviewJoin(t.Context(), spec, reviewJoinSetup{
+		workflow: "review-implementation", root: cwd, cwd: cwd, in: t.TempDir(),
 		number: 2, runtime: "claude", branch: branch, suite: last,
 	})
 	if !hasStop(err, "The last suite ran on another commit than the pushed one, so the review did not start") ||
@@ -625,14 +625,14 @@ func TestAFolderWithATestRunsItsSuiteWhenTheWorkingFolderSetsNone(t *testing.T) 
 	join := &runSpec{}
 	join.Wall, join.Dir, join.Mounts = &wall.Docker{}, cwd, []wall.Mount{{Path: cwd}}
 	setup := reviewJoinSetup{
-		run: noAPIRun{}, spec: join, workflow: "review-implementation", root: cwd, cwd: cwd, in: t.TempDir(),
+		run: noAPIRun{}, workflow: "review-implementation", root: cwd, cwd: cwd, in: t.TempDir(),
 		number: 2, runtime: "claude", branch: branch, suite: kept, noTest: true,
 	}
-	if _, err := planReviewJoin(t.Context(), setup); !hasStop(err, "The run has no run API, so the review did not start") {
+	if _, err := planReviewJoin(t.Context(), join, setup); !hasStop(err, "The run has no run API, so the review did not start") {
 		t.Errorf("the plan returned %v, want it past the suites, to the run API", err)
 	}
 	setup.noTest = false
-	if _, err := planReviewJoin(t.Context(), setup); !hasStop(err, "The run has no suite result for the pushed commit") {
+	if _, err := planReviewJoin(t.Context(), join, setup); !hasStop(err, "The run has no suite result for the pushed commit") {
 		t.Errorf("with a test of the working folder the plan returned %v, want the stop of its suite", err)
 	}
 

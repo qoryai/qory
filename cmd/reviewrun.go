@@ -28,7 +28,7 @@ import (
 // poster, the run's target, and the base that the run posts for the target.
 type findingsRun struct {
 	poster *findingsPoster
-	run    openedRun
+	run    runCalls
 	code   *codeRun
 	runID  string
 	target contracts.Target
@@ -59,7 +59,7 @@ type findingsRun struct {
 // newFindingsRun is the findings of a dispatched run that has a target and a run API; nil
 // for any other run, which has no findings to read or post. said prints a line of the run,
 // see [findingsPoster.said].
-func newFindingsRun(run openedRun, code *codeRun, runID string, said func(string)) *findingsRun {
+func newFindingsRun(run runCalls, code *codeRun, runID string, said func(string)) *findingsRun {
 	if code == nil || code.targetRef == nil || !hasRunAPI(run) {
 		return nil
 	}
@@ -471,7 +471,7 @@ func (f *findingsRun) postSuite(ctx context.Context, ending suiteEnding) (*check
 
 // postSuiteOf is [findingsRun.postSuite] for the stage whose id is stage.
 func (f *findingsRun) postSuiteOf(ctx context.Context, stage string, ending suiteEnding) (*checkPost, error) {
-	return f.postCheck(ctx, stage, "qory posted no finding of the suite", func(found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+	return f.postCheck(ctx, stage, "qory posted no finding of the suite", nil, func(found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
 		return where{f.target, stage}.suiteEvents(&refs{}, ending, found)
 	})
 }
@@ -528,8 +528,8 @@ const textHookNoFindings = "qory could not read the stage's findings"
 // of each agent hook by the hook's index, nil for one whose report qory did not read, see
 // [where.hookEvents],
 // with the base of the run. It returns the post as [findingsRun.postSuite] does: nil for a
-// run with no findings and a post with no event.
-func (f *findingsRun) postHooks(ctx context.Context, records []hookrun.Record, agents map[int]*reviewround.Report) (*checkPost, error) {
+// run with no findings and a post with no event. noted is that of [findingsRun.postCheck].
+func (f *findingsRun) postHooks(ctx context.Context, records []hookrun.Record, agents map[int]*reviewround.Report, noted notedFindings) (*checkPost, error) {
 	if !f.active() {
 		return nil, nil
 	}
@@ -542,15 +542,21 @@ func (f *findingsRun) postHooks(ctx context.Context, records []hookrun.Record, a
 	if err != nil {
 		return nil, err
 	}
-	return f.postCheck(ctx, stage.id, what, func(found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+	return f.postCheck(ctx, stage.id, what, noted, func(found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
 		return where{f.target, stage.id}.hookEvents(&refs{}, records, agents, found)
 	})
 }
 
+// notedFindings keeps found, the findings before the first post of a check, and returns those that
+// it kept in an earlier call, nil for none. It is nil for a check that qory posts once.
+type notedFindings func(found contracts.Findings) (*contracts.Findings, error)
+
 // postCheck reads the findings, then posts the events that events makes of them for a
 // check of the session in the stage, with the base of the run. what ends the cause of a
-// stop of events: "so qory ...". It returns the post, nil for one with no event.
-func (f *findingsRun) postCheck(ctx context.Context, stage, what string, events func(contracts.Findings) ([]contracts.FindingsPostEvent, error)) (*checkPost, error) {
+// stop of events: "so qory ...". It returns the post, nil for one with no event. When noted has
+// the findings of an earlier call, the events are those of that call, and it posts the ones that
+// are not stored since.
+func (f *findingsRun) postCheck(ctx context.Context, stage, what string, noted notedFindings, events func(contracts.Findings) ([]contracts.FindingsPostEvent, error)) (*checkPost, error) {
 	const ended = "the session did not end"
 	found, err := f.poster.read(ctx, ended)
 	if err != nil {
@@ -559,19 +565,38 @@ func (f *findingsRun) postCheck(ctx context.Context, stage, what string, events 
 	if err := fullWindow(found, ended); err != nil {
 		return nil, err
 	}
-	posted, err := events(found)
+	var earlier *contracts.Findings
+	if noted != nil {
+		if earlier, err = noted(found); err != nil {
+			return nil, err
+		}
+	}
+	before := found
+	if earlier != nil {
+		before = *earlier
+	}
+	all, err := events(before)
+	posted := all
+	if err == nil && earlier != nil {
+		posted, err = eventsLeft(all, before, found)
+	}
 	if err != nil {
 		return nil, reviewStop("The findings of the work item do not pass qory's checks, so "+what, shownError(err))
 	}
 	bases := f.bases(found)
-	if len(posted) == 0 && len(bases) == 0 {
+	if len(all) == 0 && len(bases) == 0 {
 		return nil, nil
 	}
-	answer, after, err := f.poster.post(ctx, f.occasion(), ended, bases, posted)
-	if err != nil || len(posted) == 0 {
-		return nil, err
+	post := &checkPost{stage: stage, after: found, closed: closesBlocking(stage, all, before)}
+	if len(posted) > 0 || len(bases) > 0 {
+		if post.answer, post.after, err = f.poster.post(ctx, f.occasion(), ended, bases, posted); err != nil {
+			return nil, err
+		}
 	}
-	return &checkPost{stage: stage, answer: answer, after: after, closed: closesBlocking(stage, posted, found)}, nil
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return post, nil
 }
 
 // noteSession records the newest verdict of the run before a session joins, which
@@ -741,6 +766,26 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, r
 	return events, missing, nil
 }
 
+// recordedVerdict reads what the review session of p recorded, for [findingsRun.finishReview]:
+// newest is the id of the newest verdict of the run, "" for none, recorded whether the session
+// recorded a verdict that stands, and reports whether the round reads the reports.
+func (f *findingsRun) recordedVerdict(ctx context.Context, p *reviewJoinPlan) (newest string, recorded, reports bool, err error) {
+	newest, err = newestVerdict(ctx, p.client, f.runID)
+	if err != nil {
+		return "", false, false, withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
+	}
+	recorded = newest != p.verdictBefore
+	reports = !recorded || hasReports(p.reports)
+	if recorded {
+		own, err := agentVerdict(ctx, p.client, f.runID)
+		if err != nil {
+			return "", false, false, withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
+		}
+		recorded = own == nil || own.verdict != runapi.VerdictPassed
+	}
+	return newest, recorded, reports, nil
+}
+
 // finishReview posts the findings of the review round and sends its verdict, after the
 // review session ended and succeeded. It reads the report of each expected role and posts
 // the events. If the session recorded a verdict and left no report, the round has no
@@ -756,23 +801,23 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan, rep r
 	if f == nil || p.findings == nil {
 		return nil
 	}
-	id, err := newestVerdict(ctx, p.client, f.runID)
+	newest, recorded, reports, err := f.recordedVerdict(ctx, p)
 	if err != nil {
-		return withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
+		return err
 	}
-	recorded := id != p.verdictBefore
-	reports := !recorded || hasReports(p.reports)
-	if recorded {
-		own, err := agentVerdict(ctx, p.client, f.runID)
-		if err != nil {
-			return withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
-		}
-		recorded = own == nil || own.verdict != runapi.VerdictPassed
+	if p.kept.sent(newest) {
+		return nil
 	}
 	var missing []roleReport
 	answer, after, err := f.poster.round(ctx, f.occasion(), "the review did not end", func(found contracts.Findings) ([]contracts.FindingBase, []contracts.FindingsPostEvent, error) {
 		events, none, err := f.roundEvents(p, found, reports)
 		missing = none
+		if err == nil {
+			events, err = p.kept.toPost(found, events, func(earlier contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+				events, _, err := f.roundEvents(p, earlier, reports)
+				return events, err
+			})
+		}
 		if p.verify {
 			return nil, events, err
 		}
@@ -787,6 +832,9 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan, rep r
 	verdict, err := roundVerdict(p.stage, answer, after)
 	if err != nil {
 		return reviewStop("The answer of the findings does not pass qory's checks, so the review did not end", shownError(err))
+	}
+	if err := p.kept.posted(newest); err != nil {
+		return err
 	}
 	err = postVerdict(ctx, p.client, verdict, nil, nil, maxSubmissionTries)
 	if verdict == runapi.VerdictPassed && runapi.HasCode(err, codeOpenBlocking) {

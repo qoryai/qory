@@ -258,6 +258,38 @@ func TestReadFailsForASecretFileThatIsNotPrivate(t *testing.T) {
 	}
 }
 
+// TestReadOfAMemberKeyPointsToTheLogIn reads a member key whose secret file is no secret, no
+// file, or open to others: the fix is a log-in, not an enrolment.
+func TestReadOfAMemberKeyPointsToTheLogIn(t *testing.T) {
+	for want, setup := range map[string]func(t *testing.T, secret string){
+		"Remove access-key-secret and apiary.json from <dir>, then run `qory apiary login https://apiary.example` again: ": func(t *testing.T, secret string) {
+			if err := os.WriteFile(secret, []byte("qak_short\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"Remove <dir>/access-key-secret, and log in again: ": func(t *testing.T, secret string) {
+			if err := os.Remove(secret); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(secret, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"Run `chmod 600 <dir>/access-key-secret`, and log out on your account page and in again if ": func(t *testing.T, secret string) { chmod(t, secret, 0o644) },
+	} {
+		root := t.TempDir()
+		if err := apiarydir.Write(root, apiarydir.KindMember, apiarydir.Settings{Server: "https://apiary.example", AccessKeyID: "ak_1123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t)); err != nil {
+			t.Fatal(err)
+		}
+		dir := apiarydir.KeyDir(root, "apiary.example", apiarydir.KindMember)
+		setup(t, dir.Path(apiarydir.SecretFile))
+		_, err := apiarydir.Read(root, "apiary.example", apiarydir.KindMember)
+		if want := strings.ReplaceAll(want, "<dir>", string(dir)); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%v does not start with %q", err, want)
+		}
+	}
+}
+
 func TestReadFailsForSettingsOfAnotherServer(t *testing.T) {
 	root, dir, _ := stored(t, "https://apiary.example")
 	other := filepath.Join(root, "other.example")

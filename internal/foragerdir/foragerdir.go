@@ -88,7 +88,7 @@ func (d Dir) Ensure() (changed bool, err error) {
 	if !info.IsDir() {
 		return false, fmt.Errorf("%s is not a directory", d)
 	}
-	if !ownedByMe(info) {
+	if !OwnedByMe(info) {
 		return false, fmt.Errorf("%s belongs to another user; the directory of forager.yaml is yours alone", d)
 	}
 	if info.Mode().Perm() != 0o700 {
@@ -161,7 +161,7 @@ func (p Private) checkDir(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
-	if !ownedByMe(info) {
+	if !OwnedByMe(info) {
 		return fmt.Errorf("%s belongs to another user; the directory of %s is yours alone", dir, p.DirOf)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
@@ -176,7 +176,7 @@ func (p Private) checkFile(path string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", path)
 	}
-	if !ownedByMe(info) {
+	if !OwnedByMe(info) {
 		return fmt.Errorf("%s belongs to another user; %s is yours alone", path, p.Holds)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
@@ -270,9 +270,9 @@ func MakePrivateDir(path, whose string) error {
 	return os.Chmod(path, 0o700)
 }
 
-// dirOwnedByMe is [ownedByMe] for [MakePrivateDir]; a test replaces it, since only root
+// dirOwnedByMe is [OwnedByMe] for [MakePrivateDir]; a test replaces it, since only root
 // can give a directory to another user.
-var dirOwnedByMe = ownedByMe
+var dirOwnedByMe = OwnedByMe
 
 // isLink reports whether path is a symbolic link.
 func isLink(path string) bool {

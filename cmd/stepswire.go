@@ -139,6 +139,26 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 			return nil, nil, lockReadFailed(s.before, s.workflow, err)
 		}
 	}
+	p, unlocked, err := readSteps(ctx, client, s)
+	if p == nil || err != nil {
+		return nil, unlocked, err
+	}
+	h, err := s.run.HostProxy()
+	if err != nil {
+		return nil, nil, noHostProxy(err, true, true)
+	}
+	secretmask.Default().AddURLPassword(h.proxy.URL)
+	defer h.close()
+	h.proxy.Notice = proxygit.NewNotice(s.stderr)
+	if err := p.makeSources(ctx, s, h.proxy); err != nil {
+		return nil, nil, err
+	}
+	return p, nil, nil
+}
+
+// readSteps is the part of [planSteps] that reads which steps run, through client: the plan
+// without its repositories and clones.
+func readSteps(ctx context.Context, client *runapi.Client, s stepsSetup) (*stepsPlan, *criteriaVersion, error) {
 	none, err := noCriteria(ctx, client, s.before, s.workflow)
 	if err != nil {
 		return nil, nil, err
@@ -156,54 +176,53 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 	if s.branch == nil || len(s.branch.Repositories) == 0 {
 		return nil, nil, fmt.Errorf(textStepsNoRepository, s.workflow)
 	}
-	under := filepath.Dir(s.in)
-	sources := filepath.Join(under, stepSourcesDir)
+	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact,
+		snapshot: filepath.Join(s.in, startArtifactsDir), manifest: m, source: src, under: filepath.Dir(s.in)}, nil, nil
+}
+
+// makeSources is the part of [planSteps] that makes the private git source of each
+// repository of s.branch, whose checkouts are in s.cwd, and the clones with their folder. It
+// fetches what a checkout lacks through read.
+func (p *stepsPlan) makeSources(ctx context.Context, s stepsSetup, read proxygit.Proxy) error {
+	sources := filepath.Join(p.under, stepSourcesDir)
 	if err := os.Mkdir(sources, 0o700); err != nil {
-		return nil, nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the git sources.\n%w", err)
+		return fmt.Errorf(textStepDisk+"qory could not make the folder of the git sources.\n%w", err)
 	}
-	h, err := s.run.HostProxy()
-	if err != nil {
-		return nil, nil, noHostProxy(err, true, true)
-	}
-	secretmask.Default().AddURLPassword(h.proxy.URL)
-	defer h.close()
-	h.proxy.Notice = proxygit.NewNotice(s.stderr)
-	var repos []stepclone.Repository
 	for i, r := range s.branch.Repositories {
-		locked := lockCommits(m, src, r)
-		if err := fetchBaseHistory(ctx, s, src, r, h.proxy, locked); err != nil {
-			return nil, nil, err
+		locked := lockCommits(p.manifest, p.source, r)
+		if err := fetchBaseHistory(ctx, s, p.source, r, read, locked); err != nil {
+			return err
 		}
 		source := filepath.Join(sources, strconv.Itoa(i))
-		repo, commits := stepCloneRepository(r.AtCheckout(), source), putBackBases(m, r)
+		repo, commits := stepCloneRepository(r.AtCheckout(), source), putBackBases(p.manifest, r)
 		if base := s.branch.BaseIn(i); base != nil {
 			// A merge of the base moves the branch's base, and a locked check may name the
 			// one that the branch had when the checks were locked.
-			before, err := preparation.MergeBasesWith(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, base.Commit, locked...)
+			before, err := preparation.MergeBasesWith(ctx, s.cwd, os.Environ(), s.branch, r, read, base.Commit, locked...)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
+				return fmt.Errorf("%w%s", err, codeUsed)
 			}
 			repo.Bases = append([]string{base.Commit}, before...)
 			commits = append(commits, repo.Bases...)
 		}
-		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r.AtCheckout(), h.proxy, source, commits...); err != nil {
-			return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
+		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r.AtCheckout(), read, source, commits...); err != nil {
+			return fmt.Errorf("%w%s", err, codeUsed)
 		}
-		repos = append(repos, repo)
+		p.repos = append(p.repos, repo)
 	}
-	clones, err := newStepClones(m, repos)
+	clones, err := newStepClones(p.manifest, p.repos)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
+		return fmt.Errorf("%w%s", err, codeUsed)
 	}
-	clonesDir := stepClonesFolder(under)
+	p.clones = clones
+	clonesDir := stepClonesFolder(p.under)
 	if err := os.Mkdir(clonesDir, 0o700); err != nil {
-		return nil, nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the step copies.\n%w", err)
+		return fmt.Errorf(textStepDisk+"qory could not make the folder of the step copies.\n%w", err)
 	}
 	// The one call, before the first clone: it may set the cause of each clone's stop. ctx
 	// has the setup's deadline, the only limit on hdiutil.
-	folder, done := stepClonesDirOf(ctx, clonesDir, clones)
-	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, snapshot: filepath.Join(s.in, startArtifactsDir), manifest: m, source: src, repos: repos, clones: clones,
-		under: under, clonesDir: folder, done: done}, nil, nil
+	p.clonesDir, p.done = stepClonesDirOf(ctx, clonesDir, clones)
+	return nil
 }
 
 // stepClonesDirOf is the folder for the clones in dir that c makes, and what removes it,

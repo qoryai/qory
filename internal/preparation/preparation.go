@@ -213,10 +213,7 @@ const Repositories = ".qory/repositories"
 // ExcludeLine keeps [Repositories] out of the run repository's git status.
 const ExcludeLine = "/" + Repositories + "/"
 
-var (
-	hostName = regexp.MustCompile(`^[a-z0-9.-]{1,253}$`)
-	segment  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-)
+var segment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // baseURL replaces https://<system> in front of each repository's path when a test sets
 // it, to point the fetches at local repositories. Nothing but a test sets it: the
@@ -589,7 +586,7 @@ func (t Target) Repositories(system string) (paths []string, target bool, err er
 		}
 		paths = append(paths, r.Path)
 	}
-	if len(paths) > 0 && (!hostName.MatchString(system) || strings.HasSuffix(system, ".")) {
+	if len(paths) > 0 && !hostgit.IsHost(system) {
 		return nil, false, fmt.Errorf(textNotHost, EnvSystem)
 	}
 	return paths, target, nil
@@ -619,7 +616,7 @@ func checkList(system, list string, limit int, tooLong string) ([]string, error)
 	if system == "" {
 		return nil, fmt.Errorf(textNoSystem, EnvRepositories, EnvSystem)
 	}
-	if !hostName.MatchString(system) || strings.HasSuffix(system, ".") {
+	if !hostgit.IsHost(system) {
 		return nil, fmt.Errorf(textNotHost, EnvSystem)
 	}
 	if len(list) > limit {
@@ -696,12 +693,15 @@ func sameRepository(fold bool, a, b string) bool {
 
 // repoURL is the URL of the repository at path on system: https://<system>/<path>.git,
 // from values [Check] passed.
-func repoURL(system, path string) string {
-	base := "https://" + system
+func repoURL(system, path string) string { return httpsURL(system, path+".git") }
+
+// httpsURL is the https URL of path at authority, a host that can have a user and a port.
+func httpsURL(authority, path string) string {
+	base := "https://" + authority
 	if baseURL != "" {
 		base = baseURL
 	}
-	return base + "/" + path + ".git"
+	return base + "/" + path
 }
 
 // emptyTree stops on a working folder whose .git is not a folder, a file or a link to a
@@ -1082,6 +1082,81 @@ func Clone(ctx context.Context, system, path, dest string) error {
 	stopped := g.exit < 0 && g.output == "" && strings.HasPrefix(g.line, "git clone ")
 	return &CloneError{Exit: g.exit, Output: g.output, Stopped: stopped, NoGit: noGit}
 }
+
+// ErrCloneTime is the error of a git with the member's sign-in that ran past its time, as with
+// a sign-in that waits for an answer.
+var ErrCloneTime = errors.New("git took too long")
+
+// memberHTTPS and memberSSH are the time of the first and of the second try of
+// [CloneAsMember]. The command that waits for both has 11 minutes. A test shortens the first.
+var (
+	memberHTTPS = 2 * time.Minute
+	memberSSH   = 8 * time.Minute
+)
+
+// CloneAsMember is [Clone] on the computer of a member, outside any wall, with the git of the
+// member and its sign-in: over https, and over ssh when that fails. The sign-in cannot ask
+// the member anything in the terminal. The parent of dest is a folder of the caller alone.
+func CloneAsMember(ctx context.Context, system, path, dest string) error {
+	_, err := asMember(ctx, []string{repoURL(system, path), sshURL(system, path)}, memberSSH, func(ctx context.Context, url string) error {
+		// A git that was stopped can leave a part of the clone.
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+		_, err := runGit(ctx, nil, func(ctx context.Context) (*exec.Cmd, error) {
+			return memberGit(ctx, filepath.Dir(dest), []string{"clone", "--quiet", "--depth", "1", "--", url, dest})
+		}, "clone")
+		return err
+	})
+	return err
+}
+
+// sshURL is [repoURL] over ssh.
+func sshURL(system, path string) string { return "ssh://git@" + system + "/" + path + ".git" }
+
+// asMember calls try with each of urls, the addresses of one repository, until one passes, and
+// returns that one. Each has [memberHTTPS], and the last one has last. When none passed, the
+// error is [ErrCloneTime] when one ran past its time, and that of the first one otherwise.
+func asMember(ctx context.Context, urls []string, last time.Duration, try func(ctx context.Context, url string) error) (string, error) {
+	slow := false
+	var first error
+	for i, url := range urls {
+		limit := memberHTTPS
+		if i == len(urls)-1 {
+			limit = last
+		}
+		limited, cancel := context.WithTimeout(ctx, limit)
+		err := try(limited, url)
+		slow = slow || err != nil && errors.Is(limited.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return url, err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	if slow {
+		return "", ErrCloneTime
+	}
+	return "", first
+}
+
+// memberGit is a git with args that reaches a remote over https or ssh as the member, in dir.
+// It reads no configuration of a repository around dir, nor does the look for core.sshCommand.
+// ssh asks nothing in the terminal, unless the member chose the ssh that git runs.
+func memberGit(ctx context.Context, dir string, args []string) (*exec.Cmd, error) {
+	cmd, err := hostgit.Remote(ctx, dir, hostgit.Base(ctx), slices.Concat(protocols, []string{"-c", "protocol.ssh.allow=always"}, args)...)
+	if err != nil {
+		return nil, err
+	}
+	ssh, err := hostgit.AskNothing(ctx, dir, hostgit.Base(ctx))
+	cmd.Env = slices.Concat(cmd.Env, noPrompt, ssh)
+	return cmd, err
+}
+
+// noPrompt keeps a sign-in of git from asking in the terminal.
+var noPrompt = []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS="}
 
 // hostRunner is the [gitRunner] of a fetch on this machine through the run's host proxy
 // p: the git [hostgit.Unchecked] finds in the environment [hostgit.Base] of ctx, with

@@ -37,6 +37,20 @@ func CommitFiles(ctx context.Context, base []string, root, folder, commit string
 	if err := safeAfterRun(ctx, folder); err != nil {
 		return nil, errors.New(unsafeCause(err))
 	}
+	return commitFiles(ctx, folder, commit, names, max)
+}
+
+// MemberCommitFiles is [CommitFiles] without the check of folder's .git, as [MemberClone] is
+// [SessionClone] without it.
+func MemberCommitFiles(ctx context.Context, base []string, root, folder, commit string, names []string, max int64) (map[string][]byte, error) {
+	if err := NoLinkTo(root, folder); err != nil {
+		return nil, err
+	}
+	return commitFiles(hostgit.WithBase(ctx, proxygit.Env(base, nil)), folder, commit, names, max)
+}
+
+// commitFiles is [CommitFiles] after its checks.
+func commitFiles(ctx context.Context, folder, commit string, names []string, max int64) (map[string][]byte, error) {
 	git := stepGit(noRemote, "")
 	out, err := git(ctx, folder, slices.Concat([]string{"--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--"}, names)...)
 	if err != nil {

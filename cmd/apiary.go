@@ -1,15 +1,16 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
@@ -20,15 +21,14 @@ import (
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/foragerdir"
+	"github.com/qoryai/qory/internal/signedcall"
 )
 
 // apiaryDocs is the page that describes the qory apiary commands.
 const apiaryDocs = "https://github.com/qoryai/qory/blob/main/docs/apiary.md"
 
-// diagnosticsContractVersion is X-Qory-Contract-Version of a request for a run's
-// diagnostics. Qory Apiary refuses the request with a 400 unsupported_contract_version
-// for any other value.
-const diagnosticsContractVersion = "1"
+// workItemDocs is the page that describes work on a work item on a member's computer.
+const workItemDocs = "https://github.com/qoryai/qory/blob/main/docs/work-item.md"
 
 // maxDiagnostics is the largest diagnostics document qory prints, and maxDiagnosticsRead
 // the most of a response body it reads: the document and 64 KiB more, the most of a refusal.
@@ -59,17 +59,17 @@ const codeNotFound = accesskey.CodeNotFound
 // request sends.
 const codeUnsupportedContractVersion = "unsupported_contract_version"
 
-// newApiary builds the apiary group: work with a Qory Apiary server as a person who
-// debugs its runs.
+// newApiary builds the apiary group: work with a Qory Apiary server as a person who takes
+// on its work items or debugs its runs.
 func newApiary() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "apiary",
-		Short: "Debug runs and set variables on a Qory Apiary server",
-		Long: `Work with a Qory Apiary server as a person who debugs its runs and sets their
-variables and secrets.
+		Short: "Log in to Qory Apiary, debug its runs and set variables",
+		Long: `Log in to a Qory Apiary server to take on its work items in Claude Code or Codex. Debug
+its runs, and set their variables and secrets.
 
-  enrol              make a diagnostics or member key and enrol it with a code from
-                     Qory Apiary
+  login              log in to Qory Apiary
+  enrol              make a diagnostics key and enrol it with a code from Qory Apiary
   run list           list the runs, the last created first
   run diagnose       print a run's diagnostics document
   variable list      list the variables and secrets of a scope
@@ -81,9 +81,9 @@ stays in ~/.config/qory/apiary/<host>. Qory Apiary keeps its public half.
 
   diagnostics key   lists runs, reads their diagnostics and lists variables and
                     secrets; an instance admin makes its code
-  member key        sets and unsets variables and secrets as you, in
-                    ~/.config/qory/apiary/<host>/member; you make its code on your
-                    account page
+  member key        takes on work items, and sets and unsets variables and secrets, as
+                    you; qory apiary login makes it, in
+                    ~/.config/qory/apiary/<host>/member
 
 More: ` + apiaryDocs,
 	}
@@ -234,14 +234,14 @@ func apiaryHost(root, kind, serverURL string, serverGiven bool) (string, error) 
 	return "", input(fmt.Errorf("Pass --server <url>: %s keys for several servers are in %s: %s.", kind, root, strings.Join(hosts, ", ")))
 }
 
-// noMemberKey is the error of qory apiary variable set and unset without a member key.
-const noMemberKey = "Enrol a member key first: make a code on your account page."
-
 // noApiaryKey is the error of a command that finds no key of kind in dir, for the server
 // at serverURL, or for any server when it is empty.
 func noApiaryKey(kind, serverURL, dir string) error {
 	if kind == kindMember {
-		return errors.New(noMemberKey)
+		if serverURL == "" {
+			serverURL = "<address>"
+		}
+		return fmt.Errorf(textLogIn, serverURL)
 	}
 	if serverURL == "" {
 		serverURL = "<server>"
@@ -291,109 +291,80 @@ func notAccepted(host, what string, ref *accesskey.Refusal, status int) error {
 	return fmt.Errorf("Check %s with the instance admin of %s: the request was not accepted: %s (%d).", what, host, ref.Code, status)
 }
 
+// textMaybeSaved is what a set or an unset without a verified answer leaves open.
+const textMaybeSaved = "qory cannot tell whether Qory Apiary saved the change"
+
 // signedRequest sends method, GET or POST, to target, a path and query of the server's
-// API as typed, signed with key as the instance instance, as Forager's server client
-// signs a request: for a GET the timestamp, and for a POST the body, a JSON document, in
-// place of a body. It follows no redirect and keeps no cookie, since Go copies a
-// request's headers to wherever a redirect points, and it sends a POST once. It returns
-// the status and the body of a response whose signature verifies under the pinned key,
-// bound to this request's signature. A 401, a response that does not verify and a
-// request that fails are errors whose first line is the fix, returned with the status of
-// the response, 0 when none came. No error contains the secret, the signature, the body or
-// a header of the request.
+// API as typed, signed with key as the instance instance, as [signedcall.Caller.Send] sends
+// it. It returns the status and the body of a response whose signature verifies under the
+// pinned key, bound to this request's signature. A 401, a response that does not verify and
+// a request that fails are errors whose first line is the fix, returned with the status of
+// the response, 0 when none came. When a POST left this computer and its result is unknown,
+// the second line of the error is [textMaybeSaved]. No error contains the secret, the
+// signature, the body or a header of the request.
 func signedRequest(ctx context.Context, key *apiarydir.Key, instance, method, target string, body []byte) (int, []byte, error) {
-	serverURL := strings.TrimSuffix(key.Server, "/")
-	hc := &http.Client{
-		Timeout:       diagnosticsTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	caller := &signedcall.Caller{Key: key, Instance: instance, InstanceName: config.DefaultInstanceName(), UserAgent: userAgent(), Timeout: diagnosticsTimeout}
+	var left atomic.Bool
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { left.Store(true) }})
+	answer, err := caller.Send(traced, method, target, body, diagnosticsClock())
+	// maybeSaved is the second line of an error for a request that left.
+	maybeSaved := func() string {
+		if method == http.MethodPost && left.Load() {
+			return "\n" + textMaybeSaved + "."
+		}
+		return ""
 	}
-	var reader io.Reader
-	if method == http.MethodPost {
-		reader = bytes.NewReader(body)
+	var none *signedcall.NoAnswer
+	if errors.As(err, &none) {
+		return 0, nil, fmt.Errorf("Check that %s is reachable: %w.%s", caller.Server(), cleanCause(none.Err), maybeSaved())
 	}
-	req, err := http.NewRequestWithContext(ctx, method, serverURL+target, reader)
-	if err != nil {
-		return 0, nil, accesskey.ShownError(err)
-	}
-	signed := accesskey.Request{
-		AccessKeyID: key.AccessKeyID,
-		InstanceID:  instance,
-		Method:      method,
-		Target:      req.URL.RequestURI(),
-	}
-	if method == http.MethodPost {
-		signed.Body = body
-		req.Header.Set("Content-Type", "application/json")
-	} else {
-		signed.Timestamp = accesskey.Timestamp(diagnosticsClock())
-		req.Header.Set(server.HeaderTimestamp, signed.Timestamp)
-	}
-	sig, err := key.Secret.SignRequest(signed)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("User-Agent", userAgent())
-	req.Header.Set(server.HeaderAccessKeyID, key.AccessKeyID)
-	req.Header.Set(server.HeaderInstanceID, instance)
-	req.Header.Set(server.HeaderInstanceName, config.DefaultInstanceName())
-	req.Header.Set(server.HeaderContractVersion, diagnosticsContractVersion)
-	req.Header.Set(server.HeaderSignature, sig)
-	resp, err := hc.Do(req)
-	if err != nil {
-		return 0, nil, fmt.Errorf("Check that %s is reachable: %w.", serverURL, cleanCause(unwrapURLError(err)))
+	defer answer.Close()
+	status, limit := answer.Status, int64(maxDiagnosticsRead)
+	if status != http.StatusOK {
+		limit = server.MaxRefusal
 	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxDiagnosticsRead+1))
-	if err != nil {
-		return 0, nil, fmt.Errorf("Check that %s is reachable: reading the response: %w.", serverURL, cleanCause(unwrapURLError(err)))
+	b, err := answer.Read(limit)
+	if errors.As(err, &none) {
+		return 0, nil, fmt.Errorf("Check that %s is reachable: reading the response: %w.%s", caller.Server(), cleanCause(none.Err), maybeSaved())
 	}
-	status := resp.StatusCode
 	if status == http.StatusUnauthorized {
-		msg := fmt.Sprintf("%s: %s did not accept the %s key %s (401).", apiarydir.EnrolAgain(key.Dir, key.Server), key.Host, key.Kind, key.AccessKeyID)
+		clockOff := answer.ClockOff(diagnosticsClock())
+		msg := fmt.Sprintf("%s: %s did not accept the %s key %s (401).", apiarydir.EnrolAgain(key.Dir, key.Kind, key.Server), key.Host, key.Kind, key.AccessKeyID)
 		if key.Kind == kindMember {
-			msg += "\nIf the key is still on your account page, set this computer's clock: Qory Apiary refuses a request more than 300 seconds from its clock."
+			msg = fmt.Sprintf(textLogInAgain, key.Server)
+			if clockOff {
+				msg = textClock
+			}
 		}
-		return status, nil, &keyRefusedError{text: msg, clockOff: clockOff(resp.Header)}
+		return status, nil, &keyRefusedError{text: msg, clockOff: clockOff}
 	}
-	if len(b) > maxDiagnosticsRead || (status != http.StatusOK && len(b) > server.MaxRefusal) || !verified(key.Pin, resp.Header, status, sig, b) {
+	if err != nil {
 		result := "qory printed nothing"
 		if method == http.MethodPost {
-			result = "qory cannot tell whether Qory Apiary saved the change"
+			result = textMaybeSaved
 		}
-		return status, nil, fmt.Errorf("Check that %s is the server the %s key in %s was enrolled with: its response (%d) is not signed with the pinned server key, so %s.", serverURL, key.Kind, key.Dir, status, result)
+		if key.Kind == kindMember {
+			if away := answer.Away(); away != nil {
+				return status, nil, fmt.Errorf(textNoAnswer+"%s", key.Server, away, maybeSaved())
+			}
+			return status, nil, fmt.Errorf(textOtherServer+"\nThe response (%d) is not signed with the server key of the log-in, so %s.", key.Server, status, result)
+		}
+		return status, nil, fmt.Errorf("Check that %s is the server the %s key in %s was enrolled with: its response (%d) is not signed with the pinned server key, so %s.", caller.Server(), key.Kind, key.Dir, status, result)
 	}
 	return status, b, nil
 }
 
-// keyRefusedError is the error of a 401 to a signed request. clockOff is [clockOff] of the
-// response.
+// keyRefusedError is the error of a 401 to a signed request. clockOff is
+// [signedcall.Answer.ClockOff] of the response.
 type keyRefusedError struct {
 	text     string
 	clockOff bool
 }
 
 func (e *keyRefusedError) Error() string { return e.text }
-
-// clockOff reports whether the Date of a response shows that this computer's clock is off
-// by more than the 300 seconds at which Qory Apiary refuses a signed request.
-func clockOff(h http.Header) bool {
-	at, err := http.ParseTime(h.Get("Date"))
-	return err == nil && diagnosticsClock().Sub(at).Abs() > 5*time.Minute
-}
-
-// verified reports whether a response verifies under pin, bound to the request's
-// signature sig: X-Qory-Signature-Ed25519 over its status, its body and its two digest
-// headers, each header given at most once.
-func verified(pin accesskey.Pin, h http.Header, status int, sig string, body []byte) bool {
-	one := func(name string) (string, bool) {
-		v := h.Values(name)
-		return strings.Join(v, ""), len(v) <= 1
-	}
-	signature, ok1 := one(server.HeaderSignature)
-	conf, ok2 := one(server.HeaderConfiguration)
-	run, ok3 := one(server.HeaderRunConfiguration)
-	return ok1 && ok2 && ok3 && signature != "" && pin.VerifyAnswer(accesskey.Answer{Status: status, RequestSignature: sig, Body: body, Configuration: conf, RunConfiguration: run}, signature)
-}
 
 // maxCause is the most characters of [cleanCause]: more than an error with the address of
 // Qory Apiary twice and its cause has.

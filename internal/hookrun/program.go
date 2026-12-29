@@ -6,9 +6,11 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,11 +59,9 @@ func (e *TooLarge) Error() string { return e.Cause }
 // Every program a hook runs comes from here, so a change
 // of where the program comes from is a change of this function alone.
 func Program(ctx context.Context, repo, commit, path, dest string) error {
-	parts := strings.Split(path, "/")
-	for _, p := range parts {
-		if p == "" || p == "." || p == ".." {
-			return &Refused{fmt.Sprintf(textBadPath, path)}
-		}
+	parts, err := partsOf(path)
+	if err != nil {
+		return err
 	}
 	// git here reads the checkout's .git, which an agent may have written.
 	_, env, done, err := private(ctx, repo, filepath.Dir(dest), commit)
@@ -113,6 +113,53 @@ func Program(ctx context.Context, repo, commit, path, dest string) error {
 		}
 	}
 	return &Refused{fmt.Sprintf(textMissing, path, at)}
+}
+
+// FileProgram is [Program] for a commit whose files qory wrote into the folder files, from
+// objects that it checked: no git runs.
+func FileProgram(files, commit, path, dest string) error {
+	parts, err := partsOf(path)
+	if err != nil {
+		return err
+	}
+	at := shortID(commit)
+	for i := range parts {
+		sofar := strings.Join(parts[:i+1], "/")
+		last := i == len(parts)-1
+		info, err := os.Lstat(filepath.Join(files, filepath.FromSlash(sofar)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return &Refused{fmt.Sprintf(textMissing, path, at)}
+		case err != nil:
+			return err
+		case info.Mode()&fs.ModeSymlink != 0 && last:
+			return &Refused{fmt.Sprintf(textLink, path, at)}
+		case info.Mode()&fs.ModeSymlink != 0:
+			return &Refused{fmt.Sprintf(textOnLink, path, sofar, at)}
+		case info.IsDir() && last:
+			return &Refused{fmt.Sprintf(textFolder, path, at)}
+		case !info.IsDir() && !last:
+			return &Refused{fmt.Sprintf(textMissing, path, at)}
+		case last && info.Size() > MaxProgramBytes:
+			return &TooLarge{fmt.Sprintf(textTooLarge, "file", path, MaxProgramBytes)}
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(files, filepath.FromSlash(path)))
+	if err != nil {
+		return err
+	}
+	return writeProgram(dest, data)
+}
+
+// partsOf is the names on path, from the root of the repository.
+func partsOf(path string) ([]string, error) {
+	parts := strings.Split(path, "/")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return nil, &Refused{fmt.Sprintf(textBadPath, path)}
+		}
+	}
+	return parts, nil
 }
 
 // writeProgram writes data to a new file dest, mode 0555, which every user may read and run.

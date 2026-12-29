@@ -393,3 +393,29 @@ func TestAnAnswerOutsideItsSchemaEndsTheRun(t *testing.T) {
 		t.Errorf("%d sends, want 1", link.sends())
 	}
 }
+
+// TestASessionWithoutATimeLimitEndsARunOnAMachine is an answer that starts a session and has
+// no time_limit_minutes, which the schema allows for a run on a member's computer alone: on a
+// machine it is an answer outside its schema, and on a member's computer it is read.
+func TestASessionWithoutATimeLimitEndsARunOnAMachine(t *testing.T) {
+	for _, byMember := range []bool{false, true} {
+		link := &nextLink{respond: func(int) ([]byte, error) {
+			return []byte(`{"next":"session","session":2,"workflow":"fix","type_settings":{},"inputs":{"version":1}}`), nil
+		}}
+		next, err := finishSession(context.Background(), sessionEnd{
+			session: 1, outcome: succeededOut, send: link.send, byMember: byMember, facts: func() provisioner.DraftFacts { return provisioner.DraftFacts{} },
+		})
+		if byMember {
+			if err != nil || next.answer.Workflow != "fix" {
+				t.Errorf("on a member's computer: %+v, %v", next.answer, err)
+			}
+			continue
+		}
+		if err == nil || err.Error() != "Update qory.\n  The answer to the next-session request after session 1 does not pass qory's checks.\n  The answer does not match next-session-answer.schema.json." {
+			t.Errorf("on a machine: %+v, %v", next.answer, err)
+		}
+		if link.sends() != 1 {
+			t.Errorf("%d sends, want 1", link.sends())
+		}
+	}
+}

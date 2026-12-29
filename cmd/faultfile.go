@@ -46,11 +46,14 @@ const textReadTooBig = "the output has more than %d bytes"
 // or the module of the reviewer's agent, with its from by [faultFrom], which the run's close
 // gets; nil for a file that qory cannot read and for a full suite that could not run. push is
 // the error of the push after the fault, nil for none: Error has it after text, and no Unwrap
-// has it, so the run ends with the fault whatever the push did.
+// has it, so the run ends with the fault whatever the push did. reason is the reason in a fault
+// file, or the cause for each reviewer, alone, "" for any other fault: a member reads it, since they
+// cannot fix the harness.
 type harnessFault struct {
-	text  string
-	fault *contracts.RunFault
-	push  error
+	text   string
+	fault  *contracts.RunFault
+	push   error
+	reason string
 }
 
 func (e *harnessFault) Error() string {
@@ -124,8 +127,9 @@ func readFault(root, did string, rep report.Report) error {
 	if err != nil {
 		return unread(err.Error())
 	}
-	text := fmt.Sprintf(textFault, integration.PrintableWithin(fault.Module, faultfile.MaxModule), integration.PrintableWithin(fault.Reason, faultfile.MaxReason)) + did
-	return &harnessFault{text: text, fault: &contracts.RunFault{Module: fault.Module, From: faultFrom(fault.Module, rep)}}
+	reason := integration.PrintableWithin(fault.Reason, faultfile.MaxReason)
+	text := fmt.Sprintf(textFault, integration.PrintableWithin(fault.Module, faultfile.MaxModule), reason) + did
+	return &harnessFault{text: text, reason: reason, fault: &contracts.RunFault{Module: fault.Module, From: faultFrom(fault.Module, rep)}}
 }
 
 // reportFault is the [*harnessFault] of missing, the expected reviewers of the workflow that
@@ -137,7 +141,7 @@ func reportFault(missing []roleReport, workflow string, rep report.Report) error
 	if len(missing) == 0 {
 		return nil
 	}
-	var lines, modules []string
+	var lines, causes, modules []string
 	for _, rr := range missing {
 		module := workflowModule(rep, workflow)
 		for _, e := range rep.Entries {
@@ -145,9 +149,10 @@ func reportFault(missing []roleReport, workflow string, rep report.Report) error
 				module = e.Module
 			}
 		}
-		lines, modules = append(lines, fmt.Sprintf(textFaultReport, module, rr.cause())), append(modules, module)
+		cause := rr.cause()
+		lines, causes, modules = append(lines, fmt.Sprintf(textFaultReport, module, cause)), append(causes, cause), append(modules, module)
 	}
-	return &harnessFault{text: strings.Join(lines, "\nqory run: "), fault: &contracts.RunFault{Module: modules[0], From: faultFrom(modules[0], rep)}}
+	return &harnessFault{text: strings.Join(lines, "\nqory run: "), fault: &contracts.RunFault{Module: modules[0], From: faultFrom(modules[0], rep)}, reason: strings.Join(causes, "\n")}
 }
 
 // Where the module that wrote a fault file comes from, see [faultFrom].
@@ -245,6 +250,5 @@ func (r *suiteRun) clearAfterFault() {
 // commit. The script also skips a workspace with a fault file that qory reads, but qory then
 // ends the session on that file and reads no result of the suite.
 func (r *suiteRun) skipHolds(ctx context.Context) bool {
-	head := headCommit(ctx, r.dir)
-	return head == "" || head == r.tested || head == r.start
+	return skips(headCommit(ctx, r.dir), r.start, r.tested)
 }

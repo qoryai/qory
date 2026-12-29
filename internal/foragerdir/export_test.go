@@ -6,5 +6,5 @@ import "os"
 // restores the default.
 func SetDirOwnedByMe(f func(os.FileInfo) bool) func() {
 	dirOwnedByMe = f
-	return func() { dirOwnedByMe = ownedByMe }
+	return func() { dirOwnedByMe = OwnedByMe }
 }

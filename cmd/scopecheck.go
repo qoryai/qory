@@ -273,13 +273,9 @@ func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, c fres
 		return notRun(contracts.EndCodeMachineSetupInvalid, sentence("copying the launch snapshot failed: "+shownError(exports.HideError(err))))
 	}
 	// The check gets a copy of the inputs with the paths of its container. The harness's
-	// scope verb compares them with the folder it runs in and with --artifacts. For a folder
-	// other than ".", --folder <name> has the verb read the plan's Files of that folder.
+	// scope verb compares them with the folder it runs in and with --artifacts.
 	scoped := *checker
-	if r.Listed && r.Dir != "." {
-		scoped.InputsData = pushcheck.FolderInputs(scoped.InputsData, r.Name)
-		command = append(slices.Clone(command), "--folder", r.Name)
-	}
+	command, scoped.InputsData = scopeIn(r, command, scoped.InputsData)
 	scoped.InputsData = pushcheck.ScopeInputs(scoped.InputsData, folder, r.Commit, pushcheck.WorkDir, pushcheck.FilesDir)
 	end, err := scoped.Scope(ctx, command, clone, snapshot, r.Commit, pushcheck.ScopeUser())
 	switch {
@@ -319,6 +315,15 @@ func (s *runScope) command() ([]string, error) {
 	default:
 		return c.Command, nil
 	}
+}
+
+// scopeIn is the scope check command for the folder of r, and inputs as it reads them there: for a
+// folder other than ".", --folder <name> has it read the plan's Files of that folder.
+func scopeIn(r preparation.WorkRepository, command []string, inputs []byte) ([]string, []byte) {
+	if !r.Listed || r.Dir == "." {
+		return command, inputs
+	}
+	return append(slices.Clone(command), "--folder", r.Name), pushcheck.FolderInputs(inputs, r.Name)
 }
 
 // sentence is cause with one full stop at its end.

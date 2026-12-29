@@ -434,7 +434,7 @@ func TestApiaryLoginRefused(t *testing.T) {
 		{"too many codes", code, []loginReply{{status: 429, body: `{"error":"rate_limited"}`, header: map[string]string{"Retry-After": "45"}}},
 			[]string{"Password: ", ""},
 			"Wait 45 seconds, then run this again: too many tries."},
-		{"switched off since the check", login, []loginReply{{status: 404}},
+		{"not available since the check", login, []loginReply{{status: 404}},
 			[]string{"Password: ", loginPassword},
 			"Logging in from the terminal isn't available on <address>."},
 		{"an email and a password that are too long", code, []loginReply{{status: 400, body: `{"error":"invalid_request"}`}},
@@ -866,7 +866,7 @@ func TestACertificatesNamesAreCleaned(t *testing.T) {
 		{"apiary enrol", func(t *testing.T) []string {
 			emptyDir(t)
 			s := newEnrolServer(t)
-			s.kind = apiarydir.KindMember
+			s.kind = apiarydir.KindDiagnostics
 			return []string{"apiary", "enrol", certificateServer(t), s.code(1, false)}
 		}},
 		{"apiary run list", func(t *testing.T) []string {
@@ -978,23 +978,4 @@ func TestApiaryLoginAddsTheLinkOfQory(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(bin, "codex.entry")); string(b) != "mcp add qory -- "+filepath.Join(bin, "qory")+" apiary mcp "+s.URL+"\n" {
 		t.Errorf("the entry is %s", b)
 	}
-}
-
-// TestApiaryMCP starts the MCP server that the programs start, lists its tools and closes
-// its input. It and the log-in are in no help.
-func TestApiaryMCP(t *testing.T) {
-	emptyDir(t)
-	var out output
-	root := cmd.Root()
-	root.SetArgs([]string{"apiary", "mcp", "https://apiary.example"})
-	root.SetIn(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n"))
-	root.SetOut(&out)
-	if err := root.Execute(); err != nil || out.String() != `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`+"\n" {
-		t.Errorf("%v: %s", err, out.String())
-	}
-	help, _, err := runApart(t, "apiary", "--help")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lacks(t, help, "login", "mcp")
 }

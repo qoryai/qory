@@ -354,9 +354,15 @@ func checkName(branch string) error {
 // lists, the one whose git directory is the repository's. An error before git ran, a
 // git older than 2.38, is returned as it is: no git ran, so it says nothing of whether
 // dir is in a working tree.
-func Main(dir string) (string, error) {
+func Main(dir string) (string, error) { return runner{}.mainOf(dir) }
+
+// MemberMain is [Main] in the session of a member: its git starts in the root folder, see
+// [hostgit.FromRoot].
+func MemberMain(dir string) (string, error) { return runner{fromRoot: true}.mainOf(dir) }
+
+func (r runner) mainOf(dir string) (string, error) {
 	// -z ends each line with a NUL byte, so a path with a line end in it stays whole.
-	out, err := runner{}.git(dir, "worktree", "list", "--porcelain", "-z")
+	out, err := r.git(dir, "worktree", "list", "--porcelain", "-z")
 	if stoppedBeforeGit(err) {
 		return "", err
 	}
@@ -580,36 +586,32 @@ func Add(main, branch string, o Options) (Added, error) {
 			return a, err
 		}
 	}
-	for _, p := range o.Link {
-		switch state := bring(main, a.Path, p, true); state {
-		case brought:
-			a.Linked = append(a.Linked, p)
-		case kept:
-			a.Kept = append(a.Kept, p)
-		case missing:
-			a.Missing = append(a.Missing, p)
-		case linked:
-			a.Through = append(a.Through, p)
-		case outside:
-			a.Outside = append(a.Outside, p)
-		default:
-			return a, exports.HideError(state.err)
-		}
+	root, err := os.OpenRoot(a.Path)
+	if err != nil {
+		return a, exports.HideError(err)
 	}
-	for _, p := range o.Copy {
-		switch state := bring(main, a.Path, p, false); state {
-		case brought:
-			a.Copied = append(a.Copied, p)
-		case kept:
-			a.Kept = append(a.Kept, p)
-		case missing:
-			a.Missing = append(a.Missing, p)
-		case linked:
-			a.Through = append(a.Through, p)
-		case outside:
-			a.Outside = append(a.Outside, p)
-		default:
-			return a, exports.HideError(state.err)
+	defer root.Close()
+	for _, entries := range []struct {
+		paths   []Path
+		link    bool
+		brought *[]Path
+	}{{o.Link, true, &a.Linked}, {o.Copy, false, &a.Copied}} {
+		c := copier{ctx: context.Background(), link: entries.link}
+		for _, p := range entries.paths {
+			switch state := c.bring(main, root, p); state {
+			case brought:
+				*entries.brought = append(*entries.brought, p)
+			case kept:
+				a.Kept = append(a.Kept, p)
+			case missing:
+				a.Missing = append(a.Missing, p)
+			case linked:
+				a.Through = append(a.Through, p)
+			case outside:
+				a.Outside = append(a.Outside, p)
+			default:
+				return a, exports.HideError(state.err)
+			}
 		}
 	}
 	env := hookEnv(a.Path, main, branch, r.recordedBase(branch))
@@ -1117,7 +1119,7 @@ func (r runner) refExists(ref string) bool {
 	return err == nil
 }
 
-// bringState is what [bring] did with one path.
+// bringState is what [copier.bring] did with one path.
 type bringState struct {
 	kind int
 	err  error
@@ -1130,64 +1132,6 @@ var (
 	linked  = bringState{kind: 4}
 	outside = bringState{kind: 5}
 )
-
-// bring links, or copies, p into the worktree: a symlink for a link, relative when the
-// source is in the main checkout and absolute when it is outside it, a file or
-// directory copy otherwise. A destination already in the worktree is kept, a dangling
-// link too, whatever became of the source; a source that is not there is missing. A
-// source in the main checkout that is a link, or lies under one, is brought from
-// nowhere: the checkout may be one a walled run wrote, and its link could lead to any
-// file of this machine. A link inside a directory copied is copied as a link. Every write
-// goes through an [os.Root] of the worktree, so a destination under a link that leads out
-// of the worktree is outside, and nothing is written there.
-func bring(main, wt string, p Path, link bool) bringState {
-	src := p.From
-	if !p.Outside() {
-		src = filepath.Join(main, p.From)
-	}
-	// An entry can end in a slash, of which filepath.Dir and filepath.Base make two folders.
-	to := filepath.Clean(p.To)
-	dst := filepath.Join(wt, to)
-	if _, err := os.Lstat(dst); err == nil {
-		return kept
-	}
-	if _, err := os.Lstat(src); err != nil {
-		return missing
-	}
-	if !p.Outside() && throughLink(main, p.From) {
-		return linked
-	}
-	root, err := os.OpenRoot(wt)
-	if err != nil {
-		return bringState{err: err}
-	}
-	defer root.Close()
-	parent := withoutLinks(wt, filepath.Dir(to))
-	if err := root.MkdirAll(parent, 0o755); err != nil {
-		// The os package exports no error for a path that leaves the root.
-		if strings.Contains(err.Error(), "escapes from parent") {
-			return outside
-		}
-		return bringState{err: err}
-	}
-	name := filepath.Join(parent, filepath.Base(to))
-	if link {
-		target := src
-		if !p.Outside() {
-			if rel, err := filepath.Rel(filepath.Dir(dst), src); err == nil {
-				target = rel
-			}
-		}
-		if err := root.Symlink(target, name); err != nil {
-			return bringState{err: err}
-		}
-		return brought
-	}
-	if err := copyPath(src, root, name); err != nil {
-		return bringState{err: err}
-	}
-	return brought
-}
 
 // withoutLinks is the folder dir of the worktree wt with the links of its existing part
 // followed, as an [os.Root] follows no absolute link, not even one that leads into the
@@ -1221,53 +1165,6 @@ func throughLink(main, rel string) bool {
 		}
 	}
 	return false
-}
-
-// copyPath copies a file, or a directory with everything below it, to name in root,
-// keeping modes. The source is followed if it is a link; a link below it is copied as the
-// link it is.
-func copyPath(src string, root *os.Root, name string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	return copyEntry(src, root, name, info)
-}
-
-// copyEntry is [copyPath] of src, whose information is info.
-func copyEntry(src string, root *os.Root, name string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(src)
-		if err != nil {
-			return err
-		}
-		return root.Symlink(target, name)
-	}
-	if !info.IsDir() {
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return err
-		}
-		return root.WriteFile(name, data, info.Mode().Perm())
-	}
-	if err := root.MkdirAll(name, info.Mode().Perm()); err != nil {
-		return err
-	}
-	items, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, it := range items {
-		child := filepath.Join(src, it.Name())
-		info, err := os.Lstat(child)
-		if err != nil {
-			return err
-		}
-		if err := copyEntry(child, root, filepath.Join(name, it.Name()), info); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // hookEnv is the environment a configured command runs with: the process's own, then
@@ -1307,6 +1204,8 @@ type runner struct {
 	// lazy lets the git of [runner.objects] fetch a missing object. [Add] and [Remove] alone
 	// set it: a person runs them, and no session does.
 	lazy bool
+	// fromRoot starts git in the root folder, see [hostgit.FromRoot].
+	fromRoot bool
 }
 
 // runner is the runner for the repository whose main checkout is main, with o's timeout
@@ -1355,6 +1254,9 @@ func (r runner) run(dir string, command hostgit.Maker, timeout time.Duration, ar
 		r.trace(line)
 	}
 	ctx, cancel := context.Background(), func() {}
+	if r.fromRoot {
+		ctx = hostgit.FromRoot(ctx)
+	}
 	if timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 	}

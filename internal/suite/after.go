@@ -393,6 +393,17 @@ type End struct {
 	ExitCode int
 }
 
+// stopped is the state of a suite whose command did not end, or did not start.
+func (e End) stopped() State {
+	switch {
+	case e.TimedOut:
+		return Timeout
+	case e.Cancelled:
+		return Stopped
+	}
+	return Failed
+}
+
 // Outcome is the judgement of one suite.
 type Outcome struct {
 	State State
@@ -426,19 +437,23 @@ func Judge(workspace string, end End) Outcome {
 		out.State = Skipped
 		return out
 	}
-	switch {
-	case end.TimedOut:
-		out.State = Timeout
-		return out
-	case end.Cancelled:
-		out.State = Stopped
-		return out
-	case !out.Started:
-		out.State = Failed
+	if end.TimedOut || end.Cancelled || !out.Started {
+		out.State = end.stopped()
 		return out
 	}
 	if end.ExitCode == ExitMergeRed && st.ended && st.exit != 0 {
 		out.ExitCode = st.exit
+	}
+	return judgeRan(out)
+}
+
+// JudgeCommand judges a suite whose command qory itself started on commit, with no script:
+// end is how the command ended.
+func JudgeCommand(commit string, end End) Outcome {
+	out := Outcome{Commit: commit, Started: true, ExitCode: end.ExitCode}
+	if end.TimedOut || end.Cancelled {
+		out.State = end.stopped()
+		return out
 	}
 	return judgeRan(out)
 }
@@ -479,15 +494,6 @@ type Suite struct {
 // to: the review of the diff guards against that.
 func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outcome {
 	outs := make([]Outcome, len(suites))
-	stopped := func() State {
-		switch {
-		case end.TimedOut:
-			return Timeout
-		case end.Cancelled:
-			return Stopped
-		}
-		return Failed
-	}
 	// marked is whether every suite has its marker line: the script got to the commands.
 	marked := len(heads) == len(suites) && !slices.ContainsFunc(heads, func(h Head) bool { return h.Commit == "" && !h.Skipped })
 	last := -1
@@ -511,7 +517,7 @@ func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outc
 		case marked && st.kind == "" && !end.TimedOut && !end.Cancelled:
 			out.State, out.ExitCode = Failed, ExitNoClone
 		case h.Commit == "" || st.kind == "":
-			out.State = stopped()
+			out.State = end.stopped()
 		case st.kind == "skipped":
 			out.State, out.Owned = Failed, true
 		default:
@@ -523,7 +529,7 @@ func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outc
 				out.ExitCode = st.exit
 			}
 			if (end.TimedOut || end.Cancelled) && (i == last || !st.ended) {
-				out.State = stopped()
+				out.State = end.stopped()
 				break
 			}
 			out = judgeRan(out)
@@ -536,7 +542,7 @@ func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outc
 	all := !slices.ContainsFunc(outs, func(o Outcome) bool { return o.State != Skipped })
 	for i := range outs {
 		if all || outs[i].State != Skipped {
-			outs[i].State, outs[i].ExitCode = stopped(), end.ExitCode
+			outs[i].State, outs[i].ExitCode = end.stopped(), end.ExitCode
 		}
 	}
 	return outs

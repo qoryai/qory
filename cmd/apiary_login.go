@@ -104,13 +104,25 @@ type memberAnswer struct {
 	Computer string `json:"computer"`
 }
 
-// newApiaryLogin builds the hidden qory apiary login.
+// newApiaryLogin builds qory apiary login.
 func newApiaryLogin() *cobra.Command {
 	return &cobra.Command{
-		Use:    "login <address>",
-		Short:  "Log in to Qory Apiary",
-		Hidden: true,
-		Args:   oneAddress("qory apiary login"),
+		Use:   "login <address>",
+		Short: "Log in to Qory Apiary",
+		Long: `Log in to the Qory Apiary at <address> to take on its work items in Claude Code or Codex.
+
+qory asks for your email and password. To get a code by email, press Enter at Password.
+Then start Claude Code or Codex again.
+
+If you install one of them later, run this again.
+
+To log out, open Computers on your account page.
+
+--verbose adds nothing here.
+
+More: ` + workItemDocs,
+		Example: `  qory apiary login https://apiary.example`,
+		Args:    oneAddress("qory apiary login"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 			defer stop()
@@ -239,7 +251,7 @@ func (l *login) finishKept(ctx context.Context) {
 	}
 	var kept storedAnswer
 	if json.Unmarshal(b, &kept) == nil {
-		_ = apiaryEnrol(ctx, io.Discard, io.Discard, l.server, kept.Request.Code, l.computer)
+		_ = apiaryEnrol(ctx, io.Discard, io.Discard, kindMember, l.server, kept.Request.Code, l.computer)
 	}
 }
 
@@ -422,11 +434,12 @@ func (l *login) send(ctx context.Context, req loginRequest) (string, error) {
 	return code, nil
 }
 
-// enrol makes the member key and enrols it with code, as qory apiary enrol does. After a
+// enrol makes the member key and enrols it with code, as qory apiary enrol does for a
+// diagnostics key. After a
 // lost answer it enrols the same key again, which the server answers again.
 func (l *login) enrol(ctx context.Context, code string) error {
 	return l.again(ctx, func() error {
-		err := apiaryEnrol(ctx, io.Discard, io.Discard, l.server, code, l.computer)
+		err := apiaryEnrol(ctx, io.Discard, io.Discard, kindMember, l.server, code, l.computer)
 		var failed *apiaryEnrolError
 		if !errors.As(err, &failed) {
 			return err

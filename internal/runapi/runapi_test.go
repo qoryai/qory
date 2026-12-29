@@ -1259,7 +1259,7 @@ func TestSplitPushedCommitsKeepsOrderAndBothLimits(t *testing.T) {
 		joined = append(joined, call...)
 	}
 
-	if !slices.Equal(joined, commits) {
+	if !reflect.DeepEqual(joined, commits) {
 		t.Errorf("the calls have %d repositories in another order than the %d given", len(joined), len(commits))
 	}
 
@@ -1271,6 +1271,28 @@ func TestSplitPushedCommitsKeepsOrderAndBothLimits(t *testing.T) {
 	huge := runapi.PushedCommit{System: strings.Repeat("x", 70000), Path: "p", Commit: commit}
 	if got := runapi.SplitPushedCommits([]runapi.PushedCommit{commits[0], huge, commits[1]}); len(got) != 3 {
 		t.Errorf("a repository over the limit alone gives %d calls, want 3", len(got))
+	}
+}
+
+// TestSplitPushedCommitsCountsTheCommits has places with 20 commits of the longest subjects,
+// which take several calls, and a place alone, which fits in one.
+func TestSplitPushedCommitsCountsTheCommits(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	lines := make([]runapi.CommitLine, runapi.MaxCommitLines)
+	for i := range lines {
+		lines[i] = runapi.CommitLine{Commit: id, Subject: strings.Repeat("😀", runapi.MaxCommitSubject), Time: "2026-12-28T16:40:55Z"}
+	}
+	place := runapi.PushedCommit{System: "s", Path: "p", Collection: "c", WritePath: "w", Commit: id, Commits: lines}
+	calls := runapi.SplitPushedCommits(slices.Repeat([]runapi.PushedCommit{place}, 7))
+	n := 0
+	for _, call := range calls {
+		if size := len(pushedBody(t, call)); size > runapi.MaxPushedCommitsBytes {
+			t.Errorf("a call has %d bytes, want at most %d", size, runapi.MaxPushedCommitsBytes)
+		}
+		n += len(call)
+	}
+	if n != 7 || len(calls) != 3 {
+		t.Errorf("%d calls have %d places, want 3 calls with 7", len(calls), n)
 	}
 }
 

@@ -82,7 +82,7 @@ func startArtifactsCopyFailed(step string, err error) error {
 // launchSnapshot is [startArtifacts] for a session of run, through its run API; with no
 // run API, the snapshot has no artifact. A run API whose client cannot be made is the
 // fetch's error. The error is a line of qory run.
-func launchSnapshot(ctx context.Context, run openedRun, in string, plans, written []string) (string, error) {
+func launchSnapshot(ctx context.Context, run runCalls, in string, plans, written []string) (string, error) {
 	var client *runapi.Client
 	if hasRunAPI(run) {
 		httpClient, base, err := run.RunAPI()

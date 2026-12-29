@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -529,33 +530,42 @@ type suiteEnding struct {
 	// Problem is the problem of a red finding, "" for Point: the points of every red suite
 	// of the session when the change request folders have suites.
 	Problem string
+	// Fix is the fix of a red finding, "" for textSuiteFix.
+	Fix string
+}
+
+// textSuiteFix is the fix of the finding of a red suite.
+const textSuiteFix = "Fix the cause in the proof, then push again so that the full suite runs on the new commit."
+
+// check is the texts of the finding of s, a red suite. The point and the tail are masked before
+// they are cut, so a cut cannot leave a part of a secret that the masker knows.
+func (s suiteEnding) check() checkText {
+	point := oneLine(maskText(s.Point), maxPoint)
+	if point == "" {
+		point = "The full suite did not pass."
+	}
+	proof := lastChars(maskText(s.Tail), maxProof)
+	if strings.TrimSpace(proof) == "" {
+		proof = point
+	}
+	problem := oneLine(maskText(s.Problem), maxProof)
+	if problem == "" {
+		problem = point
+	}
+	return checkText{point: point, problem: problem, proof: proof, fix: cmp.Or(s.Fix, textSuiteFix)}
 }
 
 // suiteEvents is the events of the check finding suite for a session that ran the full
 // suite: a red suite (failed, timed out or stopped, which includes a suite that did not
 // start) raises a blocking finding, or repeats the open one; a suite that passed closes
-// the open one as fixed; a skipped suite has no event. The point and the tail are masked
-// before they are cut, so a cut cannot leave a part of a secret that the masker knows.
+// the open one as fixed; a skipped suite has no event.
 func (w where) suiteEvents(r *refs, s suiteEnding, found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
 	if err := found.Check(); err != nil {
 		return nil, err
 	}
 	switch {
 	case s.State.Red():
-		point := oneLine(maskText(s.Point), maxPoint)
-		if point == "" {
-			point = "The full suite did not pass."
-		}
-		proof := lastChars(maskText(s.Tail), maxProof)
-		if strings.TrimSpace(proof) == "" {
-			proof = point
-		}
-		problem := oneLine(maskText(s.Problem), maxProof)
-		if problem == "" {
-			problem = point
-		}
-		return w.checkFailed(r, found, checkSuite, checkText{point: point, problem: problem, proof: proof,
-			fix: "Fix the cause in the proof, then push again so that the full suite runs on the new commit."}), nil
+		return w.checkFailed(r, found, checkSuite, s.check()), nil
 	case s.State == suite.Passed:
 		return w.checkPassed(found, checkSuite, "The full suite passed."), nil
 	}
@@ -951,6 +961,22 @@ func findingsStored(batch contracts.FindingsPost, before, after contracts.Findin
 		return false, errNotKnown
 	}
 	return false, nil
+}
+
+// eventsLeft is what of events, made for the findings before, found does not have, as
+// [findingsStored] has it.
+func eventsLeft(events []contracts.FindingsPostEvent, before, found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+	var left []contracts.FindingsPostEvent
+	for i, e := range maskedEvents(events) {
+		stored, err := findingsStored(contracts.FindingsPost{Events: []contracts.FindingsPostEvent{e}}, before, found)
+		if err != nil {
+			return nil, err
+		}
+		if !stored {
+			left = append(left, events[i])
+		}
+	}
+	return left, nil
 }
 
 // basesStored reports whether the GET after lists each of bases for its target and name. A

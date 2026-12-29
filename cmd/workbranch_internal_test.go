@@ -11,12 +11,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // startTarget is a repository target of the documents, and startName the name of its
@@ -981,5 +983,51 @@ func TestCompareAtOrdersTimesWithAndWithoutFractions(t *testing.T) {
 	}
 	if compareAt("not a time", "2026-11-02T10:00:00Z") >= 0 {
 		t.Error("a time that does not parse is not the earliest")
+	}
+}
+
+// TestABranchStartsAtACommitOfTheSameRun is the start of a later session of run_2, whose pushes the
+// work item leaves out: a version of the run starts it at the commit of a push that it has, and one
+// of the run before at a push of that run. A later push counts as a cancelled one only when it is of
+// the run before.
+func TestABranchStartsAtACommitOfTheSameRun(t *testing.T) {
+	a, b, c, d := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	before, own := []runapi.PushedEntry{pushedBy("run_1", a), pushedBy("run_1", b)}, []runapi.PushedEntry{pushedBy("run_2", c), pushedBy("run_2", d)}
+	of := func(id, run, commit string) prVersion {
+		return prVersion{id: id, writer: "run", run: run, content: prFile(commit, strings.Repeat("e", 40))}
+	}
+	for name, tt := range map[string]struct {
+		versions          []prVersion
+		want              string
+		pushed, cancelled []string
+	}{
+		"a version of the run":            {[]prVersion{of("av_1", "run_1", b), of("av_2", "run_2", d)}, d, []string{a, b, c, d}, nil},
+		"a push of the run since":         {[]prVersion{of("av_1", "run_1", b), of("av_2", "run_2", c)}, c, []string{a, b, c, d}, nil},
+		"a version of the run before":     {[]prVersion{of("av_1", "run_1", b)}, b, []string{a, b, c, d}, nil},
+		"a push of the run before, since": {[]prVersion{of("av_1", "run_1", a)}, a, []string{a, c, d}, []string{b}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stage := "st_b"
+			snapshot := &runapi.Snapshot{PushedCommits: slices.Clone(before)}
+			snapshot.Stage.ID = &stage
+			r := &codeRun{
+				snapshot: snapshot, access: stack.AccessWrite, writePlace: &reviewPlace,
+				target:    preparation.Target{System: "forge", Path: "acme/shop", Version: a},
+				targetRef: &contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}},
+			}
+			got, err := r.readBranch(t.Context(), serverRun{server: pullRequestServer(t, tt.versions...)}, "forge", own, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			commits := func(landed []preparation.Landed) (commits []string) {
+				for _, l := range landed {
+					commits = append(commits, l.Commit)
+				}
+				return commits
+			}
+			if len(got.Version) != 1 || got.Version[0].Commit != tt.want || !slices.Equal(commits(got.Pushed), tt.pushed) || !slices.Equal(commits(got.Cancelled), tt.cancelled) {
+				t.Errorf("the start is %+v, with the pushes %v and the cancelled ones %v; want %s, %v and %v", got.Version, commits(got.Pushed), commits(got.Cancelled), tt.want, tt.pushed, tt.cancelled)
+			}
+		})
 	}
 }

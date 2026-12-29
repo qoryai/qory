@@ -32,6 +32,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- You can work on a work item of Qory Apiary in Claude Code or Codex on your computer. Log in
+  with `qory apiary login <address>`, then type `work on 341`. qory prepares each workflow,
+  runs the project's tests and hooks with your rights, pushes the work, and stores its
+  outputs. You approve on the work item's page. See `docs/work-item.md`.
 - `events.jsonl` of a Codex run has what the agent did. Behind a wall, it has the prompt, each
   tool call and each subagent. With `codex exec --json`, it has the main agent's texts, also
   without a wall. See Codex behind a wall in `docs/run.md`.
@@ -134,11 +138,9 @@ release may change what an existing document does, and states it under Upgrading
   scope, its value or `secret`, `locked`, and `set here` or `inherited`, and `--json` the
   list as Qory Apiary sent it. `set` reads the value from standard input, never from an
   argument, and `--secret` sets a secret. See Variables and secrets in `docs/apiary.md`.
-- `qory apiary enrol <server> <code>` also takes a member code, `qecm_`, which you make on
-  your account page in Qory Apiary. It enrols a member key in
-  `~/.config/qory/apiary/<host>/member`, beside the diagnostics key. `qory apiary
-  variable set` and `unset` sign with it, so Qory Apiary shows you as the person who
-  changed the value. `qory access-key enrol` stops at a member code.
+- `qory apiary variable set` and `unset` sign with the member key that `qory apiary login
+  <address>` makes, so Qory Apiary shows you as the person who changed the value. The key is
+  in `~/.config/qory/apiary/<host>/member`, beside the diagnostics key.
 - `qory setup skill` writes the Qory Apiary skill, `qory-apiary/SKILL.md`, into each
   runtime's skill folder in your home folder. With it, an agent reads runs on Qory Apiary
   and sets the variables that a run waits for. For a secret, it gives you the command, and
@@ -1768,6 +1770,10 @@ release may change what an existing document does, and states it under Upgrading
   whose type has a `json_schema`, keyed by type and inline.
 - A push check's container has `QORY_SESSION_WORKFLOW`, the workflow of the session that
   runs as the push arrives; a check while no session runs has none.
+- A workflow entry of a stack takes `reviewers`, the agents that review its work, in place
+  of `review_group`: `workflows: {propose-changes: {reviewers: [proposal-reviewer]}}`. A
+  name may be a role that one agent fills. The compose stops for a name that is no agent of
+  the harness, and `qory run` does nothing with the list.
 
 ### Changed
 
@@ -3449,6 +3455,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- When a session of a workflow with no `plan` commits only a moved submodule, qory pushes
+  nothing and the run ends `push_scope_refused`. Before, qory pushed the commit. Such a workflow
+  may commit no change outside `.qory/`.
 - With a gateway on the same machine, a review sometimes did not start after a full suite that
   passed: `The run has no suite result for the pushed commit`. qory now reads the suite's output
   only once the gateway has all of it.

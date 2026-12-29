@@ -159,3 +159,37 @@ func TestChangedPathStopsOnACommitWithNoParent(t *testing.T) {
 		t.Errorf("got %v, want an error on the commit with no parent", err)
 	}
 }
+
+// TestMemberCloneReadsAMembersCheckout is a worktree of a repository with a remote and with
+// settings that name programs: [SessionClone] stops on it, and MemberClone clones its head and
+// starts none of the programs.
+func TestMemberCloneReadsAMembersCheckout(t *testing.T) {
+	origin := emptyFolder(t)
+	start := commitIn(t, origin, "a.txt", "a\n")
+	top := t.TempDir()
+	repository, folder, ran := filepath.Join(top, "repository"), filepath.Join(top, "worktree"), filepath.Join(top, "ran")
+	run(t, top, "clone", "--quiet", "file://"+origin, repository)
+	run(t, repository, "worktree", "add", "--quiet", "-b", "work", folder)
+	head := commitIn(t, folder, "b.txt", "b\n")
+	program := filepath.Join(top, "program")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\ntouch '"+ran+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"core.fsmonitor", "core.sshCommand", "uploadpack.packObjectsHook"} {
+		run(t, repository, "config", key, program)
+	}
+	r := WorkRepository{Path: "acme/shop", Dir: ".", Commit: start, Start: start}
+	if err := SessionClone(t.Context(), os.Environ(), folder, filepath.Join(top, "no"), r); err == nil {
+		t.Error("SessionClone takes a member's checkout")
+	}
+	clone := filepath.Join(top, "clone")
+	if err := MemberClone(t.Context(), os.Environ(), folder, clone, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, clone, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD of the clone is %s, want %s", got, head)
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Errorf("git ran a program of the checkout: %v", err)
+	}
+}

@@ -93,6 +93,7 @@ Beside `entries.txt`, `expected/` may contain these files, which
 - `hooks.txt`: each workflow hook
 - `access.txt`: the access level of each workflow
 - `review-groups.txt`: each workflow that sets `review_group`
+- `reviewers.txt`: each workflow that sets `reviewers`, with the agents
 - `runtimes.txt`: the version each runtime is pinned to
 
 The test compares `AGENTS.md` only when it exists. For each other file, the test fails

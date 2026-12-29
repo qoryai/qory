@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/session"
-	"github.com/qoryai/forager/session/runtimes"
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
@@ -60,11 +59,17 @@ func reviewStop(cause, detail string) error {
 	return errors.New(cause + codeUsed)
 }
 
-// reviewJoinSetup is what [planReviewJoin] needs of the run.
+// reviewJoinSetup is what a review needs of the run, for [reviewJoinSetup.pushed] and
+// [reviewJoinSetup.verified].
 type reviewJoinSetup struct {
-	run      openedRun
-	spec     *runSpec
+	// run has the run API, and system is the system of the run's repositories.
+	run      runCalls
+	system   string
 	workflow string
+	// commit is the commit under review, base the one that the diff starts at unless Qory
+	// Apiary stores another, and source the git folder that has the commit. The two planners
+	// of a join set them, see [reviewTarget].
+	commit, base, source string
 	// root is the checkout, cwd the working folder and home the harness's home.
 	root, cwd, home string
 	branch          *preparation.WorkBranch
@@ -83,11 +88,11 @@ type reviewJoinSetup struct {
 	// copied is whether the run works in a copy of the checkout, see [runCopy].
 	copied bool
 	// number is the number of the review session, from 1, which is in the names of the
-	// folders of the join. runtime is the runtime's name, and descriptor the runtime as
-	// Forager looks it up, a machine's descriptor first.
-	number     int
-	runtime    string
-	descriptor runtimes.Runtime
+	// folders of the join. runtime is the runtime's name, and protected its folders where the
+	// harness's tool guard denies a write, see [protectedFolders].
+	number    int
+	runtime   string
+	protected []string
 	// findings is the run's findings, nil for a run that reads none: the diff then starts at
 	// the run's start and the session has no previous_findings. res is the composed harness
 	// of the session, which lists the reviewers of its group.
@@ -95,7 +100,7 @@ type reviewJoinSetup struct {
 	res      *compose.Result
 	// target is the run's target, and types the artifact types of the composed process,
 	// with the send of each from the run documents, see [codeRun.deliveredTypes]. For the
-	// review join after Verify, which [planVerifyReview] plans, snapshot is the work item
+	// review after Verify, see [reviewJoinSetup.verified], snapshot is the work item
 	// as the run read it at its start.
 	target   *contracts.Target
 	snapshot *runapi.Snapshot
@@ -179,6 +184,8 @@ type reviewJoinPlan struct {
 	changedErr error
 	// verdictBefore is the id of the newest verdict of the run before the session joins.
 	verdictBefore string
+	// kept is what a member's review keeps of the round, nil for a run on a machine.
+	kept *keptRound
 	// verify is true for the plan of the review join after Verify, see [planVerifyReview],
 	// and pushedBase whether its base is the base of a pull-request version or, for a change
 	// request with no acceptance criteria, the commit of the run's
@@ -189,7 +196,9 @@ type reviewJoinPlan struct {
 	// [preparation.NewerBase].
 	verify     bool
 	pushedBase bool
-	cut        string
+	// atHead is whether the commit must be the one that the checkout's HEAD is at.
+	atHead bool
+	cut    string
 	// stepResults is the folder of the results of the steps before the Verify session,
 	// which the join reads read-only, and stepIDs the ids of the steps of its first pass,
 	// in the manifest's order. verification is the bytes of the newest verification of
@@ -333,90 +342,132 @@ func (p *reviewJoinPlan) workspace() reviewWorkspace {
 // checkout's commands set a test and the session made a commit, and a wall
 // user whose uid is not qory's. The review session never starts without its round, or
 // without such a suite result file for a commit that the session made.
-func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
-	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime); err != nil {
+func planReviewJoin(ctx context.Context, spec *runSpec, s reviewJoinSetup) (*reviewJoinPlan, error) {
+	if err := s.joins(spec, "the pushed commit"); err != nil {
 		return nil, err
+	}
+	var err error
+	if s.commit, s.base, s.source, err = reviewTarget(s.branch, s.cwd); err != nil {
+		return nil, err
+	}
+	p, err := s.pushed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkWallUser(spec); err != nil {
+		return nil, err
+	}
+	if err := p.folders(filepath.Dir(s.in), s.number); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// joins is the stop of a run that cannot join a review session, nil for none. commit names
+// what the review reads from the checkout.
+func (s reviewJoinSetup) joins(spec *runSpec, commit string) error {
+	if _, err := readOnlyJoin(*spec, s.root, s.workflow, s.runtime); err != nil {
+		return err
 	}
 	rt, _ := render.Lookup(s.runtime)
 	_, ok := render.ReviewGuard(rt)
 	if !ok {
-		return nil, noReviewGuard(s.runtime)
+		return noReviewGuard(s.runtime)
 	}
 	if s.copied {
-		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the pushed commit from the checkout's git folder")
+		return reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads "+commit+" from the checkout's git folder")
 	}
-	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, types: s.types, target: s.target,
-		protected: protectedFolders(s.descriptor)}
-	var err error
-	if p.commit, p.base, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
+	return nil
+}
+
+// pushed is the plan of the review of s.commit, a pushed commit, with the suite of it. It
+// makes no folder.
+func (s reviewJoinSetup) pushed(ctx context.Context) (*reviewJoinPlan, error) {
+	p, err := s.plan()
+	if err != nil {
 		return nil, err
 	}
-	if p.listed, err = listedReviews(s.branch, s.cwd); err != nil {
-		return nil, err
-	}
+	p.base = s.base
 	for i := range p.listed {
 		p.listed[i].noTest = s.folderCommands[p.listed[i].name].Test == ""
 	}
 	if err := listedSuites(ctx, p.listed, s.suite, s.starts); err != nil {
 		return nil, err
 	}
-	p.cwd = s.cwd
 	p.noTest, p.name = s.noTest, workingFolderName(s.branch)
 	if !p.noTest {
 		if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source, s.starts["."]); err != nil {
 			return nil, err
 		}
 	}
-	if p.client, err = reviewClient(s.run); err != nil {
-		return nil, err
-	}
-	stage, err := readStage(ctx, p.client, "the review did not start")
-	if err != nil {
-		return nil, err
-	}
-	p.stage, p.round, p.outputs = stage.id, stage.round, stage.outputs
-	if err := p.readLedger(ctx, s, s.run.System()); err != nil {
-		return nil, err
-	}
-	if err := p.folders(s, true); err != nil {
+	if err := p.readRound(ctx, s); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-// folders makes the folders of the plan, once [checkWallUser] passed: the fresh copy, the
-// empty working folder when work is true, and the reports folder. On an error it removes
-// what it made.
-func (p *reviewJoinPlan) folders(s reviewJoinSetup, work bool) error {
-	if err := checkWallUser(s.spec); err != nil {
+// plan is what each plan of a review has before qory reads the run API.
+func (s reviewJoinSetup) plan() (*reviewJoinPlan, error) {
+	listed, err := listedReviews(s.branch, s.cwd)
+	if err != nil {
+		return nil, err
+	}
+	return &reviewJoinPlan{
+		commit: s.commit, source: s.source, listed: listed, cwd: s.cwd, home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir),
+		res: s.res, workflow: s.workflow, types: s.types, target: s.target, protected: s.protected,
+	}, nil
+}
+
+// readRound reads the round of the stage and the findings of the work item.
+func (p *reviewJoinPlan) readRound(ctx context.Context, s reviewJoinSetup) error {
+	var err error
+	if p.client, err = reviewClient(s.run); err != nil {
 		return err
 	}
+	stage, err := readStage(ctx, p.client, "the review did not start")
+	if err != nil {
+		return err
+	}
+	p.stage, p.round, p.outputs = stage.id, stage.round, stage.outputs
+	return p.readLedger(ctx, s)
+}
+
+// folders makes the folders of the plan of the session number in under: the fresh copy, the
+// empty working folder and the reports folder. On an error it removes what it made. Call it
+// once [checkWallUser] passed.
+func (p *reviewJoinPlan) folders(under string, session int) error {
 	var err error
 	// The copy, the working folder and the reports folder lie beside the inputs folder in
 	// its folder qory-inputs-<n>, each named by the session's number: no mount reaches that
 	// folder, and Forager stops a run that mounts a folder of the run's folder, which the
 	// suite result file is in.
-	under := filepath.Dir(s.in)
-	number := strconv.Itoa(s.number)
+	number := strconv.Itoa(session)
 	if p.copy, err = reviewcopy.New(filepath.Join(under, "review-copy-"+number)); err != nil {
 		return reviewCopyStop(err)
 	}
-	for i := range p.listed {
-		if p.listed[i].copy, err = reviewcopy.New(filepath.Join(under, "review-copy-"+number+"-cr-"+p.listed[i].name)); err != nil {
-			p.remove()
-			return reviewCopyStop(err)
-		}
-	}
-	if work {
-		p.work = filepath.Join(under, "review-work-"+number)
-		if err := os.Mkdir(p.work, 0o555); err != nil {
-			p.remove()
-			return reviewStop("Making the review's working folder failed, so the review did not start", shownError(err))
-		}
-	}
-	if p.reports, p.reportsMount, err = newReviewReports(under, s.number); err != nil {
+	if err := p.listedCopies(under, session); err != nil {
 		p.remove()
 		return err
+	}
+	p.work = filepath.Join(under, "review-work-"+number)
+	if err := os.Mkdir(p.work, 0o555); err != nil {
+		p.remove()
+		return reviewStop("Making the review's working folder failed, so the review did not start", shownError(err))
+	}
+	if p.reports, p.reportsMount, err = newReviewReports(under, session); err != nil {
+		p.remove()
+		return err
+	}
+	return nil
+}
+
+// listedCopies makes the folder of the copy of each change request folder, in under for the session
+// number session.
+func (p *reviewJoinPlan) listedCopies(under string, session int) (err error) {
+	for i := range p.listed {
+		if p.listed[i].copy, err = reviewcopy.New(filepath.Join(under, "review-copy-"+strconv.Itoa(session)+"-cr-"+p.listed[i].name)); err != nil {
+			return reviewCopyStop(err)
+		}
 	}
 	return nil
 }
@@ -461,13 +512,13 @@ func (p *reviewJoinPlan) remove() {
 
 // readLedger reads the findings of the work item, for a run with findings, and sets the
 // base of the diff to the base that Qory Apiary stores for the run's target, the reviewers
-// of the group, and the repository that [reviewJoinPlan.fetchBase] reads, which is on
-// system. A run with none keeps the run's start as the base.
-func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, system string) error {
+// of the group, and the repository that [reviewJoinPlan.fetchBase] reads. A run with none
+// keeps the run's start as the base.
+func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup) error {
 	if !s.findings.active() {
 		return nil
 	}
-	p.findings, p.cwd, p.system = s.findings, s.cwd, system
+	p.findings, p.cwd, p.system = s.findings, s.cwd, s.system
 	for _, r := range s.branch.Repositories {
 		if r.Dir == "." {
 			p.path = r.Path
@@ -702,7 +753,7 @@ func committedAtPush(ctx context.Context, source, head, parent string) bool {
 }
 
 // reviewClient is the client of run's run API.
-func reviewClient(run openedRun) (*runapi.Client, error) {
+func reviewClient(run runCalls) (*runapi.Client, error) {
 	if !hasRunAPI(run) {
 		return nil, reviewStop("The run has no run API, so the review did not start", "The round of the review and the build report come from the run API")
 	}
@@ -766,19 +817,24 @@ func workingFolderName(branch *preparation.WorkBranch) string {
 	return ""
 }
 
-// makeCopy runs the copy session in a container of the run's image, as the git session of
-// [runCopy.inContainer] runs, with the checkout's git folder read-only and the copy's
-// folder writable, and no other bind. Its lines go to out.
-func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
+// copyRunner runs s, the copy session of folder, which reads the git folder source, and
+// returns the paths of the commit that the copy leaves out. name tells the copies of a review
+// apart, "" for that of the run's repository. The session's lines go to out. Each error is a
+// [reviewStop], or ctx's error once ctx has ended.
+type copyRunner func(ctx context.Context, s reviewcopy.Session, source string, folder reviewcopy.Folder, name string, out io.Writer) ([]reviewcopy.Entry, error)
+
+// makeCopy makes the copy of the commit with run, and those of the other repositories. Its
+// lines go to out.
+func (p *reviewJoinPlan) makeCopy(ctx context.Context, run copyRunner, out io.Writer) error {
 	start := p.copy.Session
-	if p.verify {
+	if p.atHead {
 		start = p.copy.SessionWithHead
 	}
 	s, err := start(p.source, p.commit, p.base)
 	if err != nil {
 		return reviewCopyStop(err)
 	}
-	left, err := copyInContainer(ctx, run, spec, s, p.source, p.copy, "", out)
+	left, err := run(ctx, s, p.source, p.copy, "", out)
 	if err != nil {
 		return err
 	}
@@ -786,7 +842,7 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 		fmt.Fprintf(out, "the copy for the reviewers leaves out %s of the commit\n", linksLeftOut(len(left)))
 	}
 	p.sayNoSuite(out, listedReview{name: p.name, commit: p.commit, base: p.base, noTest: p.noTest})
-	if p.verify {
+	if p.atHead {
 		// The Verify session wrote the checkout and pushed nothing, so the commit that its
 		// HEAD points to, as the copy session read it, must be the commit of the copy and
 		// the diff. No process of the run writes the checkout while the copy is made.
@@ -798,13 +854,15 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 			return reviewStop("The checkout's HEAD is not the commit the review reads, so the review did not start",
 				fmt.Sprintf("The checkout's HEAD is %s, and the review reads %s", strconv.Quote(head), p.commit))
 		}
+	}
+	if p.verify {
 		// The reviewers get the list of the changed check files and the copy of each
 		// further repository, from the commits that the steps ran on.
-		if err := p.writePutBack(ctx, run, spec, out); err != nil {
+		if err := p.writePutBack(ctx, run, out); err != nil {
 			return err
 		}
 	}
-	if err := p.copyListed(ctx, run, spec, out); err != nil {
+	if err := p.copyListed(ctx, run, out); err != nil {
 		return err
 	}
 	p.readChanged()
@@ -828,7 +886,7 @@ func (p *reviewJoinPlan) readChanged() {
 // copyListed makes the copy of the folder of each change request other than the working
 // folder, as [reviewJoinPlan.makeCopy] makes the copy of the run's repository, from the
 // folder's git folder, after [listedLinkStop] checked the way to it again.
-func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
+func (p *reviewJoinPlan) copyListed(ctx context.Context, run copyRunner, out io.Writer) error {
 	for _, l := range p.listed {
 		// The setup and a session could write the working folder since the plan was made.
 		if err := listedLinkStop(p.cwd, filepath.Dir(l.source), l.path); err != nil {
@@ -838,7 +896,7 @@ func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *ru
 		if err != nil {
 			return reviewCopyStop(err)
 		}
-		left, err := copyInContainer(ctx, run, spec, s, l.source, l.copy, "-cr-"+l.name, out)
+		left, err := run(ctx, s, l.source, l.copy, "-cr-"+l.name, out)
 		if err != nil {
 			return err
 		}

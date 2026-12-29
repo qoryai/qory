@@ -45,6 +45,19 @@ func TestScopeInputsSetsOnlyThePathsOfTheChecksContainer(t *testing.T) {
 	}
 }
 
+// TestScopeInputsSinceStartsAtTheCommit has an entry for the folder with another commit.
+func TestScopeInputsSinceStartsAtTheCommit(t *testing.T) {
+	const data = `{"qory":{"start_commits":[{"commit":"a","path":"/run/app"},{"commit":"b","path":"/run/lib"}],"branch_base":{"commit":"c","tree":"d"}}}`
+	const want = `{"qory":{"branch_base":{"commit":"f","tree":"g"},"merge_start":"h","start_commits":[{"commit":"a","path":"/run/app"},{"commit":"e","path":"/clone"}]}}`
+	if got := pushcheck.ScopeInputsSince([]byte(`{"qory":{"start_commits":[]}}`), "/run/lib", "e", "/clone", "/files", map[string]any{"merge_start": "h"}); string(got) !=
+		`{"qory":{"merge_start":"h","start_commits":[{"commit":"e","path":"/clone"}]}}` {
+		t.Errorf("with no entry the copy is %s", got)
+	}
+	if got := pushcheck.ScopeInputsSince([]byte(data), "/run/lib", "e", "/clone", "/files", map[string]any{"branch_base": map[string]string{"commit": "f", "tree": "g"}, "merge_start": "h"}); string(got) != want {
+		t.Errorf("the copy is\n%s\nwant\n%s", got, want)
+	}
+}
+
 // TestScopeInputsFindsTheCheckedFolderThroughALink is a folder that the inputs list by its real
 // path and that qory reaches through a link: the entry of that folder gets the work path, and
 // the entry of another folder keeps its path.

@@ -112,6 +112,8 @@ type runPushChecks struct {
 	// to the checks with [runPushChecks.setInputs], [runPushChecks.runAPICheck] refuses
 	// every POST.
 	dispatched bool
+	// byMember is a session on a member's computer, see [memberRules.check].
+	byMember bool
 	// scope is the push step's scope check, see [runPushChecks.scopeCheck].
 	scope runScope
 	// verdicts is whether the check limits the verdicts of each session, see

@@ -566,6 +566,9 @@ type composeOptions struct {
 	// name is the first compose's, and the hooks' programs are not checked again, see
 	// [compose.Options.HooksChecked].
 	root string
+	// plain is set for a session of a member: the home has the form of [render.BuildPlain]
+	// and none of a runtime.
+	plain bool
 	// hooksAt is the commit the compose checks the hooks' programs in, the one a run reads
 	// them from, see [compose.Options.HooksAt]; "" is HEAD.
 	hooksAt string
@@ -876,7 +879,12 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 		u.Fields(skippedConfig)
 		return nil, nil
 	}
-	if err := render.Build(res, at.home, all...); err != nil {
+	if o.plain {
+		err = render.BuildPlain(res, at.home, res.Tiers)
+	} else {
+		err = render.Build(res, at.home, all...)
+	}
+	if err != nil {
 		return nil, err
 	}
 	var hookHomes []hookHome

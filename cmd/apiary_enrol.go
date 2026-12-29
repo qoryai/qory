@@ -19,39 +19,20 @@ import (
 )
 
 // kindDiagnostics is the node_kind of a diagnostics key, and the kind [accesskey.CodeKind]
-// returns for a qecd_ code; kindMember is the same for a member key and a qecm_ code.
+// returns for a qecd_ code; kindMember is the same for the member key of a log-in and its
+// code.
 const (
 	kindDiagnostics = apiarydir.KindDiagnostics
 	kindMember      = apiarydir.KindMember
 )
 
-// useApiaryCode is the fix of a code that is neither a diagnostics nor a member
-// enrolment code.
-const useApiaryCode = "Use a diagnostics code, qecd_..., or a member code, qecm_..., from Qory Apiary"
-
-// apiaryKeyTexts is what the texts of qory apiary enrol say for one kind of key.
-type apiaryKeyTexts struct {
-	// newCode is the fix of an enrolment whose code can no longer be used.
-	newCode string
-	// revoked says who revokes a key of the kind, and where.
-	revoked string
-	// keyLimit is the fix of a refusal for too many keys, with %s for the server's host.
-	keyLimit string
-}
-
-// apiaryKeys are the texts of each kind of key qory apiary enrol takes.
-var apiaryKeys = map[string]apiaryKeyTexts{
-	kindDiagnostics: {
-		newCode:  "Get a new diagnostics enrolment code from Instance settings > Diagnostics keys in Qory Apiary",
-		revoked:  "an instance admin revokes it under Instance settings > Diagnostics keys",
-		keyLimit: "Ask an instance admin of %s to revoke a diagnostics key",
-	},
-	kindMember: {
-		newCode:  "Make a new code on your account page in Qory Apiary, under Keys for qory",
-		revoked:  "you revoke it on your account page, under Keys for qory",
-		keyLimit: "Revoke one of your member keys on your account page on %s, under Keys for qory",
-	},
-}
+// The texts of an enrolment with a diagnostics code: the fix of another code, the fix of a
+// code that can no longer be used, and who revokes the key, and where.
+const (
+	useApiaryCode = "Use a diagnostics code, qecd_..., from Qory Apiary"
+	newApiaryCode = "Get a new diagnostics enrolment code from Instance settings > Diagnostics keys in Qory Apiary"
+	apiaryRevoked = "an instance admin revokes it under Instance settings > Diagnostics keys"
+)
 
 // codeKindWords is how the error for a code of another kind describes each kind.
 var codeKindWords = map[string]string{"node": "a node code", "pool": "a node pool code", "gateway": "a gateway code", "adapter": "an integration code", "run": "a run code"}
@@ -60,24 +41,20 @@ var codeKindWords = map[string]string{"node": "a node code", "pool": "a node poo
 func newApiaryEnrol() *cobra.Command {
 	return &cobra.Command{
 		Use:   "enrol <server> <code>",
-		Short: "Enrol a diagnostics or member key with a code from Qory Apiary",
-		Long: `Make a key on this computer and enrol it with the Qory Apiary server at <server>.
-<code> is one of these codes, valid for 15 minutes, which works once:
+		Short: "Enrol a diagnostics key with a code from Qory Apiary",
+		Long: `Make a diagnostics key on this computer and enrol it with the Qory Apiary server at
+<server>. The key lists runs, reads their diagnostics and lists variables and secrets. An
+instance admin issues <code>, qecd_..., under Instance settings > Diagnostics keys. The
+code is valid for 15 minutes and works once.
 
-  qecd_...   a diagnostics key, which lists runs and reads their diagnostics; an
-             instance admin issues the code under Instance settings > Diagnostics keys
-  qecm_...   a member key, which acts as you and sets and unsets variables and
-             secrets; you make the code on your account page, under Keys for qory
+qory makes the key in ~/.config/qory/apiary/<host>. It sends Qory Apiary the public key,
+with a proof that this computer has the secret. The response must be signed with the
+server key whose fingerprint is in the code. qory then writes access-key-secret,
+apiary.json with the server, the key id and that server key, and instance-id, which the
+other qory apiary commands read. forager.yaml and its directory stay as they are.
 
-qory makes a diagnostics key in ~/.config/qory/apiary/<host>, and a member key in
-~/.config/qory/apiary/<host>/member. It sends Qory Apiary the public key, with a proof
-that this computer has the secret. The response must be signed with the server key
-whose fingerprint is in the code. qory then writes access-key-secret, apiary.json with
-the server, the key id and that server key, and instance-id, which the other qory
-apiary commands read. forager.yaml and its directory stay as they are.
-
-If the key's directory has a key of that kind already, enrol stops: remove its
-access-key-secret and apiary.json first.
+If the directory has a diagnostics key already, enrol stops: remove its access-key-secret
+and apiary.json first.
 
 If the command stops after Qory Apiary enrolled the key, run the same command again: qory
 finishes the enrolment from the response it kept in enrolment-answer, without sending
@@ -87,8 +64,7 @@ retries with the same key.
 --verbose adds nothing here.
 
 More: ` + apiaryDocs,
-		Example: `  qory apiary enrol https://apiary.example qecd_F1XT-0RE0-0000-0000-0000-0000-00.uoES-kuj1vk0sq0qoGlmAg
-  qory apiary enrol https://apiary.example qecm_F1XT-0RE0-0000-0000-0000-0000-00.uoES-kuj1vk0sq0qoGlmAg`,
+		Example: `  qory apiary enrol https://apiary.example qecd_F1XT-0RE0-0000-0000-0000-0000-00.uoES-kuj1vk0sq0qoGlmAg`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 2 {
 				return input(errors.New("Pass the server and the code, such as qory apiary enrol https://apiary.example qecd_...: qory apiary enrol takes two arguments."))
@@ -96,15 +72,15 @@ More: ` + apiaryDocs,
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return apiaryEnrol(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], args[1], config.DefaultInstanceName())
+			return apiaryEnrol(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), kindDiagnostics, args[0], args[1], config.DefaultInstanceName())
 		},
 	}
 }
 
-// apiaryEnrol is qory apiary enrol: it makes a key of the kind of the code rawCode,
-// diagnostics or member, in [apiarydir.KeyDir] of the server at rawServer, enrols it with
-// the code, by the name name, and stores it, as qory access-key enrol does for a node's
-// key, with the same files for the steps between:
+// apiaryEnrol is qory apiary enrol, and the enrolment of a log-in: it makes a key of kind,
+// which is the kind of the code rawCode, in [apiarydir.KeyDir] of the server at rawServer,
+// enrols it with the code, by the name name, and stores it, as qory access-key enrol does
+// for a node's key, with the same files for the steps between:
 //
 //  1. The new secret goes to access-key-secret.new, and enrolment-pending records the
 //     SHA-256 of the code, the key's fingerprint and the time, before the request.
@@ -120,7 +96,7 @@ More: ` + apiaryDocs,
 // Apiary refuses the code or the key, qory moves the secret of step 1 aside. Nothing
 // goes to out but the result line, and nothing prints the code, the secret, the proof or
 // a signature.
-func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode, name string) error {
+func apiaryEnrol(ctx context.Context, out, errOut io.Writer, kind, rawServer, rawCode, name string) error {
 	serverURL := strings.TrimSuffix(rawServer, "/")
 	host, err := apiarydir.HostName(serverURL)
 	if err != nil {
@@ -130,10 +106,8 @@ func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode,
 	if err != nil {
 		return input(fmt.Errorf("%s: %w.", useApiaryCode, err))
 	}
-	kind, _ := accesskey.CodeKind(code)
-	texts, ok := apiaryKeys[kind]
-	if !ok {
-		words, ok := codeKindWords[kind]
+	if of, _ := accesskey.CodeKind(code); of != kind {
+		words, ok := codeKindWords[of]
 		if !ok {
 			words = "a code"
 		}
@@ -160,7 +134,7 @@ func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode,
 		return finishApiaryEnrolment(dir, out, kind, serverURL, host, key, ans)
 	}
 	if apiarydir.HasKey(dir) {
-		return input(fmt.Errorf("Remove %s and %s from %s to enrol a new %s key for %s: the directory contains a %s key already.\nThe old key stays active until %s.", apiarydir.SecretFile, apiarydir.SettingsFile, dir, kind, host, kind, texts.revoked))
+		return input(fmt.Errorf("Remove %s and %s from %s to enrol a new %s key for %s: the directory contains a %s key already.\nThe old key stays active until %s.", apiarydir.SecretFile, apiarydir.SettingsFile, dir, kind, host, kind, apiaryRevoked))
 	}
 	now := keyClock()
 	key, err = stageApiaryKey(dir, errOut, code, now)
@@ -181,7 +155,7 @@ func apiaryEnrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode,
 		return discardOtherKind(dir, key, kind, host, kindErr.Kind, kindErr.AccessKeyID)
 	}
 	if err != nil {
-		return &apiaryEnrolError{cause: err, err: apiaryEnrolFailed(dir, err, key, kind, serverURL, host, now)}
+		return &apiaryEnrolError{cause: err, err: apiaryEnrolFailed(dir, err, key, serverURL, host, now)}
 	}
 	if ans.NodeKind != kind {
 		return discardOtherKind(dir, key, kind, host, ans.NodeKind, ans.AccessKeyID)
@@ -268,7 +242,7 @@ func keptApiaryAnswer(dir foragerdir.Dir, kind, serverURL, code string) (*access
 	}
 	path := dir.Path(foragerdir.AnswerFile)
 	cannotFinish := func(why string) error {
-		return fmt.Errorf("%s, and enrol with a new code: qory cannot finish the enrolment from %s, because %s.\nThe key it enrolled stays active until %s.", removeKey(dir, true), path, why, apiaryKeys[kind].revoked)
+		return fmt.Errorf("%s, and enrol with a new code: qory cannot finish the enrolment from %s, because %s.\nThe key it enrolled stays active until %s.", removeKey(dir, true), path, why, apiaryRevoked)
 	}
 	if err != nil {
 		return nil, nil, cannotFinish(fmt.Sprintf("the file does not read (%v)", err))
@@ -379,8 +353,7 @@ func discardOtherKind(dir foragerdir.Dir, key *accesskey.Key, want, host, kind, 
 // [discardKey], and end the pending enrolment. key_limit, rate_limited, an unsigned
 // answer and an answer that never came keep both, so the same command within 15 minutes
 // retries with the same key.
-func apiaryEnrolFailed(dir foragerdir.Dir, err error, key *accesskey.Key, kind, serverURL, host string, now time.Time) error {
-	texts := apiaryKeys[kind]
+func apiaryEnrolFailed(dir foragerdir.Dir, err error, key *accesskey.Key, serverURL, host string, now time.Time) error {
 	var ref *accesskey.Refusal
 	if !errors.As(err, &ref) {
 		return fmt.Errorf("Check that %s is reachable, then run the same command again within 15 minutes to retry with the same key: %w.", serverURL, cleanCause(err))
@@ -393,19 +366,19 @@ func apiaryEnrolFailed(dir foragerdir.Dir, err error, key *accesskey.Key, kind, 
 	}
 	switch ref.Code {
 	case accesskey.CodeUnauthorized:
-		return discard(fmt.Sprintf("%s: %s refused the code as used, expired or cancelled (%s, %d).\nIf you did not use the code, the key it enrolled stays active until %s.", texts.newCode, host, ref.Code, ref.Status, texts.revoked))
+		return discard(fmt.Sprintf("%s: %s refused the code as used, expired or cancelled (%s, %d).\nIf you did not use the code, the key it enrolled stays active until %s.", newApiaryCode, host, ref.Code, ref.Status, apiaryRevoked))
 	case accesskey.CodeKeyInvalid:
 		names := ""
 		if len(ref.Names) > 0 {
 			names = ": " + strings.Join(accesskey.ShownNames(ref.Names), ", ")
 		}
-		return discard(fmt.Sprintf("%s: %s refused the key (%s%s).", texts.newCode, host, ref.Code, names))
+		return discard(fmt.Sprintf("%s: %s refused the key (%s%s).", newApiaryCode, host, ref.Code, names))
 	case accesskey.CodeKeyLimit:
-		return fmt.Errorf(texts.keyLimit+", then run the same command again within the code's 15 minutes: Qory Apiary refused the enrolment (%s).", host, ref.Code)
+		return fmt.Errorf("Ask an instance admin of %s to revoke a diagnostics key, then run the same command again within the code's 15 minutes: Qory Apiary refused the enrolment (%s).", host, ref.Code)
 	case accesskey.CodeRateLimited:
 		return fmt.Errorf("Run the same command again later, within the code's 15 minutes: %s refused the attempt, because the code was tried too often (%s).", host, ref.Code)
 	case accesskey.CodeAnswerUnsigned:
 		return fmt.Errorf("Check that %s is the Qory Apiary server that issued the code, then run the same command again within 15 minutes: its response (%d) is not signed with the server key whose fingerprint is in the code, so qory stored no key.", serverURL, ref.Status)
 	}
-	return fmt.Errorf("%s: %s refused the enrolment (%s, %d).", texts.newCode, host, ref.Code, ref.Status)
+	return fmt.Errorf("%s: %s refused the enrolment (%s, %d).", newApiaryCode, host, ref.Code, ref.Status)
 }

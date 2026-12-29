@@ -60,34 +60,38 @@ type ScopeEnd struct {
 // [FilesDir], as the user user: command's arguments, then --inputs [Checker.Inputs] when the
 // checker has it, then --base base --artifacts [FilesDir]. The container mounts a copy of
 // [Checker.InputsData] read-only at [Checker.Inputs]. The container is the checker's, see
-// [Checker.Check]. The engine's failures are errors.
+// [Checker.Check]. With [Checker.Env] set, command runs as a process, with the paths of
+// snapshot and the copy, without user, in a folder of [Checker.Dir] and with --clone clone: a
+// version manager picks the interpreter of command by a file of the working folder, and a commit
+// can have that file. The engine's failures are errors.
 func (c *Checker) Scope(ctx context.Context, command []string, clone, snapshot, base, user string) (ScopeEnd, error) {
 	ctx, cancel := context.WithTimeout(ctx, Budget)
 	defer cancel()
 	args := slices.Clone(command[1:])
-	if c.Inputs != "" {
-		args = append(args, "--inputs", c.Inputs)
-	}
-	args = append(args, "--base", base, "--artifacts", FilesDir)
 	scoped := *c
 	scoped.User = user
 	// The harness's git writes objects, so the clone alone is writable: it is a fresh copy
 	// that qory removes after the check.
 	binds := []bind{{src: c.Home, dst: c.Home}, {src: clone, dst: WorkDir, writable: true},
 		{src: snapshot, dst: FilesDir}}
+	dir, err := c.tempFolder()
+	if err != nil {
+		return ScopeEnd{}, err
+	}
+	defer os.RemoveAll(dir)
+	if c.Env != nil {
+		args = append(args, "--clone", clone)
+	}
 	if c.Inputs != "" {
-		dir, err := c.tempFolder()
-		if err != nil {
-			return ScopeEnd{}, err
-		}
-		defer os.RemoveAll(dir)
 		copied, err := copyInputs(c.Inputs, c.InputsData, dir)
 		if err != nil {
 			return ScopeEnd{}, err
 		}
 		binds = append(binds, bind{src: copied, dst: c.Inputs})
+		args = append(args, "--inputs", c.seen(copied, c.Inputs))
 	}
-	end, err := scoped.run(ctx, container{program: command[0], args: args, binds: binds, workdir: WorkDir})
+	args = append(args, "--base", base, "--artifacts", c.seen(snapshot, FilesDir))
+	end, err := scoped.run(ctx, container{program: command[0], args: args, binds: binds, workdir: c.seen(dir, WorkDir)})
 	switch {
 	case err != nil:
 		return ScopeEnd{}, err
@@ -121,7 +125,20 @@ func ScopeUser() string { return fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()) 
 // path is the checkout it runs in. Every other member and entry keeps its value. Data that is
 // not an inputs.json with those members comes back unchanged, and the check refuses it.
 func ScopeInputs(data []byte, folder, commit, work, files string) []byte {
-	return withPaths(data, folder, commit, work, files)
+	return withPaths(data, folder, commit, work, files, nil)
+}
+
+// ScopeInputsSince is [ScopeInputs] of a check that starts at commit, whatever the entry for
+// folder has: a member's push checks no commit again that an earlier push of the session checked.
+// members take the place of those members of qory: qory.branch_base and qory.merge_start of an
+// earlier commit would let the check pass the files that a merge of the base brought.
+func ScopeInputsSince(data []byte, folder, commit, work, files string, members map[string]any) []byte {
+	return withPaths(data, folder, commit, work, files, func(entry, qory map[string]json.RawMessage) {
+		entry["commit"], _ = json.Marshal(commit)
+		for name, value := range members {
+			qory[name], _ = json.Marshal(value)
+		}
+	})
 }
 
 // FolderInputs returns data, the run's inputs.json, as the scope check of the folder of the
@@ -166,12 +183,12 @@ func FolderInputs(data []byte, name string) []byte {
 // its value, qory.start_artifacts too, and no entry is added. Data that is not an inputs.json
 // with those members comes back unchanged.
 func CloneInputs(data []byte, folder, clone string) []byte {
-	return withPaths(data, folder, "", clone, "")
+	return withPaths(data, folder, "", clone, "", nil)
 }
 
 // withPaths is [ScopeInputs], with qory.start_artifacts as it is when files is "", and with no
-// entry added when commit is "".
-func withPaths(data []byte, folder, commit, work, files string) []byte {
+// entry added when commit is "". change, when set, changes the entry for folder and qory.
+func withPaths(data []byte, folder, commit, work, files string, change func(entry, qory map[string]json.RawMessage)) []byte {
 	var top, qory map[string]json.RawMessage
 	var entries []map[string]json.RawMessage
 	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["qory"], &qory) != nil || json.Unmarshal(qory["start_commits"], &entries) != nil {
@@ -182,13 +199,20 @@ func withPaths(data []byte, folder, commit, work, files string) []byte {
 		var path string
 		if json.Unmarshal(e["path"], &path) == nil && sameFolder(path, folder) {
 			e["path"], _ = json.Marshal(work)
+			if change != nil {
+				change(e, qory)
+			}
 			found = true
 		}
 	}
 	if !found && commit != "" {
 		path, _ := json.Marshal(work)
 		start, _ := json.Marshal(commit)
-		entries = append(entries, map[string]json.RawMessage{"path": path, "commit": start})
+		added := map[string]json.RawMessage{"path": path, "commit": start}
+		if change != nil {
+			change(added, qory)
+		}
+		entries = append(entries, added)
 	}
 	var artifacts string
 	if json.Unmarshal(qory["start_artifacts"], &artifacts) == nil && artifacts != "" && files != "" {

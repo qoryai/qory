@@ -495,6 +495,11 @@ type Workflow struct {
 	// the workflow sets none. The compose checks that the harness has the group and that
 	// it has a member.
 	ReviewGroup string `yaml:"review_group,omitempty"`
+	// Reviewers is reviewers as written: the names of the agents, or of the roles that an
+	// agent fills, that review the work of the workflow, nil when the workflow sets none. A
+	// workflow with a ReviewGroup has none. The compose checks that each one is an agent,
+	// and compose.Result.ReviewersOf has the agents.
+	Reviewers []string `yaml:"reviewers,omitempty"`
 	// Tier is tier as written, the tier of [Tiers] that names the main session's model
 	// and effort for a dispatched run of the workflow, "" when the workflow sets none.
 	// Qory Apiary resolves it; qory reads it only to refuse a value that is no tier.
@@ -700,14 +705,35 @@ func sameName(name string) string {
 	return strings.ToLower(strings.Join(strings.Fields(name), " "))
 }
 
+// validateReviewers returns an error for reviewers of the workflow id beside a
+// review_group, for a list with no name, and for one with a name twice.
+func (w Workflow) validateReviewers(id string) error {
+	if w.Reviewers == nil {
+		return nil
+	}
+	in := fmt.Sprintf("workflows.%s is in %s.", id, exports.FilePlace)
+	if w.ReviewGroup != "" {
+		return exports.Refuse(fmt.Sprintf("Remove reviewers or review_group from %s.", id), "A workflow has one of the two.", in)
+	}
+	if len(w.Reviewers) == 0 {
+		return exports.Refuse(fmt.Sprintf("Add an agent to workflows.%s.reviewers.", id), "The list is empty.", in)
+	}
+	for i, r := range w.Reviewers {
+		if slices.Contains(w.Reviewers[:i], r) {
+			return exports.Refuse(fmt.Sprintf("Remove the repeat in workflows.%s.reviewers.", id), "The list has "+exports.Value(r, true)+" twice.", in)
+		}
+	}
+	return nil
+}
+
 // workflowKeys are the keys of a workflow entry.
-var workflowKeys = []string{"name", "access", "judges", "review_group", "tier", "plan", "docker", "hook_points", "before_session"}
+var workflowKeys = []string{"name", "access", "judges", "review_group", "reviewers", "tier", "plan", "docker", "hook_points", "before_session"}
 
 // UnmarshalYAML reads an entry of workflows. judges and docker are read only as true or
 // false: the decoder reads a quoted y, yes, on, n, no or off as a boolean, and qory does
-// not. name is read only as a string or null, and review_group only as a non-empty
-// string: the decoder reads a number or a boolean into a string field, and qory does
-// not. A key that the entry does not have is reported as the decoder reports an unknown
+// not. name is read only as a string or null, review_group only as a non-empty string,
+// and reviewers only as a list of them: the decoder reads a number or a boolean into a
+// string field, and qory does not. A key that the entry does not have is reported as the decoder reports an unknown
 // field: the decode of the entry into plain runs without the decoder's check of keys.
 func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 	type plain Workflow
@@ -732,6 +758,17 @@ func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
 			case key.Value == "review_group" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || value.Value == ""):
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
+			case key.Value == "reviewers" && value.Kind != yaml.SequenceNode:
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into a list", value.Line, value.ShortTag()))
+			case key.Value == "reviewers":
+				for _, r := range value.Content {
+					if r.Kind == yaml.AliasNode {
+						r = r.Alias
+					}
+					if r.Kind != yaml.ScalarNode || r.ShortTag() != "!!str" || r.Value == "" {
+						problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", r.Line, r.ShortTag()))
+					}
+				}
 			// The decoder leaves the pointer nil for before_session: null, which the schema
 			// refuses, and so does qory.
 			case key.Value == "before_session" && value.Kind != yaml.MappingNode:
@@ -1159,6 +1196,9 @@ func (p *Stack) validate(compose, runDocument bool) error {
 				"A group role's name is one path segment with no space, @, or leading dot.",
 				fmt.Sprintf("The value is %s.", exports.Value(w.ReviewGroup, true)),
 				fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
+		}
+		if err := w.validateReviewers(name); err != nil {
+			return err
 		}
 		if w.Tier != "" && !IsTier(w.Tier) {
 			return exports.Refuse(

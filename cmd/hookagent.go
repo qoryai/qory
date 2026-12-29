@@ -62,7 +62,7 @@ const causeNoHookStart = "%s runs no agent hook"
 const causeNoHookHome = "its agent could not start"
 
 // hookAgents is what the agent hooks of a session need from the run. run.go sets it when
-// it opens the session's hooks, and [sessionHooks.runAgent] reads it when a hook joins.
+// it opens the session's hooks, and [machineHooks.agent] reads it when a hook joins.
 type hookAgents struct {
 	// homes are the homes of the session's agent hooks, see [buildHookHomes].
 	homes []hookHome
@@ -102,7 +102,7 @@ func (a *hookAgents) home(index int) (hookHome, bool) {
 	return a.homes[i], true
 }
 
-// runAgent runs the agent hook p as a session of the run, once the setup container is
+// agent runs the agent hook p as a session of the run, once the setup container is
 // removed and the snapshot taken, see [sessionHooks.runAll], and returns its record. It
 // restores .git/hooks, makes the hook's reports folder, writes the hook's inputs and joins
 // the session read-only, with the run API refusing every POST of it. A hook that cannot
@@ -110,7 +110,8 @@ func (a *hookAgents) home(index int) (hookHome, bool) {
 // did not succeed, see [sessionHooks.ended] and [sessionHooks.joinErr], and else as
 // [sessionHooks.reportRecord] reads its report. After the join, qory takes an enrich hook's
 // notes from [hookNotesFile] in its reports folder, see [runNotes.take].
-func (h *sessionHooks) runAgent(ctx context.Context, p hookProgram) hookrun.Record {
+func (m machineHooks) agent(ctx context.Context, p hookProgram) hookrun.Record {
+	h := m.h
 	name := shownHookName(p.hook.Name)
 	notRun := func(err error) hookrun.Record {
 		cause := causeLine(err)
@@ -119,9 +120,7 @@ func (h *sessionHooks) runAgent(ctx context.Context, p hookProgram) hookrun.Reco
 	a := h.s.agents
 	home, ok := a.home(p.hook.Index)
 	if !ok {
-		r := notRun(errors.New(causeNoHookHome))
-		r.Findings[0].Fix = textHookFixRound
-		return r
+		return h.noHome(p.hook)
 	}
 	// Session n may have left a program in .git/hooks, which git on this machine would run.
 	if err := a.gitHooks.restore(h.s.checkout); err != nil {
@@ -187,6 +186,13 @@ func (h *sessionHooks) runAgent(ctx context.Context, p hookProgram) hookrun.Reco
 	if notes != "" {
 		r.NotesSkipped = h.s.notes.take(p.hook, h.s.number, reports)
 	}
+	return r
+}
+
+// noHome is the record of the agent hook that the compose rendered no home for.
+func (h *sessionHooks) noHome(hook compose.Hook) hookrun.Record {
+	r := h.red(hook, -1, causeNoHookHome, fmt.Sprintf(textHookNoRun, shownHookName(hook.Name), causeNoHookHome))
+	r.Findings[0].Fix = textHookFixRound
 	return r
 }
 

@@ -91,9 +91,13 @@ func (n *runNotes) take(hook compose.Hook, number int, dir string) string {
 	if len(data) == 0 {
 		return ""
 	}
-	file := path.Join(hookNotesDir, fmt.Sprintf("%d-%d.md", number, hook.Index))
-	n.list = append(n.list, hookNote{Point: hook.At, Hook: hook.Name, File: file, text: sourcetext.Escape(string(data))})
+	n.list = append(n.list, hookNote{Point: hook.At, Hook: hook.Name, File: noteFile(number, hook.Index), text: sourcetext.Escape(string(data))})
 	return ""
+}
+
+// noteFile is [hookNote.File] of the hook with the index index at session number.
+func noteFile(number, index int) string {
+	return path.Join(hookNotesDir, fmt.Sprintf("%d-%d.md", number, index))
 }
 
 // entries is qory.hook_notes: the notes so far, nil for none and for a nil n.
