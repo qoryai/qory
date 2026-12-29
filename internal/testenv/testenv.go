@@ -53,6 +53,11 @@ var FixedEnvironment = []string{
 	"GOROOT", "GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN",
 }
 
+// NoMaintenance are the options of a test's git that commits, fetches or gets a push: git then starts
+// no maintenance in the background, which no process waits for. In a container without an init each one
+// that ended stays in the process table, and the tests of cmd start thousands.
+var NoMaintenance = []string{"-c", "maintenance.auto=false"}
+
 // StartFromFixedEnvironment removes every variable of the process's environment that
 // [FixedEnvironment] does not list, so a session spec that qory run builds from the
 // process's environment (SessionSpec.Env) contains only those and the variables a test sets.

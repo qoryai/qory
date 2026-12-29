@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // TestLockTypesAreTheArtifactsThatAPushedBySelects: a workflow that the pushed_by of one or
@@ -226,7 +227,7 @@ func TestACheckWriterSessionGetsTheArtifactFolderItUses(t *testing.T) {
 // this machine, and returns its output.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-C", dir}, args...)...)
+	cmd := exec.Command("git", slices.Concat(testenv.NoMaintenance, []string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-C", dir}, args)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

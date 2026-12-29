@@ -3455,6 +3455,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A fetch of a harness starts no maintenance of git in the background, which could run on
+  after qory ended.
 - When a hook or a git session of a walled run is stopped while Docker still makes its container,
   qory waits for the container and removes it. Before, the container stayed, never started.
 - When a session of a workflow with no `plan` commits only a moved submodule with

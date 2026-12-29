@@ -356,6 +356,21 @@ func TestResolveGitLooksUpOnceForManyModules(t *testing.T) {
 	}
 }
 
+// TestAFetchStartsNoMaintenance: git's maintenance would run on in the background, past qory's end.
+func TestAFetchStartsNoMaintenance(t *testing.T) {
+	url, _, _ := remote(t)
+	var err error
+	commands := traced(t, func() {
+		_, err = source.Resolve("/nowhere", stack.Source{Git: url, Ref: "main"}, source.Options{Cache: t.TempDir()})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count(commands, "fetch") != 1 || count(commands, "maintenance") != 0 {
+		t.Errorf("git ran %v, want one fetch and no maintenance", commands)
+	}
+}
+
 // TestResolveGitFailsForADeletedBranch is a branch deleted on the remote: the compose
 // fails with the gone error, although the cache holds its clone.
 func TestResolveGitFailsForADeletedBranch(t *testing.T) {

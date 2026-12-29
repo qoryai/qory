@@ -34,6 +34,7 @@ import (
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/suite"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // hookStep is a host step that a [hookFakeRun] started: its kind, name, lines and end.
@@ -121,7 +122,7 @@ type hookCase struct {
 // hookGit runs git in dir with a configuration of the test's alone, and returns its output.
 func hookGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@example.com"}, args...)...)
+	cmd := exec.Command("git", slices.Concat(testenv.NoMaintenance, []string{"-c", "user.name=T", "-c", "user.email=t@example.com"}, args)...)
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

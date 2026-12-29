@@ -72,7 +72,7 @@ func writeScript(t *testing.T, path, script string) {
 
 func (p *memberProject) git(dir string, args ...string) string {
 	p.t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.com"}, args...)...)
+	cmd := exec.Command("git", slices.Concat(testenv.NoMaintenance, []string{"-C", dir, "-c", "user.name=T", "-c", "user.email=t@example.com"}, args)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

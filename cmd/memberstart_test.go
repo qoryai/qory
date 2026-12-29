@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/qoryai/qory/internal/membersession"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 	"github.com/qoryai/qory/internal/source"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 const (
@@ -124,7 +126,7 @@ func (m *memberProject) commitIn(dir, ref string) string {
 
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	c := exec.Command("git", args...)
+	c := exec.Command("git", slices.Concat(testenv.NoMaintenance, args)...)
 	c.Dir = dir
 	out, err := c.CombinedOutput()
 	if err != nil {

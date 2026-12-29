@@ -21,6 +21,7 @@ import (
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // copyCheckout is a checkout with the two-modules fixture in its first commit, composed for
@@ -66,7 +67,7 @@ func copyWork(t *testing.T, lines string) string {
 // gitOutput is the output of git with args in dir.
 func gitOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	c := exec.Command("git", args...)
+	c := exec.Command("git", slices.Concat(testenv.NoMaintenance, args)...)
 	c.Dir = dir
 	c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	out, err := c.CombinedOutput()

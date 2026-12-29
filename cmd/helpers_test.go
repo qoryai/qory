@@ -390,7 +390,7 @@ func shortTempDir(t *testing.T) string {
 
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	c := exec.Command("git", args...)
+	c := exec.Command("git", slices.Concat(testenv.NoMaintenance, args)...)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)

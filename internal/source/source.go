@@ -961,7 +961,8 @@ func fetch(dir string, s stack.Source, ref string, opts Options) (string, error)
 	steps := [][]string{
 		{"init", "--quiet"},
 		{"remote", "add", "--", "origin", s.Git},
-		{"fetch", "--quiet", "--depth", "1", "origin", "--", ref},
+		// The maintenance of a fetch goes on in the background, which nothing here waits for.
+		{"fetch", "--quiet", "--no-auto-maintenance", "--depth", "1", "origin", "--", ref},
 		{"checkout", "--quiet", "--detach", "FETCH_HEAD"},
 	}
 	for _, args := range steps {
