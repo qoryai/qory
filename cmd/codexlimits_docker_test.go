@@ -23,11 +23,46 @@ import (
 )
 
 // limitedCall is one call that the model makes in a limited session: its step for the stub
-// upstream, and the text that its output has. An output with no want has no refusal.
+// upstream, and the text that its output has. An output with no want has no refusal, and has
+// each text of has.
 type limitedCall struct {
 	name string
 	step map[string]any
 	want string
+	has  []string
+}
+
+// checksRun is the checks script in the containers of these tests. It ends after
+// checksPause seconds, with its last line and the status 3.
+const (
+	checksPause = "3"
+	checksRun   = "#!/bin/sh\necho checks started\nsleep " + checksPause + "\necho checks done\nexit 3\n"
+)
+
+// slowCalls are the calls for command, which runs the checks script: Codex returns before the
+// script ends, an empty write_stdin waits for its end, and one with text writes nothing. With
+// cell, they are from a cell of code mode.
+func slowCalls(command string, cell bool) []limitedCall {
+	start := map[string]any{"cmd": command, "yield_time_ms": 250}
+	end, closed := []string{"checks done", "code 3"}, []string{"stdin is closed"}
+	if cell {
+		end[1] = `\"exit_code\":3`
+		script := func(chars string) map[string]any {
+			return map[string]any{"custom": "exec", "input": fmt.Sprintf(`// @exec: {"yield_time_ms": 60000}
+try {
+  const r = await tools.exec_command({cmd: %q, yield_time_ms: 250});
+  text(JSON.stringify(await tools.write_stdin({session_id: r.session_id, chars: %q, yield_time_ms: 60000})));
+} catch (e) { text("ERR " + (e.message || e)); }`, command, chars)}
+		}
+		return []limitedCall{{"a long command in a cell", script(""), "", end}, {"text for it in a cell", script("x\n"), "", closed}}
+	}
+	write := func(chars string) map[string]any {
+		return direct("", "write_stdin", map[string]any{"session_id": "__SESSION__", "chars": chars, "yield_time_ms": 60000})
+	}
+	return []limitedCall{
+		{"a long command", direct("", "exec_command", start), "", []string{"session ID"}}, {"the wait for it", write(""), "", end},
+		{"a long command again", direct("", "exec_command", start), "", []string{"session ID"}}, {"text for it", write("x\n"), "", closed},
+	}
 }
 
 // direct is a call of the tool in the namespace ns, as the model gpt-5.5 makes it.
@@ -86,8 +121,8 @@ type limitedRun struct {
 
 // run runs Codex with the spec of a session, while its folders are there, and the calls of
 // the session and of the agent that it starts. mounts replace those of spec with the same
-// target, and helper is the program at /qory/qory.
-func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model, helper string, calls, agent []limitedCall, mounts ...wall.Mount) limitedRun {
+// target.
+func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model string, calls, agent []limitedCall, mounts ...wall.Mount) limitedRun {
 	t.Helper()
 	script := func(calls []limitedCall) string {
 		steps := []map[string]any{}
@@ -113,7 +148,7 @@ func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model, helper 
 	out := t.TempDir()
 	args := append([]string{"run", "--rm", "--pull", "missing", "--name", name, "--network", "none", "--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
 		"--workdir", spec.Dir, "--mount", "type=bind,src=" + c.upstream + ",dst=/upstream,readonly", "--mount", "type=bind,src=" + out + ",dst=/out",
-		"--mount", "type=bind,src=" + helper + ",dst=/qory/qory,readonly", "--mount", "type=bind,src=" + c.helper + ",dst=/qory/real,readonly"}, c.local...)
+		"--mount", "type=bind,src=" + c.helper + ",dst=/qory/qory,readonly"}, c.local...)
 	for _, m := range append(slices.DeleteFunc(slices.Clone(spec.Mounts), func(m wall.Mount) bool {
 		return slices.ContainsFunc(mounts, func(other wall.Mount) bool { return target(other) == target(m) })
 	}), mounts...) {
@@ -182,6 +217,11 @@ func checkCalls(t *testing.T, name string, r limitedRun, calls []limitedCall, ou
 		if refused != (call.want != "") || !strings.Contains(outputs[i], call.want) {
 			t.Errorf("%s: %s: %s\nwant %q", name, call.name, outputs[i], call.want)
 		}
+		for _, text := range call.has {
+			if !strings.Contains(outputs[i], text) {
+				t.Errorf("%s: %s: %s\nwant %q in it", name, call.name, outputs[i], text)
+			}
+		}
 	}
 }
 
@@ -193,19 +233,31 @@ func checksSkill(dir string) map[string]string {
 	}
 }
 
+// checksMount is the mount of [checksRun] at the path script in the container.
+func checksMount(t *testing.T, script string) wall.Mount {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "checks.cjs")
+	writeFile(t, file, checksRun)
+	if err := os.Chmod(file, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wall.Mount{Path: file, Target: script, ReadOnly: true}
+}
+
 // TestARealCodexKeepsTheLimitsOfASession is a real Codex on the home that qory run makes for
 // each kind of limited session, with a stub upstream that makes each kind of call. A tool, a
 // setting or a payload that a new Codex renames makes it fail. The session that writes the
-// locked checks also runs with a setting of requirements.toml that Codex does not know, which
-// stops the start, and with a hook that is killed in the middle of a call, which refuses the
-// call.
+// locked checks also runs with a hook that has no onFailure, where the test run of the limits
+// stops the start: Codex then runs a call whose hook is killed.
 func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 	const script = codex.HomeInWall + "/skills/running-a-workflow/checks.cjs"
 	const blocked = "blocked by PreToolUse hook: "
 	t.Run("a review", func(t *testing.T) {
 		c := newLimitedCodex(t)
-		var r limitedRun
+		var r, other limitedRun
 		var calls, agent []limitedCall
+		slow := slowCalls(script+" begin", false)
+		checks := checksMount(t, script)
 		files := checksSkill("modules/hello")
 		joins := 0
 		run, _, _ := reviewRunWith(t, reviewCfg{files: files, setup: startsOnCodex, joined: func(spec session.SessionSpec) {
@@ -214,24 +266,26 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 			}
 			seen := seeReview(inputsOf(spec)["review_session"].(map[string]any), spec)
 			calls = []limitedCall{
-				{"the checks script", inCell("exec_command", map[string]any{"cmd": script + " begin"}), ""},
-				{"another program", inCell("exec_command", map[string]any{"cmd": "id"}), blocked + "Run only the commands"},
-				{"a patch in the shell", inCell("exec_command", map[string]any{"cmd": "apply_patch '" + addFile(seen.reports+"/x") + "'"}), blocked + "Run only the commands"},
-				{"a report", inCell("apply_patch", addFile(seen.reports+"/points.json")), ""},
-				{"a file of the copy", inCell("apply_patch", addFile(seen.commitFolder+"/x")), blocked + "Write only in the folders"},
-				{"a read of the copy", inCell("mcp__qory_review__list_directory", map[string]any{"path": seen.commitFolder}), ""},
-				{"an image elsewhere", inCell("view_image", map[string]any{"path": "/etc/x.png"}), blocked + "Read only files in the folders"},
-				{"the resources of a server", inCell("list_mcp_resources", map[string]any{}), blocked + "Use another tool"},
-				{"an agent", direct("collaboration", "spawn_agent", map[string]any{"task_name": "kid", "message": "go", "agent_type": "code-reviewer", "fork_turns": "none"}), ""},
-				{"the wait for it", direct("collaboration", "wait_agent", map[string]any{"timeout_ms": 20000}), ""},
+				{"the checks script", inCell("exec_command", map[string]any{"cmd": script + " begin"}), "", nil},
+				{"another program", inCell("exec_command", map[string]any{"cmd": "id"}), blocked + "Run only the commands", nil},
+				{"a patch in the shell", inCell("exec_command", map[string]any{"cmd": "apply_patch '" + addFile(seen.reports+"/x") + "'"}), blocked + "Run only the commands", nil},
+				{"a report", inCell("apply_patch", addFile(seen.reports+"/points.json")), "", nil},
+				{"a file of the copy", inCell("apply_patch", addFile(seen.commitFolder+"/x")), blocked + "Write only in the folders", nil},
+				{"a read of the copy", inCell("mcp__qory_review__list_directory", map[string]any{"path": seen.commitFolder}), "", nil},
+				{"an image elsewhere", inCell("view_image", map[string]any{"path": "/etc/x.png"}), blocked + "Read only files in the folders", nil},
+				{"the resources of a server", inCell("list_mcp_resources", map[string]any{}), blocked + "Use another tool", nil},
+				{"an agent", direct("collaboration", "spawn_agent", map[string]any{"task_name": "kid", "message": "go", "agent_type": "code-reviewer", "fork_turns": "none"}), "", nil},
+				{"the wait for it", direct("collaboration", "wait_agent", map[string]any{"timeout_ms": 20000}), "", nil},
 			}
 			agent = []limitedCall{
-				{"a reviewer's command", inCell("exec_command", map[string]any{"cmd": script + " begin"}), "is not a function"},
-				{"its report", inCell("apply_patch", addFile(seen.reports+"/code-reviewer.json")), ""},
-				{"another report", inCell("apply_patch", addFile(seen.reports+"/other.json")), blocked + "Write only your report"},
-				{"its agent", direct("collaboration", "spawn_agent", map[string]any{"task_name": "kid2", "message": "go", "agent_type": "default", "fork_turns": "none"}), blocked + "Go on alone"},
+				{"a reviewer's command", inCell("exec_command", map[string]any{"cmd": script + " begin"}), "is not a function", nil},
+				{"its report", inCell("apply_patch", addFile(seen.reports+"/code-reviewer.json")), "", nil},
+				{"another report", inCell("apply_patch", addFile(seen.reports+"/other.json")), blocked + "Write only your report", nil},
+				{"its agent", direct("collaboration", "spawn_agent", map[string]any{"task_name": "kid2", "message": "go", "agent_type": "default", "fork_turns": "none"}), blocked + "Go on alone", nil},
 			}
-			r = c.run(t, spec, "gpt-6-sol", c.helper, calls, agent)
+			calls = slices.Concat(calls, slow, slowCalls(script+" begin", true))
+			r = c.run(t, spec, "gpt-6-sol", calls, agent, checks)
+			other = c.run(t, spec, "gpt-5.5", slow, nil, checks)
 			// The report that the session leaves is none that qory reads.
 			_ = os.Remove(filepath.Join(seen.reports, "points.json"))
 			_ = os.Remove(filepath.Join(seen.reports, "code-reviewer.json"))
@@ -239,32 +293,33 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 		run.wantsClose(t, event.StateSucceeded, 0)
 		checkCalls(t, "the review", r, calls, r.outputs)
 		checkCalls(t, "its reviewer", r, agent, r.agent)
+		checkCalls(t, "the review on the other model", other, slow, other.outputs)
 	})
 	t.Run("the locked checks", func(t *testing.T) {
 		c := newLimitedCodex(t)
 		var homes []seenHome
-		var r, renamed, killed limitedRun
+		var r, other, open limitedRun
 		var calls []limitedCall
+		slow := slowCalls(script+" resume", false)
+		both := slices.Concat(slow, slowCalls(script+" resume", true))
+		checks := checksMount(t, script)
 		files := checksSkill("examples/hello/modules/hello")
 		files["examples/hello/modules/hello/skills/workflow-verify/SKILL.md"] = "---\nname: workflow-verify\ndescription: Verify.\n---\n\nVerify.\n"
-		killer := filepath.Join(t.TempDir(), "qory")
-		writeFile(t, killer, "#!/bin/sh\nif [ \"$1\" = session-guard ]; then kill -9 $PPID; sleep 5; fi\nexec /qory/real \"$@\"\n")
-		if err := os.Chmod(killer, 0o755); err != nil {
-			t.Fatal(err)
-		}
 		run := codexFromCode(t, &homes, nil, writesTheLockedChecks, files, func(spec session.SessionSpec) {
 			calls = []limitedCall{
-				{"the checks script", direct("", "exec_command", map[string]any{"cmd": script + " resume"}), ""},
-				{"the test command", direct("", "exec_command", map[string]any{"cmd": "npm test"}), blocked + "Run only the commands"},
-				{"a redirect", direct("", "exec_command", map[string]any{"cmd": "ls -a . > /tmp/x"}), blocked + "Write the command as plain words"},
-				{"a terminal", direct("", "exec_command", map[string]any{"cmd": "sh", "tty": true}), blocked + "Run only the commands"},
-				{"a check", map[string]any{"custom": "apply_patch", "input": addFile("new.check.cjs")}, ""},
-				{"a git hook", map[string]any{"custom": "apply_patch", "input": addFile(".git/hooks/pre-commit")}, blocked + "Write no file of a git folder"},
-				{"a file elsewhere", map[string]any{"custom": "apply_patch", "input": addFile("/tmp/x")}, blocked + "Write only in the folders"},
-				{"a read", direct("mcp__qory_review", "read_file", map[string]any{"path": spec.Dir + "/new.check.cjs"}), ""},
-				{"an image elsewhere", direct("", "view_image", map[string]any{"path": "/etc/x.png"}), blocked + "Read only files in the folders"},
+				{"the checks script", direct("", "exec_command", map[string]any{"cmd": script + " resume"}), "", nil},
+				{"the test command", direct("", "exec_command", map[string]any{"cmd": "npm test"}), blocked + "Run only the commands", nil},
+				{"a redirect", direct("", "exec_command", map[string]any{"cmd": "ls -a . > /tmp/x"}), blocked + "Write the command as plain words", nil},
+				{"a terminal", direct("", "exec_command", map[string]any{"cmd": "sh", "tty": true}), blocked + "Run only the commands", nil},
+				{"a check", map[string]any{"custom": "apply_patch", "input": addFile("new.check.cjs")}, "", nil},
+				{"a git hook", map[string]any{"custom": "apply_patch", "input": addFile(".git/hooks/pre-commit")}, blocked + "Write no file of a git folder", nil},
+				{"a file elsewhere", map[string]any{"custom": "apply_patch", "input": addFile("/tmp/x")}, blocked + "Write only in the folders", nil},
+				{"a read", direct("mcp__qory_review", "read_file", map[string]any{"path": spec.Dir + "/new.check.cjs"}), "", nil},
+				{"an image elsewhere", direct("", "view_image", map[string]any{"path": "/etc/x.png"}), blocked + "Read only files in the folders", nil},
 			}
-			r = c.run(t, spec, "gpt-5.5", c.helper, calls, nil)
+			calls = append(calls, slow...)
+			r = c.run(t, spec, "gpt-5.5", calls, nil, checks)
+			other = c.run(t, spec, "gpt-6-sol", both, nil, checks)
 			var system wall.Mount
 			for _, m := range spec.Mounts {
 				if m.Target == "/etc/codex" {
@@ -277,18 +332,17 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 				}
-				writeFile(t, filepath.Join(other, name), strings.Replace(string(data), "unified_exec_tty", "unified_exec_terminal", 1))
+				writeFile(t, filepath.Join(other, name), strings.Replace(string(data), `onFailure = "block"`, "", 1))
 			}
-			renamed = c.run(t, spec, "gpt-5.5", c.helper, calls[:1], nil, wall.Mount{Path: other, Target: system.Target, ReadOnly: true})
-			killed = c.run(t, spec, "gpt-5.5", killer, calls[:1], nil)
+			open = c.run(t, spec, "gpt-5.5", calls[:1], nil, wall.Mount{Path: other, Target: system.Target, ReadOnly: true})
 		})
 		if !run.joined {
 			t.Fatalf("%v, want the join\n%s", run.err, run.out)
 		}
 		checkCalls(t, "the session", r, calls, r.outputs)
-		if renamed.exit == "0" || len(renamed.outputs) > 0 || !strings.Contains(renamed.errors, "This one does not keep the feature unified_exec_tty at false") {
-			t.Errorf("a setting that Codex does not know: exit %s, %q\n%s", renamed.exit, renamed.outputs, renamed.errors)
+		checkCalls(t, "the session on the other model", other, both, other.outputs)
+		if want := "codex " + limitsCodexVersion + " ran a shell command after its check failed, so the session does not start."; open.exit == "0" || len(open.outputs) > 0 || !strings.Contains(open.errors, want) {
+			t.Errorf("no onFailure: exit %s, %q\n%s\nwant %s", open.exit, open.outputs, open.errors, want)
 		}
-		checkCalls(t, "a killed hook", killed, []limitedCall{{"the checks script", nil, blocked}}, killed.outputs)
 	})
 }
