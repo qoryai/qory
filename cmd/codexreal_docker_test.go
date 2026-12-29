@@ -92,6 +92,7 @@ var realCodexSums = map[string]string{
 const limitsCodexVersion = "0.180.0"
 
 var limitsCodexSums = map[string]string{
+	"amd64": "27834356eb39a264c22bea2737e6bc28551c5e63f675d737141fc53e292b1907c8539789c8c67fe60bb96efa78f7ef696dbbf1d98c0ee950ccaa64fe6ab73242",
 	"arm64": "f1b881aa3e572eb8df0753ca079fd69598ca506850f24a110558b908847083ded95e571dd37f6f8b327780e7ebff7cffd2c51a23ef51c7c19512d4be7ec439b0",
 }
 
