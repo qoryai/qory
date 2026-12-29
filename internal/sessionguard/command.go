@@ -52,7 +52,7 @@ func split(text string) ([][]string, error) {
 			inWord = false
 		}
 	}
-	unread := func(what string) error { return fmt.Errorf(textUnread, shown(what)) }
+	unread := func(what string) error { return fmt.Errorf(textUnread, Shown(what)) }
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		switch {

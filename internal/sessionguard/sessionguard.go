@@ -74,7 +74,7 @@ func (r Rules) Command(agent, text string) error {
 	for _, words := range commands {
 		denied := slices.ContainsFunc(r.Denied, func(form string) bool { return matches(form, words, " ") })
 		if denied || !slices.ContainsFunc(r.Commands, func(form string) bool { return matches(form, words, "\x00") }) {
-			return fmt.Errorf(textCommand, shown(strings.Join(words, " ")))
+			return fmt.Errorf(textCommand, Shown(strings.Join(words, " ")))
 		}
 	}
 	return nil
@@ -85,20 +85,20 @@ func (r Rules) Command(agent, text string) error {
 func (r Rules) Edit(agent, dir, p string) error {
 	named, opened, err := places(dir, p)
 	if err != nil {
-		return fmt.Errorf(textEdit, strings.Join(r.Write, ", "), shown(p))
+		return fmt.Errorf(textEdit, strings.Join(r.Write, ", "), Shown(p))
 	}
 	for _, real := range opened {
 		if r.reviewer(agent) {
 			if !slices.ContainsFunc(r.Write, func(w string) bool { return real == filepath.Join(realOf(w), agent+".json") }) {
-				return fmt.Errorf(textReviewerEdit, agent, shown(p))
+				return fmt.Errorf(textReviewerEdit, agent, Shown(p))
 			}
 			continue
 		}
 		if inside(r.NoEdit, real) || !inside(r.Write, real) {
-			return fmt.Errorf(textEdit, strings.Join(r.Write, ", "), shown(p))
+			return fmt.Errorf(textEdit, strings.Join(r.Write, ", "), Shown(p))
 		}
 		if inGit(named) || inGit(real) {
-			return fmt.Errorf(textGit, shown(p))
+			return fmt.Errorf(textGit, Shown(p))
 		}
 	}
 	return nil
@@ -109,14 +109,14 @@ func (r Rules) Edit(agent, dir, p string) error {
 func (r Rules) View(dir, p string) error {
 	named, opened, err := places(dir, p)
 	if err != nil {
-		return fmt.Errorf(textRead, strings.Join(r.Read, ", "), shown(p))
+		return fmt.Errorf(textRead, strings.Join(r.Read, ", "), Shown(p))
 	}
 	for _, real := range opened {
 		if !inside(r.Read, real) {
-			return fmt.Errorf(textRead, strings.Join(r.Read, ", "), shown(p))
+			return fmt.Errorf(textRead, strings.Join(r.Read, ", "), Shown(p))
 		}
 		if Excludes(r.Excluded, named) || Excludes(r.Excluded, real) {
-			return fmt.Errorf(textExcluded, shown(p))
+			return fmt.Errorf(textExcluded, Shown(p))
 		}
 	}
 	return nil
@@ -145,7 +145,7 @@ func places(dir, p string) (named string, opened []string, err error) {
 
 // inside reports whether p, a real path, is below one of folders.
 func inside(folders []string, p string) bool {
-	return slices.ContainsFunc(folders, func(f string) bool { return within(realOf(f), p) })
+	return slices.ContainsFunc(folders, func(f string) bool { return Within(realOf(f), p) })
 }
 
 // Excludes reports whether the name of the file at p matches one of patterns, in any case of
@@ -158,8 +158,8 @@ func Excludes(patterns []string, p string) bool {
 	})
 }
 
-// shown is text as a refusal prints it: quoted, and cut at 200 characters.
-func shown(text string) string {
+// Shown is text as a refusal prints it: quoted, and cut at 200 characters.
+func Shown(text string) string {
 	if utf8.RuneCountInString(text) > 200 {
 		text = string([]rune(text)[:200]) + "…"
 	}
@@ -172,8 +172,8 @@ func inGit(p string) bool {
 	return slices.ContainsFunc(strings.Split(p, "/"), func(part string) bool { return strings.EqualFold(part, ".git") })
 }
 
-// within reports whether p is a path below dir, both clean and absolute.
-func within(dir, p string) bool {
+// Within reports whether p is a path below dir, both clean and absolute.
+func Within(dir, p string) bool {
 	return strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }
 

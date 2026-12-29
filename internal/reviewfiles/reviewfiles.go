@@ -80,7 +80,7 @@ func Serve(folders, exclude []string, in io.Reader, out io.Writer) error {
 	all := s.folders
 	s.folders = nil
 	for i, dir := range all {
-		if !slices.Contains(all[:i], dir) && !slices.ContainsFunc(all, func(o string) bool { return o != dir && within(o, dir) }) {
+		if !slices.Contains(all[:i], dir) && !slices.ContainsFunc(all, func(o string) bool { return o != dir && sessionguard.Within(o, dir) }) {
 			s.folders = append(s.folders, dir)
 		}
 	}
@@ -97,11 +97,6 @@ func Serve(folders, exclude []string, in io.Reader, out io.Writer) error {
 // server is the state of one connection: the folders it serves, clean, none inside another,
 // and the names it leaves out.
 type server struct{ folders, exclude []string }
-
-// within reports whether the clean path p is dir or below it.
-func within(dir, p string) bool {
-	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
-}
 
 // tools is the server's tools, each with readOnlyHint.
 func tools() []mcpserver.Tool {
@@ -232,15 +227,7 @@ func (s *server) call(params json.RawMessage) (any, *mcpserver.Error) {
 // pathError is the error of a tool for the path rel: the fix on line 1, then the path and
 // what is wrong with it.
 func pathError(fix, rel, what string) error {
-	return fmt.Errorf("%s\n%s %s.", fix, shown(rel), what)
-}
-
-// shown is rel as an error prints it: quoted, and cut at 200 characters.
-func shown(rel string) string {
-	if utf8.RuneCountInString(rel) > 200 {
-		rel = string([]rune(rel)[:200]) + "…"
-	}
-	return strconv.Quote(rel)
+	return fmt.Errorf("%s\n%s %s.", fix, sessionguard.Shown(rel), what)
 }
 
 // file is a path that a call names: root, the opened folder that it is in, which the caller
@@ -263,7 +250,7 @@ func (s *server) resolve(p string) (file, error) {
 		return file{}, pathError(fix, p, "is relative")
 	}
 	clean := filepath.Clean(p)
-	i := slices.IndexFunc(s.folders, func(dir string) bool { return within(dir, clean) })
+	i := slices.IndexFunc(s.folders, func(dir string) bool { return clean == dir || sessionguard.Within(dir, clean) })
 	if i < 0 {
 		return file{}, pathError(fix, p, outside)
 	}
@@ -470,7 +457,7 @@ func (s *server) searchInFiles(pattern, at, glob string) (string, error) {
 	}
 	takes, err := globMatcher(glob)
 	if err != nil {
-		return "", fmt.Errorf("Give a glob such as *.go, *.{ts,js}, src/**/*.ts or !*.md.\n%s is no glob: it has %v.", shown(glob), err)
+		return "", fmt.Errorf("Give a glob such as *.go, *.{ts,js}, src/**/*.ts or !*.md.\n%s is no glob: it has %v.", sessionguard.Shown(glob), err)
 	}
 	places := []string{at}
 	if at == "" {
@@ -526,7 +513,7 @@ func (s *server) search(b *strings.Builder, matches *int, skipped *[]string, f f
 	files := f.root.FS()
 	err = fs.WalkDir(files, f.rel, func(p string, d fs.DirEntry, err error) error {
 		skip := func(why string) error {
-			*skipped = append(*skipped, shown(filepath.Join(f.dir, p))+" "+why)
+			*skipped = append(*skipped, sessionguard.Shown(filepath.Join(f.dir, p))+" "+why)
 			return nil
 		}
 		if err != nil {
