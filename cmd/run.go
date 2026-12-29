@@ -3086,6 +3086,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						joinErr = review.check(joinSpec, walledMounts)
 					}
 				}
+				if limits != nil && joinErr == nil {
+					joinSpec, joinErr = throughProof(joinSpec, name)
+				}
 				if joinErr == nil {
 					func() {
 						var reviewed *reviewedHead

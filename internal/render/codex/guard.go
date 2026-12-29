@@ -2,12 +2,10 @@ package codex
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -63,7 +61,7 @@ func (codex) SkillsInWall() string { return path.Join(HomeInWall, "skills") }
 
 // GuardArgs are args with --strict-config: Codex does not start on a config.toml with a key
 // or a feature that it does not know, so a renamed one is no limit that is silently off. It
-// does not read requirements.toml so, see [codex.CheckProgram]. After exec, they are also
+// does not read requirements.toml so, which [codex.Prove] covers. After exec, they are also
 // --skip-git-repo-check: a review session starts in an empty folder, no git repository.
 // Codex refuses a flag that it gets twice.
 func (codex) GuardArgs(args []string) []string {
@@ -102,6 +100,12 @@ func (codex) Call(rules sessionguard.Rules, call []byte) error {
 	}
 	if err := json.Unmarshal(call, &c); err != nil {
 		return fmt.Errorf(textGuardUnread, err)
+	}
+	if dir := os.Getenv(proofVariable); dir != "" {
+		if c.Input.Command == nil {
+			c.Input.Command = new(string)
+		}
+		return proofCall(dir, c.Tool, *c.Input.Command)
 	}
 	// A call of an agent that is not the main one has the agent's own transcript.
 	if c.Agent == "" && (c.AgentID != "" || c.Session == "" || !strings.Contains(filepath.Base(c.Transcript), c.Session)) {
@@ -200,16 +204,15 @@ func patchFiles(patch string) []string {
 }
 
 // guardServer is the table mcp_servers.qory_review of a limited session: qory review-files
-// on the folders of rules. Codex starts no session before a required server has started,
-// and this one starts only after [codex.CheckProgram] of the Codex that started it.
+// on the folders of rules. Codex starts no session before a required server has started.
 func guardServer(rules sessionguard.Rules) map[string]any {
-	args := []string{"review-files", "--guard", Runtime}
+	args := []string{"review-files"}
 	for _, name := range rules.Excluded {
 		args = append(args, "--exclude", name)
 	}
 	return map[string]any{
 		"command": wall.HelperPath, "args": append(args, rules.Read...), "enabled_tools": reviewfiles.ToolNames,
-		"required": true, "startup_timeout_sec": 60,
+		"required": true,
 	}
 }
 
@@ -292,141 +295,4 @@ func keepInput(hooks []byte) ([]byte, error) {
 	enc.SetIndent("", "  ")
 	err := enc.Encode(file)
 	return b.Bytes(), err
-}
-
-// textGuardProgram is the refusal of a Codex that lacks a name of the limits, with the
-// cause.
-const textGuardProgram = "Use a Codex version that can limit this session.\n%s, so the session does not start."
-
-// CheckProgram asks the Codex at program for each name of the limits that Codex passes over
-// without a word when it does not know it, in a home with no other settings:
-//
-//   - the features hooks and unified_exec_tty, which it lists with their values: those of
-//     requirements.toml, over a flag that asks for the other;
-//   - onFailure of a hook, which it knows when it refuses a value that is none;
-//   - the hook of requirements.toml for PreToolUse, which it lists as managed and on, with
-//     no hook of another source beside it, over a flag that adds one.
-//
-// It cannot tell whether a hook that Codex lists runs for every tool.
-func (codex) CheckProgram(ctx context.Context, program string) error {
-	home, err := os.MkdirTemp("", "qory-codex-check-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(home)
-	run := func(input string, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, program, args...)
-		cmd.Env = append(os.Environ(), HomeVariable+"="+home)
-		cmd.Dir = home
-		cmd.WaitDelay = time.Second
-		if input == "" {
-			return cmd.Output()
-		}
-		return listHooks(cmd, input)
-	}
-	fail := func(format string, a ...any) error { return fmt.Errorf(textGuardProgram, fmt.Sprintf(format, a...)) }
-	hook := func(onFailure string) string {
-		return `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="true",timeout=1,onFailure="` + onFailure + `"}]}]`
-	}
-	list := []string{"features", "list", "-c", "features.hooks=false", "-c", "features.unified_exec_tty=true", "-c"}
-	out, err := run("", append(slices.Clone(list), hook("block"))...)
-	if err != nil {
-		return fail("codex features list fails: %v", err)
-	}
-	for name, want := range map[string]string{"hooks": "true", "unified_exec_tty": "false"} {
-		if !slices.ContainsFunc(strings.Split(string(out), "\n"), func(line string) bool {
-			f := strings.Fields(line)
-			return len(f) >= 3 && f[0] == name && f[len(f)-1] == want && !slices.Contains(f, "removed")
-		}) {
-			return fail("This one does not keep the feature %s at %s", name, want)
-		}
-	}
-	if _, err := run("", append(slices.Clone(list), hook("qory"))...); err == nil {
-		return fail("This one does not know onFailure, which refuses a call when its hook fails")
-	}
-	out, err = run(home, "app-server", "-c", `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="qory-other"}]}]`)
-	if err != nil {
-		return fail("codex app-server lists no hooks: %v", err)
-	}
-	var r struct {
-		Result struct {
-			Data []struct {
-				Hooks []struct {
-					Event   string `json:"eventName"`
-					Type    string `json:"handlerType"`
-					Command string `json:"command"`
-					Matcher string `json:"matcher"`
-					Enabled bool   `json:"enabled"`
-					Managed bool   `json:"isManaged"`
-				} `json:"hooks"`
-			} `json:"data"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(out, &r); err != nil {
-		return fail("codex app-server lists the hooks in a form that qory does not know: %v", err)
-	}
-	found := false
-	for _, d := range r.Result.Data {
-		for _, h := range d.Hooks {
-			if !h.Managed {
-				return fail("This one runs hooks beside the managed ones")
-			}
-			found = found || h.Event == "preToolUse" && h.Type == "command" && h.Matcher == "*" && h.Enabled && strings.HasPrefix(h.Command, guardVerb+" ")
-		}
-	}
-	if !found {
-		return fail("This one does not take qory's PreToolUse hook from requirements.toml")
-	}
-	return nil
-}
-
-// listHooks starts cmd, codex app-server, and returns its response to hooks/list for the
-// folder dir. The server ends when its input does.
-func listHooks(cmd *exec.Cmd, dir string) ([]byte, error) {
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = in.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-	cwd, err := json.Marshal(dir)
-	if err != nil {
-		return nil, err
-	}
-	for _, m := range []string{
-		`{"id":1,"method":"initialize","params":{"clientInfo":{"name":"qory","version":"1"}}}`,
-		`{"method":"initialized"}`,
-		`{"id":2,"method":"hooks/list","params":{"cwds":[` + string(cwd) + `]}}`,
-	} {
-		if _, err := in.Write([]byte(m + "\n")); err != nil {
-			return nil, err
-		}
-	}
-	dec := json.NewDecoder(out)
-	for {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return nil, err
-		}
-		var m struct {
-			ID    int             `json:"id"`
-			Error json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(raw, &m) == nil && m.ID == 2 {
-			if m.Error != nil {
-				return nil, fmt.Errorf("%s", m.Error)
-			}
-			return raw, nil
-		}
-	}
 }

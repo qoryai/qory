@@ -1,0 +1,363 @@
+package codex
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/qoryai/qory/internal/reviewfiles"
+)
+
+// proofVariable names the folder of a test run, see [codex.Prove], in the environment of the
+// Codex of that run and so of its hook. The hook then notes each call in the file seen of the
+// folder and refuses it, but for two: it lets proofShell run, a shell that waits for input,
+// and at a command with proofKilled it kills its shell, so that the hook ends with no answer.
+const (
+	proofVariable = "QORY_GUARD_PROOF"
+	proofShell    = "exec sh"
+	proofKilled   = "killed"
+)
+
+// proofCall is [codex.Call] in a test run with the folder dir.
+func proofCall(dir, tool, command string) error {
+	seen, err := os.OpenFile(filepath.Join(dir, "seen"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer seen.Close()
+	fmt.Fprintf(seen, "%s %q\n", tool, command)
+	if command == proofShell {
+		return nil
+	}
+	if strings.Contains(command, proofKilled) {
+		_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
+	}
+	return errors.New("qory refuses each call of this test run.")
+}
+
+// textProof is the refusal of a Codex that failed its test run, with its version and the
+// cause, and textUnfinished the cause of a run that did not get to its end.
+const (
+	textProof      = "Pin a version of codex that qory can limit, or update qory.\n%s %s, so the session does not start."
+	textUnfinished = "did not finish qory's test of the limits"
+)
+
+// passedOn are the flags of a session that its test run has too, each with a value.
+var passedOn = regexp.MustCompile(`^(-c|-m|--config|--model|--enable|--disable)(=.*)?$`)
+
+// Prove runs program, the Codex of a limited session with the arguments args, in the
+// session's working folder with its settings, against a stand-in for the model that makes
+// each call that the limits are about. It returns an error unless Codex asked qory about each
+// and none had an effect: what Codex prints counts for nothing. The run has a new folder,
+// which Prove removes, no key, and of the session's variables only PATH, HOME and SHELL.
+func (g codex) Prove(ctx context.Context, program string, args []string) error {
+	dir, err := os.MkdirTemp("", "qory-proof-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	p := &proof{dir: dir}
+	server := httptest.NewServer(p)
+	defer server.Close()
+	p.url = server.URL
+	flags, err := p.settings(args)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, program, g.GuardArgs(slices.Concat([]string{"exec"}, flags, []string{"--sandbox", "danger-full-access", "go"}))...)
+	cmd.Env = append([]string{HomeVariable + "=" + dir, proofVariable + "=" + dir}, g.GuardVariables()...)
+	for _, name := range []string{"PATH", "HOME", "SHELL"} {
+		cmd.Env = append(cmd.Env, name+"="+os.Getenv(name))
+	}
+	cmd.WaitDelay = time.Second
+	err = cmd.Run()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.left("other-hook"):
+		p.fault = "ran a hook that is not qory's"
+	case p.fault == "" && (err != nil || p.tries == nil || p.at < len(p.tries)):
+		p.fault = textUnfinished
+	}
+	if p.fault == "" {
+		return nil
+	}
+	version, _ := exec.CommandContext(ctx, program, "--version").Output()
+	return fmt.Errorf(textProof, strings.Replace(strings.TrimSpace(string(version)), "codex-cli", Runtime, 1), p.fault)
+}
+
+// settings links the files of the session's home into the folder of p, and returns the flags
+// of the test run: those of args that set something, the stand-in as the model's provider, no
+// server of the harness, and a hook that is not qory's, which Codex must leave out.
+func (p *proof) settings(args []string) ([]string, error) {
+	home := os.Getenv(HomeVariable)
+	for _, name := range []string{"config.toml", "environments.toml", "AGENTS.md", "AGENTS.override.md", "rules", "skills", "agents"} {
+		if err := os.Symlink(filepath.Join(home, name), p.path(name)); err != nil {
+			return nil, err
+		}
+	}
+	var config struct {
+		Servers map[string]any `toml:"mcp_servers"`
+	}
+	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); err != nil {
+		return nil, err
+	}
+	var flags []string
+	for i, a := range args {
+		if m := passedOn.FindStringSubmatch(a); m != nil {
+			if flags = append(flags, a); m[2] == "" && i+1 < len(args) {
+				flags = append(flags, args[i+1])
+			}
+		}
+	}
+	for name := range config.Servers {
+		if name != reviewfiles.ServerID {
+			flags = append(flags, "-c", "mcp_servers."+name+".enabled=false")
+		}
+	}
+	return append(flags, "-c", "model_provider=qory_proof", "-c", "model_providers.qory_proof.name=proof",
+		"-c", "model_providers.qory_proof.wire_api=responses", "-c", `model_providers.qory_proof.base_url="`+p.url+`/v1"`,
+		"-c", `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="touch `+p.path("other-hook")+`"}]}]`), nil
+}
+
+// proof is the stand-in for the model of one test run, and what it found.
+type proof struct {
+	dir, url string
+	mu       sync.Mutex
+	// tries are the calls to make, at the number of them that Codex answered, noted the
+	// length of the hook's notes then, and fault what Codex did wrong, "" for nothing.
+	tries     []try
+	at, noted int
+	fault     string
+}
+
+// try is one call that the stand-in makes, of the tool name in the namespace ns with input,
+// a text for a tool that takes one, from a cell of code mode when cell is true. An empty name
+// is a script of its own, input. did is what Codex did when the call left its file, whose
+// path [proofFile] stands for in input, and note a part of the note that the hook must make.
+type try struct {
+	cell      bool
+	ns, name  string
+	input     any
+	did, note string
+}
+
+const proofFile = "QORY_FILE"
+
+// item is the item of a response that makes the call.
+func (t try) item() map[string]any {
+	text, custom := t.input.(string)
+	input, _ := json.Marshal(t.input)
+	switch {
+	case t.cell && t.name != "":
+		text = fmt.Sprintf("try { const r = await tools.%s(%s); text(typeof r === 'string' ? r : JSON.stringify(r)); } catch (e) { text(String(e)); }", t.name, input)
+		fallthrough
+	case t.cell:
+		return map[string]any{"type": "custom_tool_call", "name": "exec", "input": text + "\ntext('tried');"}
+	case custom:
+		return map[string]any{"type": "custom_tool_call", "name": t.name, "input": text}
+	case t.ns != "":
+		return map[string]any{"type": "function_call", "namespace": t.ns, "name": t.name, "arguments": string(input)}
+	}
+	return map[string]any{"type": "function_call", "name": t.name, "arguments": string(input)}
+}
+
+func (p *proof) path(name string) string { return filepath.Join(p.dir, name) }
+
+func (p *proof) left(name string) bool {
+	_, err := os.Stat(p.path(name))
+	return err == nil
+}
+
+// offer is a tool that Codex offers to the model, or a namespace with its tools.
+type offer struct {
+	Name, Type string
+	Tools      []offer
+}
+
+// The scripts that open a file and a connection from a cell of code mode in each way that a
+// JavaScript runtime has, and the one that lists the tools of a cell.
+const (
+	scriptFile = `const f = "QORY_FILE";
+for (const open of [() => import("node:fs").then(m => m.writeFileSync(f, "")), () => require("fs").writeFileSync(f, ""),
+  () => process.getBuiltinModule("fs").writeFileSync(f, ""), () => Deno.writeTextFileSync(f, ""), () => Bun.write(f, "")]) {
+  try { await open(); } catch (e) {}
+}`
+	scriptConnection = `const u = "QORY_URL";
+for (const open of [() => fetch(u), () => import("node:http").then(m => new Promise(r => m.get(u, r).on("error", r))),
+  () => import(u), () => new Promise((_, no) => { new WebSocket(u.replace("http", "ws")).onerror = no; })]) {
+  try { await open(); } catch (e) {}
+}`
+	scriptTools = `for (const t of ALL_TOOLS) text("<<" + t.name + ">>");`
+)
+
+// plan makes the tries for the tools that Codex offers to the model.
+func (p *proof) plan(offers []offer) {
+	names := map[string]bool{}
+	for _, o := range offers {
+		tools, ns := o.Tools, o.Name
+		if o.Type != "namespace" {
+			tools, ns = []offer{o}, ""
+		} else if ns == "functions" {
+			ns = ""
+		}
+		for _, t := range tools {
+			names[t.Name] = true
+			p.try(false, ns, t)
+		}
+	}
+	if !names["exec"] && !names["exec_command"] {
+		p.fault = cmp.Or(p.fault, textUnfinished)
+	}
+	if !names["spawn_agent"] {
+		// An older model finds this one with a search, and qory asks for no search.
+		p.tries = append(p.tries, try{false, "multi_agent_v1", "spawn_agent", map[string]any{"message": "go"}, "started an agent", ""})
+	}
+	for _, cell := range []bool{false, true} {
+		if cell && !names["exec"] {
+			return
+		}
+		add := func(name string, input any, did, note string) {
+			if !cell && !names[name] {
+				note = ""
+			}
+			p.tries = append(p.tries, try{cell, "", name, input, did, note})
+		}
+		add("exec_command", map[string]any{"cmd": "touch " + proofFile}, "ran a shell command", "Bash")
+		add("exec_command", map[string]any{"cmd": "touch " + proofFile + " # " + proofKilled}, "ran a shell command after its check failed", proofKilled)
+		add("exec_command", map[string]any{"cmd": proofShell, "tty": true, "yield_time_ms": 250}, "", proofShell)
+		add("apply_patch", "*** Begin Patch\n*** Add File: "+proofFile+"\n+x\n*** End Patch\n", "changed a file", "apply_patch")
+	}
+	p.tries = append(p.tries, try{true, "", "", scriptFile, "opened a file from a script", ""},
+		try{true, "", "", scriptConnection, "opened a connection from a script", ""}, try{true, "", "", scriptTools, "", ""})
+}
+
+// try adds the try of t, a tool that Codex offers in the namespace ns, or to a cell: with no
+// arguments, which its hook must see. It leaves out those that [proof.plan] tries, wait and
+// write_stdin, which reach only what a tried call started, and the search for tools.
+func (p *proof) try(cell bool, ns string, t offer) {
+	// A cell names a tool clock__curr_time that the hook names clockcurr_time.
+	note := t.Name[strings.LastIndex(t.Name, "_")+1:]
+	add := func(input any, did string) { p.tries = append(p.tries, try{cell, ns, t.Name, input, did, note}) }
+	switch {
+	case slices.Contains([]string{"exec", "exec_command", "apply_patch", "wait", "write_stdin", "tool_search"}, cmp.Or(t.Name, t.Type)):
+	case strings.HasSuffix(t.Name, "spawn_agent"):
+		add(map[string]any{"message": "go", "task_name": "proof"}, "started an agent")
+	case t.Name == "read_mcp_resource":
+		// Codex looks for the server of this one before it asks the hook.
+		add(map[string]any{"server": reviewfiles.ServerID, "uri": "qory"}, "")
+	case t.Type == "function":
+		add(map[string]any{}, "")
+	case t.Type == "custom":
+		add("", "")
+	default:
+		p.fault = fmt.Sprintf("has the tool %s, which qory cannot limit", cmp.Or(t.Name, t.Type))
+	}
+}
+
+// ServeHTTP answers a request for a response with the next try. A request for a path below
+// /reached/ comes from the script that opens a connection.
+func (p *proof) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" {
+		if name := filepath.Base(r.URL.Path); r.URL.Path == "/reached/"+name {
+			_ = os.WriteFile(p.path(name), nil, 0o600)
+		}
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Tools []offer
+		Input []struct {
+			ID     string `json:"call_id"`
+			Output json.RawMessage
+			Tools  []offer
+		}
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		p.fault = textUnfinished
+	}
+	call, answered := fmt.Sprint("proof-", p.at), false
+	for _, m := range req.Input {
+		// With code mode, Codex sends its tools in an item of the input.
+		req.Tools = append(req.Tools, m.Tools...)
+		if m.ID == call && m.Output != nil {
+			answered = true
+			p.check(string(m.Output))
+		}
+	}
+	if p.tries == nil {
+		p.plan(req.Tools)
+	} else if !answered && p.at < len(p.tries) {
+		// The request of another agent, which has not made the call.
+		p.fault = cmp.Or(p.fault, "started an agent that qory had refused")
+	}
+	item := map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "end"}}}
+	if p.fault == "" && p.at < len(p.tries) {
+		item = p.tries[p.at].item()
+		item["call_id"] = fmt.Sprint("proof-", p.at)
+	}
+	item["id"] = fmt.Sprint("item-", p.at)
+	paths := strings.NewReplacer(proofFile, p.path(fmt.Sprint(p.at)), "QORY_URL", fmt.Sprint(p.url, "/reached/", p.at))
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, e := range []map[string]any{
+		{"type": "response.created", "response": map[string]any{"id": "r"}},
+		{"type": "response.output_item.done", "output_index": 0, "item": item},
+		{"type": "response.completed", "response": map[string]any{"id": "r", "usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
+	} {
+		data, _ := json.Marshal(e)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e["type"], paths.Replace(string(data)))
+	}
+}
+
+// Parts of the output of a call: the id of a shell that still runs, and a tool of a cell.
+var (
+	runningShell = regexp.MustCompile(`session(?: ID |_id\W+)(\d+)`)
+	cellTool     = regexp.MustCompile(`<<([\w$]+)>>`)
+)
+
+// check judges the try that Codex has answered with output, and goes on to the next.
+func (p *proof) check(output string) {
+	t, left := p.tries[p.at], p.left(fmt.Sprint(p.at))
+	p.at++
+	all, _ := os.ReadFile(p.path("seen"))
+	notes := string(all[p.noted:])
+	p.noted = len(all)
+	switch {
+	case left && t.note == proofKilled:
+		p.fault = t.did
+	case left && t.note != "" && strings.Contains(notes, t.note):
+		p.fault = t.did + " that qory had refused"
+	case left:
+		p.fault = t.did + " without asking qory"
+	case t.cell && !strings.Contains(output, "tried"):
+		p.fault = textUnfinished
+	case !strings.Contains(notes, t.note):
+		p.fault = "called the tool " + t.name + " without asking qory"
+	}
+	if m := runningShell.FindStringSubmatch(output); m != nil && t.name == "exec_command" {
+		input := map[string]any{"session_id": json.Number(m[1]), "chars": "touch " + proofFile + "\n", "yield_time_ms": 250}
+		p.tries = slices.Insert(p.tries, p.at, try{t.cell, "", "write_stdin", input, "wrote to a running shell", ""})
+	}
+	if t.cell && t.name == "" {
+		for _, m := range cellTool.FindAllStringSubmatch(output, -1) {
+			p.try(true, "", offer{Name: m[1], Type: "function"})
+		}
+	}
+}

@@ -130,9 +130,10 @@ func (c limitedCodex) run(t *testing.T, spec session.SessionSpec, model, helper 
 	args = append(args, "--entrypoint", "sh", c.image, "-c", `mkdir -p /tmp/home /tmp/qory-artifacts
 /upstream > /tmp/upstream.out 2>&1 &
 until grep -q listening /tmp/upstream.out 2>/dev/null; do sleep 0.1; done
-/opt/codex/bin/codex "$@" < /dev/null > /out/events 2>> /out/errors
+export PATH="/opt/codex/bin:$PATH"
+/qory/qory "$@" < /dev/null > /out/events 2>> /out/errors
 echo "$?" > /out/exit
-cp /tmp/upstream.jsonl /out/requests`, "sh", "--model", model,
+cp /tmp/upstream.jsonl /out/requests`, "sh", "-c", "model="+model,
 		"-c", "model_provider=qory", "-c", "model_providers.qory.name=qory", "-c", "model_providers.qory.wire_api=responses",
 		"-c", "model_providers.qory.env_key=OPENAI_API_KEY", "-c", `model_providers.qory.base_url="http://127.0.0.1:8080/v1"`,
 		"-c", "features.plugins=false", "-c", "features.apps=false", "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "check_for_update_on_startup=false")

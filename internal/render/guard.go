@@ -19,8 +19,8 @@ type Guard struct {
 // HomeGuard is a [WalledPreparer] that limits a session through its walled home: a session
 // whose [WalledRun.Guard] is set starts on a home with a hook that asks [HomeGuard.Call] for
 // each call. It fails closed: the hook refuses a call that it cannot read or decide, and
-// the session does not start on a program that lacks a name that the limits need, see
-// [HomeGuard.CheckProgram]. A runtime adds its guard by implementing these methods in its
+// the session does not start on a program that did not keep the limits in a test run, see
+// [HomeGuard.Prove]. A runtime adds its guard by implementing these methods in its
 // package, with no change to shared code.
 type HomeGuard interface {
 	WalledPreparer
@@ -33,10 +33,11 @@ type HomeGuard interface {
 	// Call returns the refusal of call, the hook's input as the runtime writes it, nil when
 	// rules let it run.
 	Call(rules sessionguard.Rules, call []byte) error
-	// CheckProgram returns an error, with the fix first, when program, the runtime's
-	// program in the session's container, lacks a name of the limits, by what program
-	// itself lists and refuses: it knows no list of versions.
-	CheckProgram(ctx context.Context, program string) error
+	// Prove runs program, the runtime's program in the session's container with the session's
+	// arguments args, and returns an error, with the fix first, unless it asked qory about
+	// each kind of call that the limits are about and refused what qory refused. It knows no
+	// list of versions.
+	Prove(ctx context.Context, program string, args []string) error
 }
 
 // Args are args, a session's arguments, with those that g adds.

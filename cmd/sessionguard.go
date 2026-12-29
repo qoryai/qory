@@ -7,10 +7,16 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
+	"os/exec"
+	"slices"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/session/runtimes"
+	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/codex"
@@ -86,32 +92,61 @@ func homeGuardOf(name string) (render.HomeGuard, error) {
 	return guard, nil
 }
 
-// checkParent is [render.HomeGuard.CheckProgram] of the runtime name for the program that
-// started this process, which is the runtime itself: Linux names a process's program at
-// /proc/<pid>/exe.
-func checkParent(ctx context.Context, name string) error {
-	guard, err := homeGuardOf(name)
+// proofTime is the time limit of the test run of [newLimitedSession].
+const proofTime = 60 * time.Second
+
+// newLimitedSession builds the hidden limited-session verb, through which qory run starts
+// the program of a limited session in the session's container, see [throughProof]: it starts
+// it only once the program has passed [render.HomeGuard.Prove]. args are the settings that
+// Forager puts before a launch's arguments, the runtime, --, the program and its arguments.
+func newLimitedSession() *cobra.Command {
+	return &cobra.Command{
+		Use:                "limited-session runtime -- program [argument...]",
+		Short:              "Start a session's program once a test run shows that qory can limit it",
+		Hidden:             true,
+		Annotations:        map[string]string{inWall: "limited-session"},
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			err := limitedSession(cmd.Context(), args)
+			fmt.Fprintln(cmd.ErrOrStderr(), err)
+			return reported(err)
+		},
+	}
+}
+
+// limitedSession is [newLimitedSession] for args; it returns only with an error.
+func limitedSession(ctx context.Context, args []string) error {
+	i := slices.Index(args, "--")
+	if i < 1 || i+1 == len(args) {
+		return errors.New("Name a runtime, then -- and its program.")
+	}
+	guard, err := homeGuardOf(args[i-1])
 	if err != nil {
 		return err
 	}
-	program := parentFile("exe")
-	if _, err := os.Stat(program); err != nil {
-		return errors.New("Start this session in a wall: qory cannot see the program that runs it.")
+	program, err := exec.LookPath(args[i+1])
+	if err != nil {
+		return err
 	}
-	return guard.CheckProgram(ctx, program)
+	launch := slices.Concat(args[:i-1], args[i+2:])
+	ctx, cancel := context.WithTimeout(ctx, proofTime)
+	defer cancel()
+	if err := guard.Prove(ctx, program, launch); err != nil {
+		return err
+	}
+	return syscall.Exec(program, append([]string{args[i+1]}, launch...), os.Environ())
 }
 
-// parentFile is the file name of the process that started this one, below /proc on Linux.
-func parentFile(name string) string { return "/proc/" + strconv.Itoa(os.Getppid()) + "/" + name }
-
-// tellParent prints text on the standard error of the program that started this one, where a
-// person reads why the session did not start: Codex 0.180.0 leaves the text of a server's
-// refusal out of its own error. A failure is passed over, since the refusal stands without.
-func tellParent(text string) {
-	out, err := os.OpenFile(parentFile("fd/2"), os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		return
+// throughProof is spec, the spec of a limited session on the runtime name, that starts its
+// program through [newLimitedSession]. Forager checks the arguments up to a --, so this
+// checks them first.
+func throughProof(spec session.SessionSpec, name string) (session.SessionSpec, error) {
+	if c, ok := spec.Runtime.(runtimes.ArgsChecker); ok {
+		if err := c.CheckArgs(spec.Args); err != nil {
+			return spec, err
+		}
 	}
-	defer out.Close()
-	_, _ = fmt.Fprintln(out, text)
+	spec.Args = slices.Concat([]string{"limited-session", name, "--", spec.Command}, spec.Args)
+	spec.Command = wall.HelperPath
+	return spec, nil
 }
