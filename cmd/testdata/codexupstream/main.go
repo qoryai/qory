@@ -18,6 +18,8 @@
 // {"text": <text>}, a message. An argument "__SESSION__" becomes the session id of the
 // last "session ID <n>" in a tool output of the request, as write_stdin needs. A step
 // with "__SESSION__" and no such tool output gets status 400, which ends the Codex run.
+// QORY_TEST_UPSTREAM_AGENT_SCRIPT is such a list for the requests of an agent that the
+// session starts, whose lines in the file have agent true.
 package main
 
 import (
@@ -53,6 +55,7 @@ type entry struct {
 	Path    string   `json:"path"`
 	Bearer  string   `json:"bearer"`
 	Account string   `json:"account"`
+	Agent   bool     `json:"agent,omitempty"`
 	Texts   []string `json:"texts,omitempty"`
 	Outputs []string `json:"outputs,omitempty"`
 }
@@ -72,6 +75,9 @@ type stub struct {
 	mu     sync.Mutex
 	script []step
 	next   int
+	// agent is the script of the session's agents, and agentNext its next step.
+	agent     []step
+	agentNext int
 }
 
 // sessionID finds the session id in a tool output of exec_command.
@@ -79,7 +85,7 @@ var sessionID = regexp.MustCompile(`session ID (\d+)`)
 
 func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	e := entry{Method: r.Method, Path: r.URL.Path, Account: r.Header.Get("chatgpt-account-id")}
+	e := entry{Method: r.Method, Path: r.URL.Path, Account: r.Header.Get("chatgpt-account-id"), Agent: r.Header.Get("x-codex-parent-thread-id") != ""}
 	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		sum := sha256.Sum256([]byte(v))
 		e.Bearer = hex.EncodeToString(sum[:])
@@ -118,12 +124,16 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.write(e)
 	if r.Method == http.MethodPost && r.URL.Path == "/v1/responses" {
 		s.mu.Lock()
-		var next *step
-		if s.next < len(s.script) {
-			next = &s.script[s.next]
-			s.next++
+		script, at := s.script, &s.next
+		if e.Agent && s.agent != nil {
+			script, at = s.agent, &s.agentNext
 		}
-		n := s.next
+		var next *step
+		if *at < len(script) {
+			next = &script[*at]
+			*at++
+		}
+		n := *at
 		s.mu.Unlock()
 		if next != nil {
 			if session == "" && needsSession(*next) {
@@ -270,10 +280,12 @@ func leaf() (*tls.Certificate, error) {
 
 func main() {
 	s := &stub{}
-	if script := os.Getenv("QORY_TEST_UPSTREAM_SCRIPT"); script != "" {
-		if err := json.Unmarshal([]byte(script), &s.script); err != nil {
-			fmt.Fprintln(os.Stderr, "upstream: the script:", err)
-			os.Exit(1)
+	for name, script := range map[string]*[]step{"QORY_TEST_UPSTREAM_SCRIPT": &s.script, "QORY_TEST_UPSTREAM_AGENT_SCRIPT": &s.agent} {
+		if text := os.Getenv(name); text != "" {
+			if err := json.Unmarshal([]byte(text), script); err != nil {
+				fmt.Fprintln(os.Stderr, "upstream: the script:", err)
+				os.Exit(1)
+			}
 		}
 	}
 	var ln net.Listener

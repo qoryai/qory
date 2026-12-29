@@ -35,6 +35,9 @@ var FixedEnvironment = []string{
 	// TestARealWalledCodexRunsTheReportsGuardOfTheHarness composes. Without it that test
 	// skips.
 	"QORY_TEST_HARNESS",
+	// QORY_TEST_CODEX is the folder of a native build of Codex for the engine's machines,
+	// with bin/codex, for TestARealCodexKeepsTheLimitsOfASession in cmd.
+	"QORY_TEST_CODEX",
 	// QORY_TEST_AGENT_IMAGE is a local image of images/agent, which
 	// TestTrustBaseReadsTheAuthoritiesOfARealImage builds from. Without it that test skips.
 	"QORY_TEST_AGENT_IMAGE",
