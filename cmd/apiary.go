@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,12 +11,15 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/server"
+	"github.com/qoryai/integrations/contracts"
 	"github.com/spf13/cobra"
 
 	"github.com/qoryai/qory/internal/apiarydir"
@@ -30,8 +35,9 @@ const apiaryDocs = "https://github.com/qoryai/qory/blob/main/docs/apiary.md"
 // workItemDocs is the page that describes work on a work item on a member's computer.
 const workItemDocs = "https://github.com/qoryai/qory/blob/main/docs/work-item.md"
 
-// maxDiagnostics is the largest diagnostics document qory prints, and maxDiagnosticsRead
-// the most of a response body it reads: the document and 64 KiB more, the most of a refusal.
+// maxDiagnostics is the largest answer with diagnostics qory takes, and maxDiagnosticsRead
+// the most of a response body it reads: the answer and 64 KiB more, the most of a refusal.
+// Both are for one answer: a document that [wholeDiagnostics] joins can be larger.
 const (
 	maxDiagnostics     = 8 << 20
 	maxDiagnosticsRead = maxDiagnostics + accesskey.MaxAnswer
@@ -40,8 +46,8 @@ const (
 // serverUsage is the help of --server of the commands that read a diagnostics key.
 const serverUsage = "the Qory Apiary server, by its URL; needed when diagnostics keys for several servers are on this computer"
 
-// diagnosticsTimeout is how long the request for a run's diagnostics may take, from its
-// start to the last byte of the body.
+// diagnosticsTimeout is how long one request for a run's diagnostics may take, from its
+// start to the last byte of the body. Each page of events is a request.
 const diagnosticsTimeout = 10 * time.Second
 
 // diagnosticsClock is the time a request for diagnostics is signed at; a test replaces
@@ -152,9 +158,9 @@ More: ` + apiaryDocs,
 
 // diagnose prints the diagnostics document of the run with the id runID to out: it reads
 // the diagnostics key of the server --server selects, or of the one server with a key,
-// sends the signed GET and writes the body of a verified 200 as it came, with a line
-// ending after it when it has none. Nothing else goes to out. A response that does not
-// verify under the pinned key prints nothing.
+// and writes the document of [wholeDiagnostics], with a line ending after it when it has
+// none. Nothing else goes to out. When any request fails, or any response does not verify
+// under the pinned key, it prints nothing.
 func diagnose(ctx context.Context, out, report io.Writer, runID, serverURL string, serverGiven bool) error {
 	if !runIDShape.MatchString(runID) {
 		return input(fmt.Errorf("Use the run's id, rn_ and 16 characters: this command takes only that id.\nYou passed %s.", exports.Value(runID, true)))
@@ -163,11 +169,126 @@ func diagnose(ctx context.Context, out, report io.Writer, runID, serverURL strin
 	if err != nil {
 		return err
 	}
-	resp, err := fetchDiagnostics(ctx, key, instance, runID)
+	doc, err := wholeDiagnostics(ctx, key, instance, runID)
 	if err != nil {
 		return err
 	}
-	return writeLine(out, resp.body)
+	return writeLine(out, doc)
+}
+
+// wholeDiagnostics returns the diagnostics document of runID with every event Qory Apiary
+// returns. While an answer leaves earlier events out, it requests the page before the
+// oldest event it has. It puts the events of the pages in front of those of the first
+// answer and sets events_omitted to the count of the last page. Every other byte of the
+// first answer, and every byte of an event, stays as it came.
+//
+// It stops at a page with no earlier event, which an Apiary without the parameter
+// returns, and leaves the count as it was. A first answer without earlier events to
+// request is returned as it came.
+func wholeDiagnostics(ctx context.Context, key *apiarydir.Key, instance, runID string) ([]byte, error) {
+	resp, err := fetchDiagnostics(ctx, key, instance, runID, 0)
+	if err != nil {
+		return nil, err
+	}
+	doc := resp.body
+	first, ok := readEventsPage(doc)
+	if !ok || len(first.events) == 0 {
+		return doc, nil
+	}
+	var pages [][]diagnosticsEvent
+	omitted, before := first.omitted, first.events[0].sequence
+	for omitted > 0 {
+		resp, err := fetchDiagnostics(ctx, key, instance, runID, before)
+		if err != nil {
+			return nil, err
+		}
+		page, ok := readEventsPage(resp.body)
+		if !ok {
+			return nil, fmt.Errorf("Check the run with the instance admin of %s: the response does not follow events.schema.json, so qory printed nothing.", key.Host)
+		}
+		earlier := slices.DeleteFunc(page.events, func(e diagnosticsEvent) bool { return e.sequence >= before })
+		if len(earlier) == 0 {
+			break
+		}
+		pages = append(pages, earlier)
+		omitted, before = page.omitted, earlier[0].sequence
+	}
+	if len(pages) == 0 {
+		return doc, nil
+	}
+	var events []byte
+	for _, page := range slices.Backward(pages) {
+		for _, e := range page {
+			events = append(append(events, e.raw...), ',')
+		}
+	}
+	count := strconv.AppendInt(nil, omitted, 10)
+	if first.eventsAt < first.omittedAt {
+		return slices.Concat(doc[:first.eventsAt], events, doc[first.eventsAt:first.omittedAt], count, doc[first.omittedEnd:]), nil
+	}
+	return slices.Concat(doc[:first.omittedAt], count, doc[first.omittedEnd:first.eventsAt], events, doc[first.eventsAt:]), nil
+}
+
+// diagnosticsEvent is one event of an answer with diagnostics: its sequence, and its bytes
+// as they came.
+type diagnosticsEvent struct {
+	sequence int64
+	raw      json.RawMessage
+}
+
+// eventsPage is the events of an answer with diagnostics and its events_omitted, with
+// their places in the body: eventsAt is the offset after the [ of events, and omittedAt
+// and omittedEnd are the offsets of the count.
+type eventsPage struct {
+	events                []diagnosticsEvent
+	omitted               int64
+	eventsAt              int
+	omittedAt, omittedEnd int
+}
+
+// readEventsPage reads the events of b, a diagnostics document or a page of its events. It
+// returns false when b has no events or events_omitted, or an event has no sequence
+// above 0.
+func readEventsPage(b []byte) (eventsPage, bool) {
+	var p eventsPage
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return p, false
+	}
+	for dec.More() {
+		member, err := dec.Token()
+		if err != nil {
+			return p, false
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return p, false
+		}
+		end := int(dec.InputOffset())
+		switch member {
+		case "events":
+			var events []json.RawMessage
+			if err := json.Unmarshal(value, &events); err != nil {
+				return p, false
+			}
+			for _, raw := range events {
+				var e struct {
+					Sequence int64 `json:"sequence,case:strict"`
+				}
+				if err := json.Unmarshal(raw, &e); err != nil || e.Sequence < 1 {
+					return p, false
+				}
+				p.events = append(p.events, diagnosticsEvent{sequence: e.Sequence, raw: raw})
+			}
+			p.eventsAt = end - len(value) + 1
+		case "events_omitted":
+			if err := json.Unmarshal(value, &p.omitted); err != nil {
+				return p, false
+			}
+			p.omittedAt, p.omittedEnd = end-len(value), end
+		}
+	}
+	return p, p.eventsAt > 0 && p.omittedEnd > 0
 }
 
 // writeLine writes body to out, with a line ending after it when it has none.
@@ -255,11 +376,16 @@ type diagnosticsResponse struct {
 	body []byte
 }
 
-// fetchDiagnostics sends the GET for the diagnostics of runID as typed, signed with key
-// as the instance instance, see [signedRequest]. It returns the body of a verified 200; every
-// other result is an error whose first line is the fix.
-func fetchDiagnostics(ctx context.Context, key *apiarydir.Key, instance, runID string) (*diagnosticsResponse, error) {
-	status, b, err := signedRequest(ctx, key, instance, http.MethodGet, "/v1/runs/"+runID+"/diagnostics", nil)
+// fetchDiagnostics sends the GET for the diagnostics of runID as typed, or for its events
+// below the sequence eventsBefore when that is above 0, signed with key as the instance
+// instance, see [signedRequest]. It returns the body of a verified 200; every other result
+// is an error whose first line is the fix.
+func fetchDiagnostics(ctx context.Context, key *apiarydir.Key, instance, runID string, eventsBefore int64) (*diagnosticsResponse, error) {
+	target := "/v1/runs/" + runID + "/diagnostics"
+	if eventsBefore > 0 {
+		target += "?" + contracts.DiagnosticsQueryEventsBefore + "=" + strconv.FormatInt(eventsBefore, 10)
+	}
+	status, b, err := signedRequest(ctx, key, instance, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
