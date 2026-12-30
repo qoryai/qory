@@ -10500,11 +10500,16 @@ control group, version 2, and applies them to the agent:
   down to two decimals: 4 or 3.5, for example. If `forager.yaml` sets `wall.cpus`, that
   value applies instead. The agent gets no CPU limit from the start when the container has
   none, when its limit is not below the host's number of CPUs, when `docker info` reports
-  no CPU quotas, or when processes are in the container's control group itself.
+  no CPU quotas, or when processes are in the container's control group itself. With the
+  limit, Node and Python count that many CPUs, rounded up. `nproc`, Go, Ruby and the
+  containers that the agent starts still count the host's: see [CPU and memory
+  limits](https://github.com/qoryai/forager/blob/main/docs/wall.md#cpu-and-memory-limits)
+  for the full list.
 - **Memory.** The containers of the machine's Docker, the agent's included, together get the
   container's memory limit less a reserve for `qory` and Docker. The reserve is one eighth
   of the limit, and at least 512 MiB: 1 GiB of 8 GiB. When the agent's commands use more,
-  the kernel ends a process in one of these containers, and `qory run` continues. The start
+  the kernel ends a process in one of these containers, and `qory run` continues. In the
+  agent's container, the kernel ends a command before the agent in most cases. The start
   sets this limit on the control group `/docker` before Docker starts.
 
 The start sets no memory limit in these cases, and a command that uses all of the memory can

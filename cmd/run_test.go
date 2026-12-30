@@ -806,7 +806,8 @@ func staticELF(t *testing.T) string {
 
 // fakeDocker writes a program that stands in for docker: it logs every command line,
 // answers what the wall reads, a network's gateway and its subnets, and, as Docker
-// Engine 28, the engine's version a run with nested Docker asks for, adds an IPv6
+// Engine 28, the engine's version a run with nested Docker asks for, the CPUs of a
+// machine with 8 that a run with a CPU limit reads in the relay, adds an IPv6
 // subnet to the inside network created with --ipv6, answers that it holds no image by
 // reference, as an engine that has not pulled it, and for run logs the environment
 // file, prints a line and exits 4, as a container's runtime would. It runs the arms of
@@ -832,6 +833,7 @@ case "$*" in
 	esac
 	exit 0 ;;
 "info --format {{json .SecurityOptions}}"*) printf '["name=seccomp,profile=builtin"]\nrunc\n\n'; exit 0 ;;
+"exec "*" /qory/qory run relay cpu-files") echo '{"/sys/devices/system/cpu/online":"0-7"}'; exit 0 ;;
 "start "*"-step") exit 0 ;;
 "inspect "*.State.Status*"-step") echo "exited 0 false"; exit 0 ;;
 `+agentImageAnswers(t, dir)+`
@@ -1111,6 +1113,7 @@ func TestRunBehindAWall(t *testing.T) {
 		"--user 1000:1000 --cap-drop ALL",
 		"--mount type=bind,src="+sibling+",dst="+sibling+",readonly",
 		"--cpus 2 --memory 8g --shm-size 2g --pids-limit 4096",
+		",dst=/sys/devices/system/cpu/online,readonly",
 		"--entrypoint /qory/qory example.com/agent:2 run relay 3128=",
 		"src="+helper+",dst=/qory/qory,readonly",
 		"--mount type=bind,src="+copyWork(t, lines)+",dst="+copyWork(t, lines)+" ",

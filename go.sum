@@ -30,8 +30,8 @@ github.com/mattn/go-runewidth v0.0.16 h1:E5ScNMtiwvlvB5paMFdw9p4kSQzbXFikJ5SQO6T
 github.com/mattn/go-runewidth v0.0.16/go.mod h1:Jdepj2loyihRzMpdS35Xk/zdY8IAYHsh153qUoGf23w=
 github.com/muesli/termenv v0.16.0 h1:S5AlUN9dENB57rsbnkPyfdGuWIlkmzJjbFf0Tf5FWUc=
 github.com/muesli/termenv v0.16.0/go.mod h1:ZRfOIKPFDYQoDFF4Olj7/QJbW60Ol/kL1pU3VfY/Cnk=
-github.com/qoryai/forager v0.7.1-0.20261229163431-58976130b36b h1:oZ13k9FShzYoFJvW8ltgJEJaPVAbvgnwoY/23YtK62o=
-github.com/qoryai/forager v0.7.1-0.20261229163431-58976130b36b/go.mod h1:LQJoODbJS+dQDjDmpqU0oeTmnGU5qlT4jU0e/N9hHKQ=
+github.com/qoryai/forager v0.7.1-0.20261230040849-1f208a77153b h1:mfYjgpnhxSXE2qokz6v8//ljHxWdrsPMojYWRRbjpqs=
+github.com/qoryai/forager v0.7.1-0.20261230040849-1f208a77153b/go.mod h1:LQJoODbJS+dQDjDmpqU0oeTmnGU5qlT4jU0e/N9hHKQ=
 github.com/qoryai/integrations v0.3.1-0.20261229164350-73ff7606e5ee h1:+5e7QjMTJZk/jN4jNVhIulRS85AQoszXzTETVDtwN8A=
 github.com/qoryai/integrations v0.3.1-0.20261229164350-73ff7606e5ee/go.mod h1:8QzO5OLH7pskjyGy8VPIMWa2W3aj65mWRMilm/gCwjA=
 github.com/rivo/uniseg v0.2.0/go.mod h1:J6wj4VEh+S6ZtnVlnTBMWIodfgj8LQOQFoIToxlJtxc=
