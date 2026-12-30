@@ -382,6 +382,7 @@ func TestMachineStartGivesTheCPULimit(t *testing.T) {
 	}{
 		{"4 CPUs", "400000 100000", walled, "18", "", "4"},
 		{"3.5 CPUs", "350000 100000", walled, "18", "", "3.5"},
+		{"1.15 CPUs", "115000 100000", walled, "18", "", "1.15"},
 		{"a third of a CPU", "33333 100000", walled, "18", "", "0.33"},
 		{"no limit", "max 100000", walled, "18", "", ""},
 		{"as many as the host", "400000 100000", walled, "4", "", ""},
@@ -431,6 +432,12 @@ func TestMachineStartLimitsDockersMemory(t *testing.T) {
 		{"a cgroup-parent", "8589934592", func(m *machine) {
 			m.write("run/qory-machine-start/daemon.json", `{"cgroup-parent": "/mine"}`)
 		}, "", false},
+		{"a process in the machine's group", "8589934592", func(m *machine) { m.write("sys/fs/cgroup/cgroup.procs", "4242\n") }, "7516192768", false},
+		{"no list of processes", "8589934592", func(m *machine) {
+			if err := os.Remove(filepath.Join(m.root, "sys/fs/cgroup/cgroup.procs")); err != nil {
+				m.t.Fatal(err)
+			}
+		}, "7516192768", false},
 		{"no group for Docker", "8589934592", func(m *machine) { m.write("sys/fs/cgroup/docker", "") }, "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -451,6 +458,11 @@ func TestMachineStartLimitsDockersMemory(t *testing.T) {
 			}
 			if got != test.want {
 				t.Errorf("the limit is %q, want %q", got, test.want)
+			}
+			if m.has("sys/fs/cgroup/cgroup.procs") {
+				if pids := m.read("sys/fs/cgroup/cgroup.procs"); pids != "" && (!m.has("sys/fs/cgroup/init.scope/cgroup.procs") || m.read("sys/fs/cgroup/init.scope/cgroup.procs") != pids) {
+					t.Errorf("the process %s did not move to init.scope", strings.TrimSpace(pids))
+				}
 			}
 			if want := map[bool]string{true: "+memory\n"}[test.want != "" || test.line]; m.read("sys/fs/cgroup/cgroup.subtree_control") != want {
 				t.Errorf("cgroup.subtree_control is %q, want %q", m.read("sys/fs/cgroup/cgroup.subtree_control"), want)

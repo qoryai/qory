@@ -240,7 +240,7 @@ docker_failed() {
 # its children a memory limit, so the processes move to init.scope first. Sysbox has them
 # there already. A process that starts during the move is in the next reading.
 limit_docker() {
-	local pids pid
+	local pids=() pid
 	for _ in {1..10}; do
 		mapfile -t pids <"$cgroup/cgroup.procs"
 		((${#pids[@]} > 0)) || break
@@ -302,7 +302,7 @@ if [[ $(yq '.wall.adapter != null and .wall.cpus == null' "$input/forager.yaml" 
 	-z $(cat "$cgroup/cgroup.procs" 2>/dev/null) ]]; then
 	host_cpus=$(docker info --format '{{if .CPUCfsQuota}}{{.NCPU}}{{end}}' 2>/dev/null) || host_cpus=
 	cpus=$(jq -Rr --argjson host "${host_cpus:-0}" \
-		'split(" ") | map(tonumber) | .[0] / .[1] * 100 | floor / 100 | select(. < $host)' \
+		'split(" ") | map(tonumber) | .[0] * 100 / .[1] | floor / 100 | select(. < $host)' \
 		"$cgroup/cpu.max" 2>/dev/null) || cpus=
 fi
 
