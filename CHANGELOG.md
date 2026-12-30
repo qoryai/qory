@@ -4142,10 +4142,11 @@ release may change what an existing document does, and states it under Upgrading
   contains a key or a code, before it sends anything. Before, it sent the reason, and the
   server stored it.
 
-- qory builds with Go 1.27.4, and go.mod requires Go 1.27.4. Go 1.27.4's `crypto/x509`
-  returns an error for the intermediate certificates that Go no longer trusts
-  (GO-2026-6809, CVE-2026-111943), a fix that came in Go 1.27.3. Go 1.27.4 adds security
-  fixes to cgo, the go command, the compiler, the linker, and `net/http`.
+- qory builds with Go 1.27.5, and go.mod requires Go 1.27.5. Go's `crypto/x509` returns an
+  error for the intermediate certificates that Go no longer trusts (GO-2026-6809,
+  CVE-2026-111943), a fix that came in Go 1.27.3. Go 1.27.4 adds security fixes to cgo, the
+  go command, the compiler, the linker, and `net/http`, and Go 1.27.5 to `encoding/json`,
+  `mime`, `mime/multipart` and `net/http`.
 - `qory run pool` starts each run with `--home <the run's folder>/home`, so the run
   composes its harness in the run's folder, outside `work/`, and the pool removes the
   harness with the folder once the run ends. Before, the harness home of a pool's run

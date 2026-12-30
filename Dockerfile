@@ -21,10 +21,10 @@
 # cross-compiles for the platform asked for, TARGETOS and TARGETARCH, so nothing runs
 # under emulation.
 
-# Docker Hub's official golang image of Go 1.27.4, the release go.mod requires, by the
+# Docker Hub's official golang image of Go 1.27.5, the release go.mod requires, by the
 # digest of its image index, which lists an image for each platform. The image sets
-# GOTOOLCHAIN=local, so go builds only with the Go 1.27.4 in it.
-ARG GO_IMAGE=public.ecr.aws/docker/library/golang:1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
+# GOTOOLCHAIN=local, so go builds only with the Go 1.27.5 in it.
+ARG GO_IMAGE=public.ecr.aws/docker/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 ARG TARGETOS
