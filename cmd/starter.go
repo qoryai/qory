@@ -66,7 +66,7 @@ than the server allows.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#for-a-starter`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-server.md#for-a-starter`,
 		Example: registerExamples,
 		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -358,7 +358,7 @@ qory run register reads it, and goes through gateway.server.via when that is set
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#how-a-run-ends-there`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-gateway.md#how-a-run-ends-there`,
 		Example: `  qory run end "$run_id" --outcome completed --reason all_checks_passed
   qory run end "$run_id" --outcome failed --reason checks_failed
   qory run end "$run_id"                                   # cancelled, with no outcome given`,

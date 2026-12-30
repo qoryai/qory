@@ -149,7 +149,7 @@ func newWorkItem() *cobra.Command {
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item`,
 	}
 	c.AddCommand(newWorkItemShow())
 
@@ -168,7 +168,7 @@ qory prints .qory/work-item.json, and exits ` + strconv.Itoa(ExitNoWorkItem) + `
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item`,
 		Example:     `  qory work-item show > work-item.json`,
 		Args:        noArgs,
 		Annotations: map[string]string{inWall: "true"},
@@ -241,7 +241,7 @@ is .qory/artifacts, or /tmp/qory-artifacts when the run's checkout is read-only.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item`,
 	}
 	c.AddCommand(newArtifactPull(), newArtifactPush())
 
@@ -271,7 +271,7 @@ Outside a run, qory fetches nothing, and says so.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item`,
 		Example: `  qory artifact pull                          # every input and output
   qory artifact pull demo-video --version 2   # one version of one type`,
 		Args: func(c *cobra.Command, args []string) error {
@@ -543,7 +543,7 @@ sends nothing. The store keeps no note and no decision.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item`,
 		Example: `  qory artifact push screenshot shots/checkout.png --name checkout --note "After the fix."
   qory artifact push walkthrough -               # read one file from standard input
   qory artifact push screenshot shots/checkout.png --name checkout --decision gd_01jc4t9k2m8x5q7w
@@ -869,7 +869,7 @@ acts on it.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item`,
 		Example: `  qory run verdict passed
   qory run verdict passed --track small-change --track-reason "The change touches one file."
   qory run verdict passed --stage st_0000000001 --stage-reason "The code is written; it needs verification."

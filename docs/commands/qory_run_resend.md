@@ -21,7 +21,7 @@ remain or the gateway takes no more of them.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#resending-a-runs-record
+More: https://github.com/qoryai/qory/blob/main/docs/run-record.md#resending-a-runs-record
 
 ```
 qory run resend <run-id> [flags]

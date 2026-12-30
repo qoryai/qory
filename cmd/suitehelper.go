@@ -1426,7 +1426,7 @@ func endedLineIn(got suite.Outcome, name string) string {
 }
 
 // post posts the verdict for a suite that did not pass, with at most tries requests, and returns
-// the line for what it posted, "" for nothing. The rules by prior verdict are in docs/run.md.
+// the line for what it posted, "" for nothing. The rules by prior verdict are in docs/run-checks.md.
 // Over the agent's escalate it posts nothing: the next run's after step runs the suite again.
 // A suite of [kindUnfixable] posts no verdict, see [suiteRun.after].
 // more are points after point, which the red hooks of a session add, see [sessionHooks.post].

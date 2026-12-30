@@ -1849,8 +1849,9 @@ type CollisionError struct {
 	// Excluded is the exclude the checkout's qory.yaml lists for a base module, by the
 	// module's name, then by kind, absent for a module it lists none for.
 	Excluded map[string]map[string][]string
-	// File is the name of the file the checkout's modules are listed in, qory.yaml or
-	// harness.yaml; "" when the stack was not read from a file.
+	// File is the name of the file that lists the modules: the file the stack was read
+	// from, or for a checkout with a base, qory.yaml or harness.yaml; "" when the stack was
+	// not read from a file.
 	File string
 }
 
@@ -2005,7 +2006,10 @@ func collisions(owners map[string][]string, modules []Module, base *Base, checko
 	sort.Strings(keys)
 	e := &CollisionError{Pins: pin, Sources: sources, Order: order, InBase: listable, Listed: listed, Excluded: checkoutExcludes}
 	if p.File != "" {
-		e.File = p.ConfigFile()
+		e.File = filepath.Base(p.File)
+		if base != nil {
+			e.File = p.ConfigFile()
+		}
 	}
 	for _, key := range keys {
 		kind, name, _ := strings.Cut(key, "/")

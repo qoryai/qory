@@ -12,7 +12,7 @@ qory prints .qory/work-item.json, and exits 3 when that file does not exist.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item
 
 ```
 qory work-item show [flags]

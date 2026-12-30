@@ -2288,6 +2288,9 @@ func printCollision(u *ui.UI, e *compose.CollisionError, n *source.Named, causeO
 	u.Blank()
 	u.Heading("Fix")
 	where := "qory-stack.yaml"
+	if e.File != "" {
+		where = accesskey.ShownName(e.File, false)
+	}
 	for _, c := range e.Collisions {
 		if c.Base != "" {
 			where = collisionFile(e) + ", under harness.modules"

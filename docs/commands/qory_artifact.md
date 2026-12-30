@@ -9,7 +9,7 @@ is .qory/artifacts, or /tmp/qory-artifacts when the run's checkout is read-only.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item
 
 ### Options
 

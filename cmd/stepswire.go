@@ -250,7 +250,7 @@ var newStepClones = func(m *stepmanifest.Manifest, repos []stepclone.Repository)
 }
 
 // historyStep and historyLimit are the commits that each fetch of [fetchBaseHistory] adds
-// below the head of a checkout, and the most that it fetches below it in all; docs/run.md
+// below the head of a checkout, and the most that it fetches below it in all; docs/run-checks.md
 // states the limit. Variables for the tests.
 var historyStep, historyLimit = 100, 2000
 

@@ -144,7 +144,7 @@ func answerKept(dir foragerdir.Dir, server, code string) (*accesskey.Key, *acces
 	}
 	path := dir.Path(foragerdir.AnswerFile)
 	refused := func(err error) error {
-		return fmt.Errorf("%s holds no answer of the server that verifies (%v), so the enrolment cannot be finished from it; nothing was changed: see https://github.com/qoryai/qory/blob/main/docs/run.md#when-enrolment-answer-is-refused", path, err)
+		return fmt.Errorf("%s holds no answer of the server that verifies (%v), so the enrolment cannot be finished from it; nothing was changed: see https://github.com/qoryai/qory/blob/main/docs/run-server.md#when-enrolment-answer-is-refused", path, err)
 	}
 	if err != nil {
 		return nil, nil, refused(err)

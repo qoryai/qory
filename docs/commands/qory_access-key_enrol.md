@@ -44,7 +44,7 @@ apply; the code is checked against QORY_APIARY_PUBLIC_KEY when it is set.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md
+More: https://github.com/qoryai/qory/blob/main/docs/run-server.md#enrol-with-a-code
 
 ```
 qory access-key enrol <server> <code> [flags]

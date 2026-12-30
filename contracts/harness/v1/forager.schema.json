@@ -468,7 +468,7 @@
           ]
         },
         "image": {
-          "description": "The agent's image when the run's policy selects none, the runtime and the project's toolchain: the name of one of images, or a reference. A name images defines is read as that image first. --image sets another for one run, and a policy's selection wins over both. May be left out when --image sets one, or when the run's --policy selects an image; a machine that reports to a server sets it, because the server's run configuration may select none.",
+          "description": "The agent's image when the run's policy selects none, which contains the project's toolchain: the name of one of images, or a reference. A name images defines is read as that image first. --image sets another for one run, and a policy's selection wins over both. May be left out when --image sets one, or when the run's --policy selects an image; a machine that reports to a server sets it, because the server's run configuration may select none.",
           "type": "string",
           "minLength": 1,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$"

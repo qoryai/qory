@@ -44,7 +44,7 @@ var keyShapeForms = map[string]string{
 
 // keyShapesDocs is where a refusal of mask.shapes points a person for the members of a
 // key shape.
-const keyShapesDocs = `docs/run.md, "Key shapes and credential names", lists the members.`
+const keyShapesDocs = `docs/run-settings.md, "Key shapes and credential names", lists the members.`
 
 // keyShapeTypes is each type of the schema as the cause of a refusal states it.
 var keyShapeTypes = map[string]string{"string": "a string", "boolean": "true or false", "integer": "a whole number"}

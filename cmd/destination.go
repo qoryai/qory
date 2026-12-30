@@ -505,7 +505,7 @@ the run's inputs list.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#clone-a-destination`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#clone-a-destination`,
 	}
 	c.AddCommand(newDestinationClone())
 	return c
@@ -524,7 +524,7 @@ The clone goes through the wall's proxy, which reads with the run's credential.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#clone-a-destination`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#clone-a-destination`,
 		Example:     `  /qory/qory destination clone tg_0a1b2c3d4e5f6g7h`,
 		Args:        func(c *cobra.Command, args []string) error { return input(cobra.MinimumNArgs(1)(c, args)) },
 		Annotations: map[string]string{inWall: "true"},

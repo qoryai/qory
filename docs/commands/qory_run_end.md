@@ -18,7 +18,7 @@ qory run register reads it, and goes through gateway.server.via when that is set
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#how-a-run-ends-there
+More: https://github.com/qoryai/qory/blob/main/docs/run-gateway.md#how-a-run-ends-there
 
 ```
 qory run end <run-id> [flags]

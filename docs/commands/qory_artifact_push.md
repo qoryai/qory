@@ -40,7 +40,7 @@ sends nothing. The store keeps no note and no decision.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#commands-of-a-work-item
 
 ```
 qory artifact push <type> [<file>...] [flags]
