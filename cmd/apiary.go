@@ -121,7 +121,7 @@ func newApiaryRunDiagnose() *cobra.Command {
 		Use:   "diagnose <run id>",
 		Short: "Print a run's diagnostics document from Qory Apiary",
 		Long: `Print a run's diagnostics document: the run, its queue entry, each dispatch, the
-preparation of its machine, its last events, the end of its log, and each output it
+preparation of its machine, its events, the end of its log, and each output it
 stored with its delivery, as one JSON document.
 
 Copy Run id from Details on the run's page, and pass it. The id is rn_ and 16

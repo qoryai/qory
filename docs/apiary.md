@@ -216,7 +216,7 @@ the error and no document.
 The document follows the diagnostics contract, `contracts/diagnostics/v1` in
 [qoryai/integrations](https://github.com/qoryai/integrations). It contains the run, its
 queue entry, each dispatch, the preparation of the machine with the step that stopped it,
-the last events and the end of the run's log. The document contains the run's `rn_` id
+its events and the end of the run's log. The document contains the run's `rn_` id
 and not its number.
 
 `outputs` lists the outputs that the run stored, oldest first. Each entry contains the
