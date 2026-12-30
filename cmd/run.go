@@ -1404,7 +1404,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if !ok {
 						return false, noReviewGuard(name)
 					}
-					folders = &reviewFolders{inputs: filepath.Join(in, reviewInputsDir), reports: review.reports, read: review.readPlaces(), guard: guard}
+					files, read := reviewInputs(in)
+					folders = &reviewFolders{inputs: filepath.Join(in, reviewInputsDir), reports: review.reports, read: append(review.readPlaces(), read...), files: files, guard: guard}
 				}
 				// The session of a workflow that a before_session.pushed_by names writes the
 				// locked checks, in every session of the run: its settings allow only its

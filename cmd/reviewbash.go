@@ -19,30 +19,44 @@ import (
 type reviewFolders struct {
 	inputs, reports string
 	// read are further folders that the session reads and never edits: the step results
-	// and the copy of each further repository of a review after Verify.
-	read  []string
-	guard render.Guard
+	// and the copy of each further repository of a review after Verify, and the folders of
+	// [reviewInputs]. files are the files that it reads alone, those of [reviewInputs].
+	read, files []string
+	guard       render.Guard
 	// writer is the settings of the session that writes the locked checks, whose settings
 	// get [checkWriterRules], see [checkWriterFoldersOf]; nil for any other session.
 	writer *checkWriter
+}
+
+// reviewInputs is what a review session reads of in, the run's inputs folder, beside its
+// [reviewInputsDir]: files are inputs.json, whose path the session's prompt has, and
+// outputs.json, and folders have the files that inputs.json lists: the start artifacts, the
+// notes of the enrich hooks and the records of the start hooks. Codex refuses every other file
+// of in, such as [openFindingsFile], which has the findings of every source for a session that
+// writes. Claude Code has all of in as its --add-dir. A folder that the session does not have
+// is one with no file.
+func reviewInputs(in string) (files, folders []string) {
+	return []string{filepath.Join(in, inputsFile), filepath.Join(in, outputsFile)},
+		[]string{filepath.Join(in, startArtifactsDir), filepath.Join(in, hookNotesDir), filepath.Join(in, startHooksDir)}
 }
 
 // places are the places of a review session that reads root, the copy's commit folder, with
 // the harness's home at home, see [reviewRules].
 func (f reviewFolders) places(root, home string) render.ReviewPlaces {
 	return render.ReviewPlaces{
-		Home:   home,
-		Read:   append([]string{tempStoreDir, root, f.inputs, f.reports}, f.read...),
-		Write:  f.reports,
-		NoEdit: append([]string{root, workspaceInWall}, f.read...),
+		Home:      home,
+		Read:      append([]string{tempStoreDir, root, f.inputs, f.reports}, f.read...),
+		ReadFiles: f.files,
+		Write:     f.reports,
+		NoEdit:    append([]string{root, workspaceInWall}, f.read...),
 	}
 }
 
 // reviewRules is the settings of a review join, the JSON that the guard f.guard makes of
 // object, the runtime's settings, see [render.CommandGuard]: the session reads
 // [tempStoreDir], where artifact pull writes, the copy's commit folder root, f.inputs,
-// f.reports and f.read, in that order, writes f.reports alone, and edits neither root nor
-// [workspaceInWall] nor a folder of f.read. The error of the guard stops the run.
+// f.reports, f.read and f.files, in that order, writes f.reports alone, and edits neither
+// root nor [workspaceInWall] nor a folder of f.read. The error of the guard stops the run.
 func reviewRules(object map[string]any, shown, root, home string, f reviewFolders) ([]byte, error) {
 	data, err := f.guard.Review.ReviewSettings(object, shown, f.places(root, home))
 	if err != nil {

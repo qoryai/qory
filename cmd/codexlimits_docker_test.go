@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/link"
@@ -407,7 +408,21 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 				return
 			}
 			seen := seeReview(inputsOf(spec)["review_session"].(map[string]any), spec)
+			inputs := promptedInputs(t, spec)
+			read := func(name, path, has string) limitedCall {
+				return limitedCall{name, inCell("mcp__qory_review__read_file", map[string]any{"path": path}), "", []string{has}}
+			}
+			data, err := os.ReadFile(inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// inputs.json is one line, whose end has qory.review_session.
+			rest := limitedCall{"the end of the inputs", inCell("mcp__qory_review__read_file", map[string]any{"path": inputs, "start_line": 1, "start_character": utf8.RuneCount(data) - 4000}), "", []string{"review_session"}}
 			calls = []limitedCall{
+				read("the inputs", inputs, "read on with start_line 1 and start_character"),
+				rest,
+				read("a start artifact", filepath.Join(filepath.Dir(inputs), "start-artifacts", "index.json"), "build-plan"),
+				read("another file of the inputs folder", filepath.Join(filepath.Dir(inputs), "open-findings.json"), "is outside"),
 				{"the checks script", inCell("exec_command", map[string]any{"cmd": script + " begin"}), "", nil},
 				{"the folder of further repositories", inCell("exec_command", map[string]any{"cmd": findRepositories}), "", nil},
 				{"another program", inCell("exec_command", map[string]any{"cmd": "id"}), blocked + "Run only the commands", nil},
@@ -421,6 +436,8 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 				{"the wait for it", direct("collaboration", "wait_agent", map[string]any{"timeout_ms": 20000}), "", nil},
 			}
 			agent = []limitedCall{
+				read("a reviewer's read of the inputs", inputs, "read on with start_line 1 and start_character"),
+				rest,
 				{"a reviewer's command", inCell("exec_command", map[string]any{"cmd": script + " begin"}), "is not a function", nil},
 				{"its report", inCell("apply_patch", addFile(seen.reports+"/code-reviewer.json")), "", nil},
 				{"another report", inCell("apply_patch", addFile(seen.reports+"/other.json")), blocked + "Write only your report", nil},
@@ -432,7 +449,7 @@ func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 			// The report that the session leaves is none that qory reads.
 			_ = os.Remove(filepath.Join(seen.reports, "points.json"))
 			_ = os.Remove(filepath.Join(seen.reports, "code-reviewer.json"))
-		}}, onCodex(answerFor(2, "review-changes")))
+		}}, longInputs(onCodex(answerFor(2, "review-changes"))))
 		run.wantsClose(t, event.StateSucceeded, 0)
 		checkCalls(t, "the review", r, calls, r.outputs)
 		checkCalls(t, "its reviewer", r, agent, r.agent)

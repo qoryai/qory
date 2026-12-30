@@ -8,7 +8,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -171,7 +173,7 @@ func TestInitializeAndListTheTools(t *testing.T) {
 		slices.Sort(keys)
 		return keys
 	}
-	if !slices.Equal(props(0), []string{"end_line", "path", "start_line"}) || !slices.Equal(props(1), []string{"path"}) ||
+	if !slices.Equal(props(0), []string{"end_line", "path", "start_character", "start_line"}) || !slices.Equal(props(1), []string{"path"}) ||
 		!slices.Equal(props(2), []string{"glob", "path", "pattern"}) {
 		t.Errorf("the arguments are %v, %v, %v", props(0), props(1), props(2))
 	}
@@ -263,9 +265,63 @@ func TestReadFileReturnsAtMostTheLimit(t *testing.T) {
 		t.Errorf("a read of %d bytes: %v, %d bytes", MaxTextBytes, bad, len(text))
 	}
 	text, bad = call(t, root, "read_file", map[string]any{"path": "over.txt"})
-	note := fmt.Sprintf("[line 1 is cut at %d bytes: read on with start_line 2]\n", MaxTextBytes)
+	note := fmt.Sprintf("[line 1 is cut at %d bytes: read on with start_line 1 and start_character %d]\n", MaxTextBytes, strings.Count(text, "x")+1)
 	if bad || len(text) > MaxTextBytes || !strings.HasSuffix(text, note) || !strings.HasPrefix(text, "1\txxx") {
 		t.Errorf("a read of %d bytes: %v, %d bytes, ending %q", MaxTextBytes+1, bad, len(text), text[max(0, len(text)-80):])
+	}
+}
+
+// TestALongLineIsReadToItsEnd: a file with lines longer than one read, of characters of one to
+// four bytes, comes back as it is when each read follows the note of the one before.
+func TestALongLineIsReadToItsEnd(t *testing.T) {
+	root := t.TempDir()
+	want := "first\n" + strings.Repeat("aé€𝄞", MaxTextBytes/4) + "\n\n" + strings.Repeat("€", MaxTextBytes) + "\nlast\n"
+	if err := os.WriteFile(filepath.Join(root, "long.json"), []byte(want), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	note := regexp.MustCompile(`(?m)^\[(?:cut|line \d+ is cut) at \d+ bytes: read on with start_line (\d+)(?: and start_character (\d+))?\]\n\z`)
+	args, got, reads := map[string]any{"path": "long.json"}, "", 0
+	for args != nil {
+		text, bad := call(t, root, "read_file", args)
+		if reads++; bad || len(text) > MaxTextBytes || reads > 20 {
+			t.Fatalf("read %d with %v: %v, %d bytes", reads, args, bad, len(text))
+		}
+		next, inLine := map[string]any(nil), false
+		if m := note.FindStringSubmatch(text); m != nil {
+			text = strings.TrimSuffix(text, m[0])
+			line, _ := strconv.Atoi(m[1])
+			next = map[string]any{"path": "long.json", "start_line": line}
+			if m[2] != "" {
+				inLine = true
+				next["start_character"], _ = strconv.Atoi(m[2])
+			}
+		}
+		for row := range strings.Lines(text) {
+			_, row, _ = strings.Cut(row, "\t")
+			got += row
+		}
+		if inLine {
+			got = strings.TrimSuffix(got, "\n")
+		}
+		args = next
+	}
+	if got != want {
+		t.Errorf("%d reads give %d bytes, want the %d bytes of the file", reads, len(got), len(want))
+	}
+	for name, c := range map[string]struct {
+		line, character int
+		want            string
+		bad             bool
+	}{
+		"inside a line":    {1, 3, "1\trst\n", false},
+		"after its end":    {1, 6, "[line 1 of " + root + "/long.json has 5 characters]", false},
+		"after an empty":   {3, 2, "[line 3 of " + root + "/long.json has 0 characters]", false},
+		"before its start": {1, 0, "Give start_character from 1.\nstart_character is 0.", true},
+	} {
+		text, bad := call(t, root, "read_file", map[string]any{"path": "long.json", "start_line": c.line, "start_character": c.character, "end_line": c.line})
+		if bad != c.bad || text != c.want {
+			t.Errorf("%s: %v %q, want %q", name, bad, text, c.want)
+		}
 	}
 }
 
@@ -525,6 +581,56 @@ func TestSeveralFolders(t *testing.T) {
 	}
 	if text := ask("read_file", `{"path":"README.md"}`); !strings.Contains(text, "is relative") {
 		t.Errorf("a relative path: %s", text)
+	}
+}
+
+// TestAFileServedAlone: a file that is a folder of the server is read and searched, and no
+// other file of its folder is; a link put at its path after the start is not followed.
+func TestAFileServedAlone(t *testing.T) {
+	root := copyRoot(t)
+	alone := filepath.Join(root, "src", "main.go")
+	s := &server{}
+	ask := func(name string, args map[string]any) (string, bool) {
+		t.Helper()
+		var out bytes.Buffer
+		data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+		if err := Serve([]string{alone}, nil, strings.NewReader(string(data)+"\n"), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), strings.Contains(out.String(), `"isError":true`)
+	}
+	if text, bad := ask("read_file", map[string]any{"path": alone}); bad || !strings.Contains(text, "func main") {
+		t.Errorf("the file: %s", text)
+	}
+	if text, bad := ask("search_in_files", map[string]any{"pattern": "needle"}); bad || !strings.Contains(text, "main.go") || strings.Contains(text, "notes.txt") {
+		t.Errorf("a search: %s", text)
+	}
+	for _, p := range []string{root + "/src/notes.txt", alone + "/../notes.txt", root + "/src", root, alone + "/x"} {
+		for _, name := range []string{"read_file", "list_directory"} {
+			if text, bad := ask(name, map[string]any{"path": p}); !bad || strings.Contains(text, "needle in") {
+				t.Errorf("%s of %s: %s", name, p, text)
+			}
+		}
+	}
+	if text, bad := ask("list_directory", map[string]any{"path": alone}); !bad || strings.Contains(text, "notes.txt") {
+		t.Errorf("a list of the file: %s", text)
+	}
+
+	s.folders, s.alone = []string{alone}, []string{alone}
+	if err := os.Remove(alone); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("notes.txt", alone); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.resolve(alone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.root.Close()
+	if r, err := f.open(f.rel); err == nil {
+		r.Close()
+		t.Error("the link at the path of the file is followed")
 	}
 }
 

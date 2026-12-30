@@ -54,11 +54,11 @@ const findRepositories = "find . -maxdepth 2 -path ./.qory/repositories -type d"
 
 // ReviewRules are the limits of a review session at p for a runtime whose guard asks
 // [sessionguard] for each call: the commands of [ReviewCommands] and [findRepositories],
-// and the folders of p.
+// and the folders and files of p.
 // skills is the folder of the skill running-a-workflow in the runtime's home, and
 // reviewers are the names of the review's agents.
 func ReviewRules(p ReviewPlaces, skills string, reviewers []string) sessionguard.Rules {
-	return sessionguard.Rules{Commands: append(ReviewCommands(skills), findRepositories), Read: p.Read, Write: []string{p.Write}, NoEdit: p.NoEdit, Reviewers: reviewers}
+	return sessionguard.Rules{Commands: append(ReviewCommands(skills), findRepositories), Read: slices.Concat(p.Read, p.ReadFiles), Write: []string{p.Write}, NoEdit: p.NoEdit, Reviewers: reviewers}
 }
 
 // CheckWriterRules are the limits of the session that writes the locked checks at p, as

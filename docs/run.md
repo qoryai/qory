@@ -8873,7 +8873,8 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   Codex](#a-limited-session-on-codex). On Claude Code, the agent's arguments end with
   `--tools Read,Grep,Glob,Skill,Write,Agent,Bash`, so the
   session has no edit tool, and the settings of the session deny `NotebookEdit`
-  and every edit under the copy's `commit/` folder and `//workspace/**`, set
+  and every edit under the copy's `commit/` folder, `//workspace/**` and each other folder that
+  the session only reads, set
   `permissions.defaultMode` to `dontAsk`, and allow these rules, each once, beside what the
   composed settings contain:
   - `Bash(<harness home>/claude/plugin/skills/running-a-workflow/checks.cjs *)`, the checks
@@ -8881,11 +8882,12 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   - `Bash(<helper> run verdict *)`, `Bash(<helper> work-item show *)` and
     `Bash(<helper> artifact pull *)`, three commands of the qory in the wall;
   - `Read(//<folder>/**)` for `/tmp/qory-artifacts`, where `artifact pull` writes, the
-    copy's `commit/` folder, `review-session/` of the inputs folder and the reports
-    folder;
+    copy's `commit/` folder, the reports folder, and `review-session/`, `start-artifacts/`,
+    `hook-notes/` and `start-hooks/` of the inputs folder;
+  - `Read(//<inputs folder>/inputs.json)` and `Read(//<inputs folder>/outputs.json)`;
   - `Edit(//<reports folder>/**)`, which covers the Write tool.
 
-  `permissions.additionalDirectories` lists the same four folders, so that a `Read` of them
+  `permissions.additionalDirectories` lists the same folders, so that a `Read` of them
   works under `dontAsk`. The list has no rule for `destination`, for `artifact push`, for
   another command of `work-item`, or for an `Edit` outside the reports folder. A command
   that no rule allows is denied. The settings also set `disableSkillShellExecution` to
@@ -9660,9 +9662,11 @@ and can go on.
 - **Reading.** Codex reads files through its shell, so the session gets the server
   `qory_review`, with the tools `read_file`, `list_directory` and `search_in_files`. It reads
   the folders of the session, `/tmp/qory-artifacts` and the harness's skills, by absolute
-  path. It leaves out the files that
-  `modules/core/skills/run-artifacts/secret-files.txt` of the harness lists. `view_image`
-  shows images of the same folders.
+  path. In a review, these are the folders and files of the `Read` rules in [A review session in
+  a run that writes](#a-review-session-in-a-run-that-writes). It leaves out the files that
+  `modules/core/skills/run-artifacts/secret-files.txt` of the harness lists. `read_file` returns
+  at most 24 KB. The last line of a read that is cut has the arguments that read on, also inside
+  a long line. `view_image` shows images of the same folders.
 - **Writing.** `apply_patch` writes only in the reports folder of a review, and in the checkout
   and the artifact folders of the session that writes the locked checks. It writes no file of a
   `.git` folder.
