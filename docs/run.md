@@ -10519,10 +10519,10 @@ then end the whole run:
 
 The container's log has a line for each stage of the start, `qory run`'s status lines, and
 a line `qory-machine-usage` with memory and disk use, at the start and when a figure
-changed. `mem_available_min_mib` in it is the least memory that was available, counted
-against the lower of the container's limit and the limit of Docker's containers. The
-agent's output is not in the container's log: `/var/lib/qory-machine/qory-run.log` has
-that, and `dockerd.log` beside it has Docker's log.
+changed. `mem_available_min_mib` in it is the least memory that was available: the lower
+of what the container's limit and the limit of Docker's containers leave. The agent's
+output is not in the container's log: `/var/lib/qory-machine/qory-run.log` has that, and
+`dockerd.log` beside it has Docker's log.
 
 | Exit status | Meaning |
 |---|---|
