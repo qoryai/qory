@@ -190,7 +190,7 @@ func TestAWorkItemWithNoVersionOfItsCriteriaHasNone(t *testing.T) {
 }
 
 // TestCriteriaThatNoTestChecksNeedNoSteps reads the approved version 3 of check-criteria
-// in the launch snapshot: when a demo or a person checks each live criterion, the session
+// in the launch snapshot: when no test checks a live criterion, the session
 // runs no steps and reads that version and its live ids. Person and Demo count only in the
 // schema's form: the exact word, or "Demo: " and a title on one line. A criterion whose
 // check is Tests, or another text, and a file that the snapshot lacks or that is no

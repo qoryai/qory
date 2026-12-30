@@ -91,14 +91,14 @@ type criteriaVersion struct {
 	ids    []string
 }
 
-// untestedForm is the checks of a criterion that a person or a demo verifies: the pattern
-// of check in contracts/harness/v1/acceptance-criteria.schema.json,
+// untestedForm is the checks of a criterion that no test checks: the pattern of check in
+// contracts/harness/v1/acceptance-criteria.schema.json,
 // ^(Tests|Person|Demo: [^\r\n]+)$, less Tests, which a locked check verifies. The title
 // has the same class as in the schema: no carriage return and no line feed.
 var untestedForm = regexp.MustCompile(`^(?:Person|Demo: [^\r\n]+)$`)
 
-// untestedCheck reports whether check, the check of a criterion, is one that a person or a
-// demo verifies: exactly "Person", or "Demo: " and a title, see [untestedForm].
+// untestedCheck reports whether check, the check of a criterion, is one that no test
+// stands for: exactly "Person", or "Demo: " and a title, see [untestedForm].
 func untestedCheck(check any) bool {
 	text, _ := check.(string)
 	return untestedForm.MatchString(text)

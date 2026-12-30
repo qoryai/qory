@@ -1008,7 +1008,7 @@ produce software uses it as it is. This is version 1 of the format
 | `criteria` | every criterion, at least one, in the order they were written; a removed criterion stays in the list |
 | `id` | the criterion's id, unique in the document: `ac-` and a number from 1 to 9999 with no leading zero, such as `ac-3` |
 | `text` | the condition that the finished work item meets, plain text, 1 to 2000 characters |
-| `check` | who checks that the condition is met, exactly `Tests` (tests that a locked check runs), `Person` (a person) or `Demo: <title>` (a demo scenario with that title), at most 2000 characters |
+| `check` | who checks that the condition is met, exactly `Tests` (tests that a locked check runs), `Person` (what no test or demo can show: an agent checks it, and a person judges only taste or a business choice) or `Demo: <title>` (a demo scenario with that title), at most 2000 characters |
 | `removed` | present when the criterion is dropped, and only then: an object with `reason`, why it is dropped, 1 to 2000 characters |
 
 The id form `ac-` and a number from 1 to 9999 with no leading zero is the one form of every

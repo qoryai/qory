@@ -1397,14 +1397,14 @@ func TestAVerifyRunWithNoApprovedCriteriaStops(t *testing.T) {
 	}
 }
 
-// demoCriteria is a document of check-criteria whose criteria a demo or a person checks:
-// ac-1 by a demo, ac-2 by a person, and ac-3, checked by tests, removed.
+// demoCriteria is a document of check-criteria whose criteria no test checks:
+// ac-1 has the check Demo, ac-2 has Person, and ac-3, with Tests, is removed.
 const demoCriteria = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Demo: Open the page"},` +
 	`{"id":"ac-2","text":"The price reads well.","check":"Person"},{"id":"ac-3","text":"Old.","check":"Tests","removed":{"reason":"Dropped."}}]}`
 
 // TestVerifyRunsNoStepsWhenNoCriterionNeedsATest is a Verify run of a ticket: with no
 // acceptance criteria, as on the fast track, also when the ticket names a change request,
-// and with criteria that a demo or a person checks, no step runs and neither session has
+// and with criteria that no test checks, no step runs and neither session has
 // qory.step_results; with a criterion that tests check, the locked check runs as before.
 // The review reads the base of the pull-request version. With criteria, the verification
 // must list each live criterion of the approved version 3 in the launch snapshot, the
