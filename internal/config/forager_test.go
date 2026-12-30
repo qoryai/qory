@@ -471,7 +471,7 @@ func TestForagerFileRefusesTheWorkspaceSecretVariable(t *testing.T) {
 	foragerFile(t, "gateway:\n  server:\n    url: https://qory.example\n")
 	serverVariables(t, config.ServerVariables{WorkspaceSecret: "sixteen-characters-at-least"})
 	_, err := config.Load(t.TempDir(), true)
-	want := "Unset QORY_SERVER_SECRET.\n  QORY_SERVER_SECRET contains a workspace access key's secret, which servers no longer accept.\n  Then connect this machine as a node: run qory access-key enrol <server> <code>, or generate a key on the node's page in Qory Apiary and set the QORY_ variables it shows.\n  See https://github.com/qoryai/qory/blob/main/docs/run.md#the-access-key-and-the-instance."
+	want := "Unset QORY_SERVER_SECRET.\n  QORY_SERVER_SECRET contains a workspace access key's secret, which servers no longer accept.\n  Then connect this machine as a node: run qory access-key enrol <server> <code>, or generate a key on the node's page in Qory Apiary and set the QORY_ variables it shows.\n  See https://github.com/qoryai/qory/blob/main/docs/run-server.md#the-access-key-and-the-instance."
 	if err == nil || err.Error() != want {
 		t.Errorf("QORY_SERVER_SECRET: %v, want %q", err, want)
 	}
@@ -503,8 +503,8 @@ func TestForagerFileRefusesAMistake(t *testing.T) {
 		{"gateway: {server: {url: \"https://qory.example/?qak_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA\"}}\n", "Remove the secret from gateway.server.url."},
 		{"gateway: {server: {url: \"https://qory.example\", access_key_id: AK_F1XT0RE000000000}}\n", "Set gateway.server.access_key_id to ak_ and 16 lower-case Crockford base32 characters."},
 		{"gateway: {server: {url: \"https://qory.example\", access_key_id: ak_f1xt0re0000000}}\n", "Set gateway.server.access_key_id to ak_ and 16 lower-case Crockford base32 characters."},
-		{"gateway: {server: {url: \"https://qory.example\", access_key: ak_f1xt0re000000000}}\n", "Remove gateway.server.access_key and gateway.server.secret from forager.yaml.\n  gateway.server.access_key is a workspace access key, which servers no longer accept.\n  Then connect this machine as a node: run qory access-key enrol <server> <code>, or generate a key on the node's page in Qory Apiary and set the QORY_ variables it shows.\n  See https://github.com/qoryai/qory/blob/main/docs/run.md#the-access-key-and-the-instance."},
-		{"gateway: {server: {url: \"https://qory.example\", secret: qak_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA}}\n", "Remove gateway.server.access_key and gateway.server.secret from forager.yaml.\n  gateway.server.secret is a workspace access key's secret, which servers no longer accept.\n  Then connect this machine as a node: run qory access-key enrol <server> <code>, or generate a key on the node's page in Qory Apiary and set the QORY_ variables it shows.\n  See https://github.com/qoryai/qory/blob/main/docs/run.md#the-access-key-and-the-instance."},
+		{"gateway: {server: {url: \"https://qory.example\", access_key: ak_f1xt0re000000000}}\n", "Remove gateway.server.access_key and gateway.server.secret from forager.yaml.\n  gateway.server.access_key is a workspace access key, which servers no longer accept.\n  Then connect this machine as a node: run qory access-key enrol <server> <code>, or generate a key on the node's page in Qory Apiary and set the QORY_ variables it shows.\n  See https://github.com/qoryai/qory/blob/main/docs/run-server.md#the-access-key-and-the-instance."},
+		{"gateway: {server: {url: \"https://qory.example\", secret: qak_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA}}\n", "Remove gateway.server.access_key and gateway.server.secret from forager.yaml.\n  gateway.server.secret is a workspace access key's secret, which servers no longer accept.\n  Then connect this machine as a node: run qory access-key enrol <server> <code>, or generate a key on the node's page in Qory Apiary and set the QORY_ variables it shows.\n  See https://github.com/qoryai/qory/blob/main/docs/run-server.md#the-access-key-and-the-instance."},
 		{"gateway: {server: {url: \"https://qory.example\", apiary_public_key: [{alg: ed25519}]}}\n", "Add alg and public_key to gateway.server.apiary_public_key[0]."},
 		{"gateway: {server: {url: \"https://qory.example\", apiary_public_key: [{alg: ed25519, public_key: abc}]}}\n", "Set gateway.server.apiary_public_key[0].public_key to 32 bytes in base64url without padding."},
 		{"gateway: {server: {url: \"https://qory.example\", apiary_public_key: [{alg: rsa, public_key: rcFAEfgtHFbZVqpPnXPYhYNhpgYEhSXg0Ixjjcdd2Mc}]}}\n", "Set gateway.server.apiary_public_key[0].alg to ed25519."},
@@ -684,12 +684,12 @@ func TestTheForagerSchemaTakesTheTools(t *testing.T) {
 	}
 }
 
-// TestTheDocsExampleServerReads is gateway.server of the forager.yaml docs/run.md shows:
+// TestTheDocsExampleServerReads is gateway.server of the forager.yaml docs/run-settings.md shows:
 // it reads, its access key id is one, and its pin is a key the gateway verifies under
 // that is no published fixture's.
 func TestTheDocsExampleServerReads(t *testing.T) {
 	hermetic(t)
-	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "run.md"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "run-settings.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +697,7 @@ func TestTheDocsExampleServerReads(t *testing.T) {
 	doc := string(data)
 	i := strings.Index(doc, start)
 	if i < 0 {
-		t.Fatal("docs/run.md shows no forager.yaml")
+		t.Fatal("docs/run-settings.md shows no forager.yaml")
 	}
 	example, _, _ := strings.Cut(doc[i+len(start):], "```")
 	// The lines of gateway.server: "  server:" under gateway, and every line below it
@@ -716,7 +716,7 @@ func TestTheDocsExampleServerReads(t *testing.T) {
 		}
 	}
 	if len(section) == 0 {
-		t.Fatal("the forager.yaml of docs/run.md has no gateway.server")
+		t.Fatal("the forager.yaml of docs/run-settings.md has no gateway.server")
 	}
 	foragerFile(t, "apiVersion: qory.dev/v1alpha1\ngateway:\n"+strings.Join(section, ""))
 	c, err := config.Load(t.TempDir(), true)
@@ -739,7 +739,7 @@ func TestTheDocsMachineImageForagerLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, _ := strings.Cut(string(docs), "\n### The machine image\n")
+	_, section, _ := strings.Cut(string(docs), "\n## The machine image\n")
 	_, example, _ := strings.Cut(section, "```yaml\n")
 	example, _, ok := strings.Cut(example, "```\n")
 	if !ok {

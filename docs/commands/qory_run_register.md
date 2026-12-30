@@ -25,7 +25,7 @@ than the server allows.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#for-a-starter
+More: https://github.com/qoryai/qory/blob/main/docs/run-server.md#for-a-starter
 
 ```
 qory run register [flags]

@@ -13,7 +13,7 @@ The clone goes through the wall's proxy, which reads with the run's credential.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#clone-a-destination
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#clone-a-destination
 
 ```
 qory destination clone <id>... [flags]

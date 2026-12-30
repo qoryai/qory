@@ -50,7 +50,7 @@ never rotated: a new one is enrolled, and the old one revoked.
 With --print, enrol writes no key or setting on this machine and prints the key for a
 starter's settings instead, such as a CI's.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-server.md#the-access-key-and-the-instance`,
 	}
 	c.AddCommand(newAccessKeyEnrol())
 	return c
@@ -103,7 +103,7 @@ apply; the code is checked against QORY_APIARY_PUBLIC_KEY when it is set.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-server.md#enrol-with-a-code`,
 		Example: `  qory access-key enrol https://apiary.example qecn_F1XT-0RE0-0000-0000-0000-0000-00.uoES-kuj1vk0sq0qoGlmAg
   qory access-key enrol --replace https://apiary.example "$code"   # move this machine to a new key
   qory access-key enrol --print https://apiary.example "$code"   # for a starter's settings`,

@@ -39,9 +39,9 @@ gateway:
 |---|---|
 | `gateway.listen` | The address qory gateway listens on for the runs of other machines, host:port. qory run never listens on it: it starts a gateway itself on a loopback port for each run. |
 | `gateway.tls.certificate`, `gateway.tls.key` | The certificate and key the gateway serves the other machines with, files in PEM. The address speaks TLS 1.3 alone. `qory gateway` needs them, whatever address it listens on: a gateway serves other machines. |
-| `gateway.server`, `gateway.egress`, `gateway.egress.paths`, `gateway.credentials`, `gateway.tools`, `gateway.integrations` | As for `qory run`: see [forager.yaml](run.md#forageryaml). |
-| `gateway.run_limits` | The limits of each run the gateway serves: see [Limits of each run](run.md#limits-of-each-run). |
-| `gateway.stack_hosts` | The hosts each run's stack proxy reaches: see [Hosts of the stack proxy](run.md#hosts-of-the-stack-proxy). |
+| `gateway.server`, `gateway.egress`, `gateway.egress.paths`, `gateway.credentials`, `gateway.tools`, `gateway.integrations` | As for `qory run`: see [forager.yaml](run-settings.md#forageryaml). |
+| `gateway.run_limits` | The limits of each run the gateway serves: see [Limits of each run](run-settings.md#limits-of-each-run). |
+| `gateway.stack_hosts` | The hosts each run's stack proxy reaches: see [Hosts of the stack proxy](run-settings.md#hosts-of-the-stack-proxy). |
 | `gateway.lock_memory` | On Linux, `true` keeps the gateway's memory out of swap: see [Keep the gateway's memory out of swap](run.md#keep-the-gateways-memory-out-of-swap). |
 
 A path in `gateway.tls` is relative to the directory of `forager.yaml`, unless it is
@@ -91,14 +91,14 @@ of the node's policy, and allow it in the run's policy; …`. The run's record h
 A machine whose runs go through this gateway names no gateway: each run brings a run key,
 which its starter got from Qory Apiary and which names this gateway. Such a machine reaches
 the gateway over https alone, so a gateway that serves them has `gateway.tls`. See
-[Through a separate gateway](run.md#through-a-separate-gateway). If nobody watches the
+[Through a separate gateway](run-gateway.md#through-a-separate-gateway). If nobody watches the
 runs on those machines, run them with a wall: see [When to run without a
 wall](run.md#when-to-run-without-a-wall).
 
 For a starter or a machine with a separate access key that reaches Qory Apiary only through it, the
 gateway passes on enrolment, the server's configuration, registrations and outcomes,
 unchanged, and nothing else. They set `gateway.server.via`: see [A machine with a separate access
-key, behind a gateway](run.md#a-machine-with-a-separate-access-key-behind-a-gateway).
+key, behind a gateway](run-gateway.md#a-machine-with-a-separate-access-key-behind-a-gateway).
 
 ## The access key
 
@@ -107,7 +107,7 @@ The gateway is the node toward Qory Apiary, with this machine's access key, as t
 gateway's page in Qory Apiary, with `qory access-key enrol` on the gateway's machine. The
 secret is read from `--access-key-secret-fd`, else `QORY_ACCESS_KEY_SECRET`, else the file
 `access-key-secret` beside `forager.yaml`: see
-[The access key and the instance](run.md#the-access-key-and-the-instance).
+[The access key and the instance](run-server.md#the-access-key-and-the-instance).
 
 ### Enrol from the code file of Qory Apiary
 

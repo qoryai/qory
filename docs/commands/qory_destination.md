@@ -9,7 +9,7 @@ the run's inputs list.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#clone-a-destination
+More: https://github.com/qoryai/qory/blob/main/docs/run-work-item.md#clone-a-destination
 
 ### Options
 

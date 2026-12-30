@@ -5496,7 +5496,7 @@ events remain, or the server said stop.
 
 --verbose adds nothing here.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md#resending-a-runs-record`,
+More: https://github.com/qoryai/qory/blob/main/docs/run-record.md#resending-a-runs-record`,
 		Example: `  qory run resend "$run_id"             # the last step of a job
   qory run resend "$run_id" --wait 10m  # keep trying for ten minutes`,
 		Args: cobra.ExactArgs(1),

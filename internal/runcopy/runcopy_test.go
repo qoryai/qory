@@ -6589,7 +6589,7 @@ func TestARepositoryInAnIgnoredFolderOfASubmodule(t *testing.T) {
 	}
 }
 
-// TestABareRepositoryWithNoHeadUnderThePersonsRules is the gap that docs/run.md names: a bare
+// TestABareRepositoryWithNoHeadUnderThePersonsRules is the gap that docs/run-push.md names: a bare
 // repository in vendor/, which the person's .gitignore covers, where the agent commits and renames
 // HEAD. The session finds no git folder there, and the copy does not stay.
 func TestABareRepositoryWithNoHeadUnderThePersonsRules(t *testing.T) {
@@ -6606,7 +6606,7 @@ func TestABareRepositoryWithNoHeadUnderThePersonsRules(t *testing.T) {
 	}
 	printed := sessionOutput(t, d, repos, out)
 	if left := d.Left(repos); left.Any() {
-		t.Errorf("Left = %+v; if the session now finds this commit, update docs/run.md:\n%s", left, printed)
+		t.Errorf("Left = %+v; if the session now finds this commit, update docs/run-push.md:\n%s", left, printed)
 	}
 }
 

@@ -41,6 +41,8 @@ More: [qory update](docs/commands/qory_update.md).
 
 ## Try it
 
+You need Claude Code, signed in.
+
 ```sh
 mkdir hello && cd hello
 qory setup example       # a stack with two modules

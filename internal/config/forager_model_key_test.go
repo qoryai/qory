@@ -181,16 +181,21 @@ func gatewayBlock(block, key string) string {
 	return strings.Join(section, "")
 }
 
-// TestTheDocsModelKeysAndRunLimitsRead is every forager.yaml of docs/run.md and
-// docs/gateway.md: its gateway.credentials reads, each credential passes Forager's
+// TestTheDocsModelKeysAndRunLimitsRead is every forager.yaml of docs/run.md, the
+// docs/run-*.md pages and docs/gateway.md: its gateway.credentials reads, each credential passes Forager's
 // check of a definition, and none but a model key sets a variable Claude Code reads its
 // key from; at least one is a model key. Its gateway.run_limits reads, with
 // the defaults the docs give: 256, 50 and 200.
 func TestTheDocsModelKeysAndRunLimitsRead(t *testing.T) {
 	hermetic(t)
 	var keys, limits int
-	for _, name := range []string{"run.md", "gateway.md"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "docs", name))
+	pages, err := filepath.Glob(filepath.Join("..", "..", "docs", "run*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range append(pages, filepath.Join("..", "..", "docs", "gateway.md")) {
+		name := filepath.Base(page)
+		data, err := os.ReadFile(page)
 		if err != nil {
 			t.Fatal(err)
 		}

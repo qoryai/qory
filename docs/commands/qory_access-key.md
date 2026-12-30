@@ -15,7 +15,7 @@ never rotated: a new one is enrolled, and the old one revoked.
 With --print, enrol writes no key or setting on this machine and prints the key for a
 starter's settings instead, such as a CI's.
 
-More: https://github.com/qoryai/qory/blob/main/docs/run.md
+More: https://github.com/qoryai/qory/blob/main/docs/run-server.md#the-access-key-and-the-instance
 
 ### Options
 
