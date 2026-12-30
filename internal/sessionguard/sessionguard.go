@@ -22,8 +22,9 @@ type Rules struct {
 	// it may not, over Commands. A * in a form is any text.
 	Commands []string `json:"commands"`
 	Denied   []string `json:"denied,omitempty"`
-	// Read are the folders whose files the session may read, and Excluded the names of the
-	// files that it may not, each a pattern of [path.Match].
+	// Read are the folders whose files the session may read, and the files that it may read
+	// alone, which [Rules.View] shows none of, since they are no images. Excluded are the names
+	// of the files that it may not read, each a pattern of [path.Match].
 	Read     []string `json:"read"`
 	Excluded []string `json:"excluded,omitempty"`
 	// Write are the folders whose files the session may write, but in no git folder, and

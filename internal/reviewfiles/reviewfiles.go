@@ -4,8 +4,8 @@
 // tools: read_file, list_directory and search_in_files. Every path is absolute, inside one
 // of the folders: a relative path, a path outside them, a .. that leaves its folder and a
 // link that points out of it each return a tool error, and so does a file whose name the
-// server leaves out. No tool writes, and each sets readOnlyHint, so a runtime that approves
-// no call still runs it.
+// server leaves out. A file can be served alone, without the folder that it is in. No tool
+// writes, and each sets readOnlyHint, so a runtime that approves no call still runs it.
 package reviewfiles
 
 import (
@@ -67,16 +67,22 @@ const (
 
 // Serve serves the tools on folders until in ends, reading requests from in and writing
 // responses to out. A folder that is not there yet, such as the one that artifact pull
-// makes, is one with no file until it is. exclude are the names of the files that no tool
-// reads, each a pattern of [path.Match]. It returns nil at the end of in, and an error when
-// a folder is no absolute path, when a message is not JSON, or when a write to out fails.
+// makes, is one with no file until it is. One of folders that is a regular file when Serve
+// starts is served alone: no other file of its folder is, and no link at its path is
+// followed. exclude are the names of the files that no tool reads, each a pattern of
+// [path.Match]. It returns nil at the end of in, and an error when a folder is no absolute
+// path, when a message is not JSON, or when a write to out fails.
 func Serve(folders, exclude []string, in io.Reader, out io.Writer) error {
 	s := &server{exclude: exclude}
 	for _, dir := range folders {
 		if !filepath.IsAbs(dir) {
 			return fmt.Errorf("Give qory review-files absolute folders.\n%s is relative.", strconv.Quote(dir))
 		}
-		s.folders = append(s.folders, filepath.Clean(dir))
+		dir = filepath.Clean(dir)
+		s.folders = append(s.folders, dir)
+		if info, err := os.Lstat(dir); err == nil && info.Mode().IsRegular() {
+			s.alone = append(s.alone, dir)
+		}
 	}
 	// A folder inside another one is served by that one, so a search reads no file twice.
 	all := s.folders
@@ -97,8 +103,8 @@ func Serve(folders, exclude []string, in io.Reader, out io.Writer) error {
 }
 
 // server is the state of one connection: the folders it serves, clean, none inside another,
-// and the names it leaves out.
-type server struct{ folders, exclude []string }
+// those of them that are files served alone, and the names it leaves out.
+type server struct{ folders, alone, exclude []string }
 
 // tools is the server's tools, each with readOnlyHint.
 func tools() []mcpserver.Tool {
@@ -113,16 +119,18 @@ func tools() []mcpserver.Tool {
 		{
 			Name: ReadFile,
 			Description: fmt.Sprintf("Read a text file, each line with its number and a tab before it. "+
-				"start_line and end_line select lines, from 1. A file over %d bytes is not read, and one read returns at most %d bytes.",
+				"start_line and end_line select lines, from 1, and start_character is where the read starts in start_line. "+
+				"A file over %d bytes is not read, and one read returns at most %d bytes. The last line of a read that is cut has the arguments that read on.",
 				MaxFileBytes, MaxTextBytes),
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"path"},
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"path":       text("The file's absolute path."),
-					"start_line": line("The first line to read, from 1."),
-					"end_line":   line("The last line to read."),
+					"path":            text("The file's absolute path."),
+					"start_line":      line("The first line to read, from 1."),
+					"start_character": line("The first character to read of start_line, from 1; the lines after it are read whole."),
+					"end_line":        line("The last line to read."),
 				},
 			},
 			Annotations: readOnly,
@@ -143,7 +151,8 @@ func tools() []mcpserver.Tool {
 		{
 			Name: SearchInFiles,
 			Description: fmt.Sprintf("Search text files for a pattern, an RE2 regular expression; a pattern "+
-				"that is no valid expression is searched as literal text. Returns path:line:text, at most %d lines and %d bytes.", MaxMatches, MaxTextBytes),
+				"that is no valid expression is searched as literal text. Returns path:line:text, at most %d lines and %d bytes. "+
+				"A text that ends with … is cut at %d characters: read_file reads the whole line.", MaxMatches, MaxTextBytes, MaxMatchText),
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"required":             []string{"pattern"},
@@ -191,14 +200,15 @@ func (s *server) call(_ context.Context, _ *mcpserver.Client, params json.RawMes
 	switch p.Name {
 	case ReadFile:
 		var a struct {
-			Path      string `json:"path"`
-			StartLine *int   `json:"start_line"`
-			EndLine   *int   `json:"end_line"`
+			Path           string `json:"path"`
+			StartLine      *int   `json:"start_line"`
+			StartCharacter *int   `json:"start_character"`
+			EndLine        *int   `json:"end_line"`
 		}
 		if e := args(&a); e != nil {
 			return nil, e
 		}
-		text, err = s.readFile(a.Path, a.StartLine, a.EndLine)
+		text, err = s.readFile(a.Path, a.StartLine, a.StartCharacter, a.EndLine)
 	case ListDirectory:
 		var a struct {
 			Path string `json:"path"`
@@ -233,10 +243,34 @@ func pathError(fix, rel, what string) error {
 }
 
 // file is a path that a call names: root, the opened folder that it is in, which the caller
-// closes; dir, that folder's path; and rel, the path below it, "." for the folder itself.
+// closes; dir, that folder's path; and rel, the path below it, "." for the folder itself. For
+// a file that is served alone, root is the folder that it is in, and alone is true.
 type file struct {
 	root     *os.Root
 	dir, rel string
+	alone    bool
+}
+
+// open opens the file at rel below f.root. For a file that is served alone, it returns an
+// error when a link was at the path: the check follows the open, so the file that it passes
+// is the one that is read.
+func (f file) open(rel string) (*os.File, error) {
+	r, err := f.root.Open(rel)
+	if err != nil || !f.alone {
+		return r, err
+	}
+	opened, err := r.Stat()
+	if err == nil {
+		var at fs.FileInfo
+		if at, err = f.root.Lstat(rel); err == nil && !os.SameFile(opened, at) {
+			err = errors.New("a link is at the path")
+		}
+	}
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
 }
 
 // resolve is the file of the path p. It returns an error for a relative path, a path outside
@@ -252,11 +286,16 @@ func (s *server) resolve(p string) (file, error) {
 		return file{}, pathError(fix, p, "is relative")
 	}
 	clean := filepath.Clean(p)
-	i := slices.IndexFunc(s.folders, func(dir string) bool { return clean == dir || sessionguard.Within(dir, clean) })
+	i := slices.IndexFunc(s.folders, func(dir string) bool {
+		return clean == dir || !slices.Contains(s.alone, dir) && sessionguard.Within(dir, clean)
+	})
 	if i < 0 {
 		return file{}, pathError(fix, p, outside)
 	}
-	f := file{dir: s.folders[i]}
+	f := file{dir: s.folders[i], alone: slices.Contains(s.alone, s.folders[i])}
+	if f.alone {
+		f.dir = filepath.Dir(f.dir)
+	}
 	rel, err := filepath.Rel(f.dir, clean)
 	if err != nil {
 		return file{}, pathError(fix, p, outside)
@@ -311,7 +350,7 @@ func readText(p string, f file) ([]byte, error) {
 		return nil, pathError(fmt.Sprintf("Read a file of at most %d bytes.", MaxFileBytes), p,
 			fmt.Sprintf("has %d bytes", info.Size()))
 	}
-	r, err := f.root.Open(f.rel)
+	r, err := f.open(f.rel)
 	if err != nil {
 		return nil, openError(p, err)
 	}
@@ -329,8 +368,9 @@ func readText(p string, f file) ([]byte, error) {
 	return data, nil
 }
 
-// readFile is read_file: the lines from start to end, each with its number and a tab.
-func (s *server) readFile(p string, start, end *int) (string, error) {
+// readFile is read_file: the lines from start to end, each with its number and a tab, the
+// first one from its character from on.
+func (s *server) readFile(p string, start, from, end *int) (string, error) {
 	if p == "" {
 		return "", errors.New("Give read_file a path.")
 	}
@@ -343,6 +383,13 @@ func (s *server) readFile(p string, start, end *int) (string, error) {
 	}
 	if first < 1 || (end != nil && last < first) {
 		return "", fmt.Errorf("Give start_line from 1, and end_line from start_line on.\nstart_line is %d and end_line is %d.", first, last)
+	}
+	character := 1
+	if from != nil {
+		character = *from
+	}
+	if character < 1 {
+		return "", fmt.Errorf("Give start_character from 1.\nstart_character is %d.", character)
 	}
 	f, err := s.resolve(p)
 	if err != nil {
@@ -363,6 +410,14 @@ func (s *server) readFile(p string, start, end *int) (string, error) {
 	if end == nil || last > len(lines) {
 		last = len(lines)
 	}
+	if character > 1 {
+		line := strings.TrimSuffix(lines[first-1], "\n")
+		at := characterAt(line, character)
+		if at == len(line) {
+			return fmt.Sprintf("[line %d of %s has %d characters]", first, p, utf8.RuneCountInString(line)), nil
+		}
+		lines[first-1] = lines[first-1][at:]
+	}
 	rows := make([]string, 0, last-first+1)
 	size := 0
 	for n := first; n <= last; n++ {
@@ -378,17 +433,20 @@ func (s *server) readFile(p string, start, end *int) (string, error) {
 	note := func(n int) string {
 		return fmt.Sprintf("[cut at %d bytes: read on with start_line %d]\n", MaxTextBytes, n)
 	}
-	// One line can be longer than the room, and no read returns the rest of it.
-	cutLine := func(n int) string {
-		return fmt.Sprintf("[line %d is cut at %d bytes: read on with start_line %d]\n", n, MaxTextBytes, n+1)
+	// One line can be longer than the room: the next read starts inside it.
+	cutLine := func(n, character int) string {
+		return fmt.Sprintf("[line %d is cut at %d bytes: read on with start_line %d and start_character %d]\n", n, MaxTextBytes, n, character)
 	}
-	room := MaxTextBytes - len(cutLine(math.MaxInt64-1))
+	room := MaxTextBytes - len(cutLine(math.MaxInt64, MaxFileBytes))
 	var b strings.Builder
 	for i, row := range rows {
 		n := first + i
 		if b.Len()+len(row) > room {
 			if b.Len() == 0 {
-				b.WriteString(cutBytes(row, room-1) + "\n" + cutLine(n))
+				// The number of the line and its tab are characters of the row alone.
+				part := cutBytes(row, room-1)
+				read := utf8.RuneCountInString(part) - len(strconv.Itoa(n)+"\t")
+				b.WriteString(part + "\n" + cutLine(n, character+read))
 				break
 			}
 			b.WriteString(note(n))
@@ -414,7 +472,7 @@ func (s *server) listDirectory(p string) (string, error) {
 	if err != nil {
 		return "", openError(p, err)
 	}
-	if !info.IsDir() {
+	if f.alone || !info.IsDir() {
 		return "", pathError("List a folder: read_file reads a file.", p, "is no folder")
 	}
 	entries, err := fs.ReadDir(f.root.FS(), f.rel)
@@ -531,7 +589,7 @@ func (s *server) search(b *strings.Builder, matches *int, skipped *[]string, f f
 		if !d.Type().IsRegular() || !takes(p) || sessionguard.Excludes(s.exclude, p) {
 			return nil
 		}
-		r, err := files.Open(p)
+		r, err := f.open(filepath.FromSlash(p))
 		if err != nil {
 			return skip("cannot be read")
 		}
@@ -576,6 +634,17 @@ func cutBytes(text string, limit int) string {
 		limit--
 	}
 	return text[:limit]
+}
+
+// characterAt is where the character n of line starts, from 1, or the length of line when it
+// has fewer characters.
+func characterAt(line string, n int) int {
+	for i := range line {
+		if n--; n == 0 {
+			return i
+		}
+	}
+	return len(line)
 }
 
 // firstLine is text up to its first line break.

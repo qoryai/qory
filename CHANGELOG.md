@@ -3462,6 +3462,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A review session on Codex reads its `inputs.json` and `outputs.json`, the start artifacts, the
+  notes of the enrich hooks and the records of the start hooks. Before, qory refused these files,
+  so the reviewers wrote no report and the run ended `harness_invalid`.
+- A limited session on Codex can read a line of more than 24 KB to its end, such as a long
+  `inputs.json`: `read_file` takes `start_character`. Before, the rest of the line was unreadable.
 - A fetch of a harness starts no maintenance of git in the background, which could run on
   after qory ended.
 - When a hook or a git session of a walled run is stopped while Docker still makes its container,

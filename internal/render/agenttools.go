@@ -68,9 +68,9 @@ type CommandGuard interface {
 	ReviewArgs() []string
 	// ReviewSettings returns settings, the settings of the harness as one JSON object,
 	// as the JSON of the settings of a review session at p: its main agent may run only
-	// the commands of a review, read only p.Read, edit only p.Write and never p.NoEdit,
-	// and the runtime denies, with no prompt, every other command and edit. Every other
-	// key of settings stays as it is. shown is the settings file as an error shows it,
+	// the commands of a review, read only p.Read and p.ReadFiles, edit only p.Write and never
+	// p.NoEdit, and the runtime denies, with no prompt, every other command and edit. Every
+	// other key of settings stays as it is. shown is the settings file as an error shows it,
 	// "" for none. The error starts with the fix.
 	ReviewSettings(settings map[string]any, shown string, p ReviewPlaces) ([]byte, error)
 }
@@ -80,8 +80,10 @@ type CommandGuard interface {
 type ReviewPlaces struct {
 	// Home is the harness's home.
 	Home string
-	// Read are the folders that the session reads, in this order.
-	Read []string
+	// Read are the folders that the session reads, in this order, and ReadFiles the files
+	// that it reads alone. The rules of every runtime come from these two. Codex refuses any
+	// other file; Claude Code also reads the folder of its --add-dir.
+	Read, ReadFiles []string
 	// Write is the one folder that the session writes, one of Read.
 	Write string
 	// NoEdit are the folders that the session must never edit, such as the copy that it

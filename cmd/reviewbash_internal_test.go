@@ -14,7 +14,42 @@ import (
 )
 
 // reviewDirs are the folders of the review join in these tests, for Claude Code.
-var reviewDirs = reviewFolders{inputs: "/runs/in-1/review-session", reports: "/runs/in-1/review-reports-2", guard: render.Guard{Review: claudeGuard()}}
+var reviewDirs = func() reviewFolders {
+	files, read := reviewInputs("/runs/in-1")
+	return reviewFolders{inputs: "/runs/in-1/review-session", reports: "/runs/in-1/review-reports-2", read: read, files: files, guard: render.Guard{Review: claudeGuard()}}
+}()
+
+// TestBothRuntimesReadTheSameInAReview: the Read rules of a review on Claude Code are the
+// folders and the files that a review on Codex reads, except the folder of Codex's skills.
+func TestBothRuntimesReadTheSameInAReview(t *testing.T) {
+	data, err := reviewRules(map[string]any{}, "", "/work", "/h", reviewDirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct{ Permissions struct{ Allow []string } }
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	var claude []string
+	for _, rule := range settings.Permissions.Allow {
+		if p, ok := strings.CutPrefix(rule, "Read(/"); ok {
+			claude = append(claude, strings.TrimSuffix(strings.TrimSuffix(p, ")"), "/**"))
+		}
+	}
+	guard, err := homeGuardOf("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := reviewDirs
+	dirs.guard = render.Guard{Home: guard}
+	rules, err := guardRules("/work", t.TempDir(), dirs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codex := rules.Read[:len(rules.Read)-1]; !slices.Equal(claude, codex) || !slices.Contains(codex, "/runs/in-1/inputs.json") {
+		t.Errorf("Claude Code reads %q, and Codex %q", claude, codex)
+	}
+}
 
 // claudeGuard is the review step of Claude Code.
 func claudeGuard() render.CommandGuard {
@@ -309,12 +344,18 @@ func TestReviewJoinSettingsHaveExactlyTheReviewAllowList(t *testing.T) {
 		"Read(//runs/in-1/review-copy-2/commit/**)",
 		"Read(//runs/in-1/review-session/**)",
 		"Read(//runs/in-1/review-reports-2/**)",
+		"Read(//runs/in-1/start-artifacts/**)",
+		"Read(//runs/in-1/hook-notes/**)",
+		"Read(//runs/in-1/start-hooks/**)",
+		"Read(//runs/in-1/inputs.json)",
+		"Read(//runs/in-1/outputs.json)",
 		"Edit(//runs/in-1/review-reports-2/**)",
 	}
 	if !slices.Equal(p.Allow, wantAllow) {
 		t.Errorf("allow %q, want %q", p.Allow, wantAllow)
 	}
-	wantDirs := []string{tempStoreDir, "/runs/in-1/review-copy-2/commit", "/runs/in-1/review-session", "/runs/in-1/review-reports-2"}
+	wantDirs := []string{tempStoreDir, "/runs/in-1/review-copy-2/commit", "/runs/in-1/review-session", "/runs/in-1/review-reports-2",
+		"/runs/in-1/start-artifacts", "/runs/in-1/hook-notes", "/runs/in-1/start-hooks"}
 	if !slices.Equal(p.Dirs, wantDirs) {
 		t.Errorf("additionalDirectories %q, want %q", p.Dirs, wantDirs)
 	}
@@ -325,7 +366,8 @@ func TestReviewJoinSettingsHaveExactlyTheReviewAllowList(t *testing.T) {
 			}
 		}
 	}
-	if p.DefaultMode != "dontAsk" || !slices.Equal(p.Deny, []string{"NotebookEdit", "Edit(//runs/in-1/review-copy-2/commit/**)", "Edit(//workspace/**)"}) {
+	if p.DefaultMode != "dontAsk" || !slices.Equal(p.Deny, []string{"NotebookEdit", "Edit(//runs/in-1/review-copy-2/commit/**)", "Edit(//workspace/**)",
+		"Edit(//runs/in-1/start-artifacts/**)", "Edit(//runs/in-1/hook-notes/**)", "Edit(//runs/in-1/start-hooks/**)"}) {
 		t.Errorf("defaultMode %q, deny %q", p.DefaultMode, p.Deny)
 	}
 	if slices.Contains(p.Dirs, destinationsDir) {

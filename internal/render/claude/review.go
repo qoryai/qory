@@ -67,9 +67,11 @@ func pathRule(tool, dir string) string {
 //   - permissions.deny: NotebookEdit, and an Edit rule for each folder of p.NoEdit. A
 //     deny wins over any allow that the composed settings contain.
 //   - permissions.allow: [reviewCommands] of p.Home, a Read rule for each folder of
-//     p.Read, and an Edit rule for p.Write alone. An Edit rule covers the Write tool too.
+//     p.Read and each file of p.ReadFiles, and an Edit rule for p.Write alone. An Edit rule
+//     covers the Write tool too.
 //   - permissions.additionalDirectories: p.Read, so that the session can read them under
-//     permissions.blockReadsOutsideWorkingDirectories, which a composed module can set.
+//     permissions.blockReadsOutsideWorkingDirectories, which a composed module can set. It
+//     takes no file, and the --add-dir of [claude.HeadlessArgs] has the folder of p.ReadFiles.
 //   - permissions.defaultMode: dontAsk, which denies a command or an edit that no rule
 //     allows, without a prompt.
 //   - disableSkillShellExecution: true, also over a false in settings. Claude Code
@@ -82,14 +84,14 @@ func pathRule(tool, dir string) string {
 //     mode of the session runs a tool that no rule allows.
 //
 // Each key is set over the value that settings has. A home with a * stops it, because a
-// rule reads the * as any text. An empty p.Write or folder of p.Read stops it, because its
-// rule would cover every file. A permissions that is no object, and an allow, a deny or an
-// additionalDirectories that is no array, stop it.
+// rule reads the * as any text. An empty p.Write, folder of p.Read or file of
+// p.ReadFiles stops it, because its rule would cover every file. A permissions that is no
+// object, and an allow, a deny or an additionalDirectories that is no array, stop it.
 func (claude) ReviewSettings(settings map[string]any, shown string, p render.ReviewPlaces) ([]byte, error) {
 	if strings.Contains(p.Home, "*") {
 		return nil, fmt.Errorf("remove the * from the harness's home %s: a Bash rule reads it as any text, so the run does not start", p.Home)
 	}
-	if p.Write == "" || slices.Contains(p.Read, "") {
+	if p.Write == "" || slices.Contains(p.Read, "") || slices.Contains(p.ReadFiles, "") {
 		return nil, errors.New("give each review folder a path: an empty one would cover every file, so the run does not start")
 	}
 	deny := []string{"NotebookEdit"}
@@ -101,6 +103,9 @@ func (claude) ReviewSettings(settings map[string]any, shown string, p render.Rev
 	allow := reviewCommands(p.Home)
 	for _, dir := range p.Read {
 		allow = append(allow, pathRule("Read", dir))
+	}
+	for _, file := range p.ReadFiles {
+		allow = append(allow, "Read(/"+ruleGlob.Replace(file)+")")
 	}
 	allow = append(allow, pathRule("Edit", p.Write))
 	settings["disableSkillShellExecution"] = true
