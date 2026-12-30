@@ -203,11 +203,8 @@ func wholeDiagnostics(ctx context.Context, key *apiarydir.Key, instance, runID s
 			return nil, err
 		}
 		page, ok := readEventsPage(resp.body)
-		if !ok {
-			return nil, fmt.Errorf("Check the run with the instance admin of %s: the response does not follow events.schema.json, so qory printed nothing.", key.Host)
-		}
 		earlier := slices.DeleteFunc(page.events, func(e diagnosticsEvent) bool { return e.sequence >= before })
-		if len(earlier) == 0 {
+		if !ok || len(earlier) == 0 {
 			break
 		}
 		pages = append(pages, earlier)

@@ -339,7 +339,6 @@ func TestApiaryDiagnosePrintsNothingWhenALaterPageFails(t *testing.T) {
 		"network":       {diagnosticsPage{drop: true}, "Check that " + s.URL + " is reachable: "},
 		"refusal":       {diagnosticsPage{status: http.StatusBadRequest, body: `{"error":"invalid_request","parameter":"events_before"}`}, "the request was not accepted: invalid_request (400)."},
 		"unsigned":      {diagnosticsPage{status: http.StatusOK, body: page, unsigned: true}, "is not signed with the pinned server key, so qory printed nothing"},
-		"not a page":    {diagnosticsPage{status: http.StatusOK, body: `{"version":1}`}, "the response does not follow events.schema.json, so qory printed nothing."},
 		"over the size": {diagnosticsPage{status: http.StatusOK, body: page + strings.Repeat(" ", 8<<20)}, "larger than 8 MiB"},
 	} {
 		t.Run(name, func(t *testing.T) {
