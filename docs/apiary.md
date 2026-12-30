@@ -200,14 +200,23 @@ of `--before` for the next page, and `null` on the last page.
 A run number is per workspace, so it does not identify a run. qory stops with an error,
 before it sends anything, for a run number and for any other value that is not a run id.
 It sends the run id as you typed it, `GET <server>/v1/runs/<run id>/diagnostics`, signed
-with the key, and waits at most 10 seconds. The document goes to stdout exactly as Qory
-Apiary sent it, followed by a line ending when it has none. Nothing else goes to stdout,
-so a pipe or a file receives JSON alone. Errors go to stderr.
+with the key, and waits at most 10 seconds for each answer. The document goes to stdout
+as Qory Apiary sent it, followed by a line ending when it has none. Nothing else goes to
+stdout, so a pipe or a file receives JSON alone. Errors go to stderr.
+
+One answer of Qory Apiary has at most 5,000 events and 8 MiB. For a longer run, qory
+requests the earlier events page by page (`events_before=<sequence>`) and puts them in
+front of the events of the first answer, so the printed document can have more than 5,000
+events and 8 MiB. The events and the rest of the document stay as Qory Apiary sent them;
+only `events_omitted` changes, to the number of earlier events still left out. It is 0
+when the document has every event, and above 0 when Qory Apiary returns no earlier ones,
+as a version without `events_before` does. When a request for a page fails, qory prints
+the error and no document.
 
 The document follows the diagnostics contract, `contracts/diagnostics/v1` in
 [qoryai/integrations](https://github.com/qoryai/integrations). It contains the run, its
 queue entry, each dispatch, the preparation of the machine with the step that stopped it,
-the last events and the end of the run's log. The document contains the run's `rn_` id
+its events and the end of the run's log. The document contains the run's `rn_` id
 and not its number.
 
 `outputs` lists the outputs that the run stored, oldest first. Each entry contains the
