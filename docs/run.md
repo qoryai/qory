@@ -10455,7 +10455,7 @@ The container starts as root, and needs:
 | `forager.yaml` | `qory`'s machine settings, the whole file: see [forager.yaml](#forageryaml) |
 | `gateway-ca.pem` | Optional: the certificate of the gateway or of its authority, in PEM, when no public authority signed it. It is added to the system's list |
 | `run-code-lines` | Optional: the lines `registry`, `apiary` and `runtimes` of [the run code's file](#the-run-key-from-a-run-code) |
-| `daemon.json` | Optional: Docker's settings, such as `default-address-pools` and `runtimes`. `proxies` is replaced |
+| `daemon.json` | Optional: Docker's settings, such as `default-address-pools` and `runtimes`. `proxies` is replaced. With a `cgroup-parent`, the start sets [no memory limit](#the-machines-cpus-and-memory) |
 
 A `forager.yaml` for this image, for a pool whose registry is `registry.example`:
 
@@ -10491,10 +10491,38 @@ wall:
   without them. The user `qory` of the image has the uid and the gid 1001.
 - `engine_proxy_file`: the start writes this file, with the password of Docker's proxy.
 
+#### The machine's CPUs and memory
+
+Set the CPU and memory limits on the container. The start reads them from the container's
+control group, version 2, and applies them to the agent:
+
+- **CPUs.** The start gives the container's CPU limit to `qory run` as `--cpus`, rounded
+  down to two decimals: 4 or 3.5, for example. If `forager.yaml` sets `wall.cpus`, that
+  value applies instead. The agent gets no CPU limit from the start when the container has
+  none, when its limit is not below the host's number of CPUs, when `docker info` reports
+  no CPU quotas, or when processes are in the container's control group itself.
+- **Memory.** The containers of the machine's Docker, the agent's included, together get the
+  container's memory limit less a reserve for `qory` and Docker. The reserve is one eighth
+  of the limit, and at least 512 MiB: 1 GiB of 8 GiB. When the agent's commands use more,
+  the kernel ends a process in one of these containers, and `qory run` continues. The start
+  sets this limit on the control group `/docker` before Docker starts.
+
+The start sets no memory limit in these cases, and a command that uses all of the memory can
+then end the whole run:
+
+- The container has no memory limit, or one under 2 GiB.
+- The container cannot write to its control group.
+- `daemon.json` has a `cgroup-parent`. That value stays: set a limit on that group yourself.
+- Setting the limit failed. The container's log then has a line about it.
+
+#### The machine's log and exit status
+
 The container's log has a line for each stage of the start, `qory run`'s status lines, and
 a line `qory-machine-usage` with memory and disk use, at the start and when a figure
-changed. The agent's output is not in it: `/var/lib/qory-machine/qory-run.log` has that,
-and `dockerd.log` beside it has Docker's log.
+changed. `mem_available_min_mib` in it is the least memory that was available, counted
+against the lower of the container's limit and the limit of Docker's containers. The
+agent's output is not in the container's log: `/var/lib/qory-machine/qory-run.log` has
+that, and `dockerd.log` beside it has Docker's log.
 
 | Exit status | Meaning |
 |---|---|
