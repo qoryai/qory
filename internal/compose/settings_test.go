@@ -264,16 +264,18 @@ func TestTheWalledNodeIsThePrebuilds(t *testing.T) {
 }
 
 // TestComposeLooksForNodeOnlyForQoryNode is a run with no wall and no node on the PATH: a
-// fragment with $QORY_NODE stops the compose with the error of the search, and one
-// without composes.
+// fragment with $QORY_NODE stops the compose with the fix and the error of the search, and
+// one without composes.
 func TestComposeLooksForNodeOnlyForQoryNode(t *testing.T) {
+	const noNode = "Install Node, and put `node` on your `PATH`. The harness's hooks run on it.\n" +
+		`  exec: "node": executable file not found in $PATH`
 	t.Setenv("PATH", t.TempDir())
 	if _, err := composeTree(t, map[string]string{
 		stack.FileName: twoModules,
 		"modules/a/settings/claude/settings.json": nodeFragment,
 		"modules/b/": "",
-	}); !errors.Is(err, exec.ErrNotFound) {
-		t.Errorf("the compose returned %v, want node not found", err)
+	}); !errors.Is(err, exec.ErrNotFound) || err.Error() != noNode {
+		t.Errorf("the compose returned %v, want %s", err, noNode)
 	}
 	res, err := composeTree(t, map[string]string{
 		stack.FileName: twoModules,

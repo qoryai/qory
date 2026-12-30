@@ -508,8 +508,8 @@ func TestUnpushedWorkInASecondRepository(t *testing.T) {
 	f.other(takenRun, otherRun)
 	fails := func(want string) {
 		t.Helper()
-		if text, failed := f.take(); !failed || text != want {
-			t.Fatalf("failed is %v: %s\nwant %s", failed, text, want)
+		if text, failed := f.take(); !failed || text != want+stillYours {
+			t.Fatalf("failed is %v: %s\nwant %s", failed, text, want+stillYours)
 		}
 	}
 	fails(inWeb + "Commit or stash your changes, then take it again: web.txt.")
@@ -537,7 +537,7 @@ func TestARequiredFilterInASecondRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.other(takenRun, otherRun)
-	want := inWeb + "Fix this in your checkout, then take it again:\n  the configuration of this checkout alone has the filter git-crypt"
+	want := inWeb + "Fix this in your checkout, then take it again:\n  the configuration of this checkout alone has the filter git-crypt" + stillYours
 	if text, failed := f.take(); !failed || text != want {
 		t.Errorf("failed is %v: %s\nwant %s", failed, text, want)
 	}
@@ -653,7 +653,7 @@ func TestAFolderInTheWay(t *testing.T) {
 	f.takes(1, "build")
 	f.open("claude-code")
 	text, failed := f.take()
-	if want := "Move .qory/change-requests away, then take it again: qory clones change requests there."; !failed || text != want {
+	if want := "Move .qory/change-requests away, then take it again: qory clones change requests there." + stillYours; !failed || text != want {
 		t.Fatalf("failed is %v: %s", failed, text)
 	}
 	wantFile(t, mine, "mine\n")

@@ -164,21 +164,22 @@ func missingPrograms() error {
 // startSession prepares the session of s as a job, and returns its text when it ends soon, or
 // how to ask for it.
 func (m *memberServer) startSession(ctx context.Context, s *memberStart) (string, error) {
-	_, err := startJob(s.calls.jobs, jobTake, func(ctx context.Context, log io.Writer) (any, error) {
+	number := s.answer.WorkItem.Number
+	err := s.calls.jobs.Start(jobTake, func(ctx context.Context, log io.Writer) (any, error) {
 		s.log = log
 		ready, err := memberPrepare(s, ctx)
 		if err != nil {
-			return nil, startError(err, s.server)
+			return nil, stillYours(err, startError(err, s.server), number)
 		}
 		// The one place where a session's home gets known, with its inputs.json written.
 		s.calls.ready(ready)
 		if err := s.folder.RecordHome(ready.home); err != nil {
-			return nil, stateFailed(err)
+			return nil, stillYours(err, stateFailed(err), number)
 		}
 		return ready.text, nil
 	})
 	if err != nil {
-		return "", err
+		return "", stillYours(err, notStarted(err), number)
 	}
 	return m.result(ctx, startWait)
 }

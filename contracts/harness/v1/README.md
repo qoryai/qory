@@ -1445,7 +1445,7 @@ read-only, with folders of mode 0555 and files of mode 0444:
 | `source.json` | `{"artifact", "version", "file", "sha256"}`: the version that the manifest came from, and the SHA-256 of its file |
 | `first/<id>/result.json` | how the step `<id>` ended on the commits under work |
 | `first/<id>/log` | the step's output, at most 1 MiB, then a line from qory when it was cut |
-| `first/<id>/install.log` | the output of the manifest's installs in the step's clone, at most 1 MiB, then a line from qory when it was cut, when an install ran |
+| `first/<id>/install.log` | the output of the installs that the step starts from, at most 1 MiB, then a line from qory when it was cut, when an install ran |
 | `first/<id>/result` | a copy of the step's `result_file`, a regular file of at most the size qory copies, when the step wrote one |
 | `first/<id>/output/` | a copy of the step's output folder, when its command ran and qory copied the folder (see [The folders of a step's command](#the-folders-of-a-steps-command)) |
 | `second/<id>/…` | the same for each step of `put_back.steps`, run again on its put-back copy |
@@ -1498,9 +1498,10 @@ dependencies, at most 50 and at most one for each repository:
 | `command` | the command, 1 to 1000 characters, which runs in the repository's folder of the step's working folder. Required |
 | `minutes` | the most minutes that the command runs, a whole number from 1 to the run's time limit. Required |
 
-- The installs run in each step's clone, before the step's command, in the order of the
-  list. Every install runs again in each step's clone, so what an install writes in one
-  step's clone is not in another step's clone.
+- The installs run once in each pass, in the order of the list, before the first step's
+  command. Each step, and each second run of a check, starts from a fresh copy of what they
+  left in the clone and the home folder. So no step sees what another step wrote. After a
+  failed install, the next step installs again.
 - An install's time limit and its step's time limit are separate: an install's `minutes`
   does not shorten the step's `minutes`. The sum of both counts against the run's time
   limit.
@@ -1509,14 +1510,14 @@ dependencies, at most 50 and at most one for each repository:
   step's `result.json` has `exit`, `signal`, `timed_out`, `limit` and `ms` set to `null`,
   `oom_killed` set to `false`, and no `result_file`, and the step's folder has no `log`
   and no `result`.
-- Each install runs in a separate step container, with the step's read-only places, the
-  run's allow list and no credential, except a package source marked `steps: read`
-  (docs/run.md, §A package source for checks). A step's installs and its command share one
-  home folder, which is empty when the step starts: what an install writes to its home
+- Each install runs in a separate step container, with the read-only places of every step
+  of the pass, the run's allow list and no credential, except a package source marked
+  `steps: read` (docs/run.md, §A package source for checks). The installs start with an
+  empty home folder, and each step gets a copy of it: what an install writes to its home
   folder reaches the step's command. What it writes to a system path, or anywhere else
   outside the clone and the home folder, is gone when the step's command starts.
-- The step's `result.json` has `install`: one entry for each install that ran in the
-  step's clone, in the order of the list, the failed one last, and `[]` when none ran or
+- The step's `result.json` has `install`: one entry for each install that the step
+  starts from, in the order of the list, the failed one last, and `[]` when none ran or
   the step stopped. An entry is `{"repository", "exit", "signal", "timed_out", "ms"}`:
   `repository` as the manifest has it, left out for the run's repository; `exit` the
   exit status, or `null` after a signal or when the install has no exit status; `signal`

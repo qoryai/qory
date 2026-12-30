@@ -480,7 +480,7 @@ func TestAPersonPushesDuringTheTestsOfATake(t *testing.T) {
 	for _, content := range []string{"1\n", "2\n"} {
 		d.open("claude-code")
 		d.onceAt(membersession.StepCheckout, func() { last = d.colleague(memberBranch, "theirs.txt", content) })
-		if text, failed := d.take(); !failed || text != "Take it again: the branch has another commit since the tests." {
+		if text, failed := d.take(); !failed || text != "Take it again: the branch has another commit since the tests."+stillYours {
 			t.Fatalf("failed is %v: %s", failed, text)
 		}
 	}

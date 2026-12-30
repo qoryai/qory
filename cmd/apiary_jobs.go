@@ -95,19 +95,24 @@ func (m *memberServer) closeApart() {
 
 // startJob starts f as the job kind of jobs.
 func startJob(jobs *job.Engine, kind string, f job.Func) (string, error) {
-	err := jobs.Start(kind, f)
+	if err := jobs.Start(kind, f); err != nil {
+		return "", notStarted(err)
+	}
+	return textJobStarted, nil
+}
+
+// notStarted is err, that of the start of a job, as the agent reads it.
+func notStarted(err error) error {
 	var running *job.RunningError
 	switch {
 	case errors.As(err, &running) && running.Kind == "":
-		return "", errors.New(textOtherJob)
+		return errors.New(textOtherJob)
 	case running != nil:
-		return "", errors.New(textOneJob)
+		return errors.New(textOneJob)
 	case errors.Is(err, job.ErrOver):
-		return "", errors.New(textRunOver)
-	case err != nil:
-		return "", stateFailed(err)
+		return errors.New(textRunOver)
 	}
-	return textJobStarted, nil
+	return stateFailed(err)
 }
 
 // getResult is the text for the last job that this server started for the run that the agent

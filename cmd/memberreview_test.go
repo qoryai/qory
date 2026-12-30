@@ -392,7 +392,7 @@ func TestAReviewGoesOnAfterAStop(t *testing.T) {
 					return nil
 				}))
 				if step == membersession.StepReady {
-					if text, failed := p.take(); !failed || !strings.HasSuffix(text, "closed") {
+					if text, failed := p.take(); !failed || !strings.HasSuffix(text, "closed"+stillYours) {
 						t.Fatalf("failed is %v: %s", failed, text)
 					}
 					if reopen {

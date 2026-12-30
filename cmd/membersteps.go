@@ -499,6 +499,16 @@ func (c *memberClones) Second(ctx context.Context, id, dir string) (*stepclone.C
 	return c.with(ctx, clone, err)
 }
 
+// Pass is [stepclone.Clones.Pass] with the paths.
+func (c *memberClones) Pass(ctx context.Context, dir string, second bool) (*stepclone.PassClone, error) {
+	clone, err := c.stepClones.Pass(ctx, dir, second)
+	if err != nil {
+		return nil, err
+	}
+	_, err = c.with(ctx, clone.Clone, nil)
+	return clone, err
+}
+
 // AppCopy is [stepclone.Clones.AppCopy] with the paths.
 func (c *memberClones) AppCopy(ctx context.Context, dir string, second bool, avoid []string) (*stepclone.Clone, error) {
 	clone, err := c.stepClones.AppCopy(ctx, dir, second, avoid)

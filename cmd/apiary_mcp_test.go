@@ -31,6 +31,7 @@ const (
 	taken341    = "Work item 341 is yours: https://control.example.com/work-items/wi_8Kx2mQ4vT9\nStage: Build, round 1 of 3"
 	oneAtATime  = "Go on with work item 341 or hand it back first: https://control.example.com/work-items/wi_8Kx2mQ4vT9"
 	uncommitted = "Commit or stash your changes, then take it again: "
+	stillYours  = "\nWork item 341 is still yours: take it again, or hand it back."
 )
 
 // memberServer is a stand-in for Qory Apiary with a log-in to it on this computer. Nothing
@@ -402,7 +403,7 @@ func TestTakeAndHandBackRefused(t *testing.T) {
 		"several_tickets":    {refusedTake(t, "several-tickets"), "Ask the user which ticket:\n  https://tracker.example.com/items/1231\n  https://tracker.example.com/other/1231", ""},
 		"ticket_closed":      {refusedTake(t, "cannot-take-in"), "Reopen the ticket first: it is closed.", ""},
 		"no_workflow":        {membertest.Reply{Status: 409, Body: `{"error":"cannot_take_in","reason":"no_workflow"}`}, "Check the ticket in Qory Apiary: it cannot be taken in (no workflow).", ""},
-		"work_item_closed":   {refusedTake(t, "work-item-closed"), "Take another work item: this one is closed.", ""},
+		"work_item_closed":   {refusedTake(t, "work-item-closed"), "Nothing is left to do: this work item is closed.", ""},
 		"enforced workspace": {refusedTake(t, "enforced-workspace"), "Leave this work item to a machine: its workspace allows no work on your computer.", ""},
 		"enforced target":    {refusedTake(t, "enforced-target"), "Leave this work item to a machine: Shop allows no work on your computer.", ""},
 		"work_item_taken":    {refusedTake(t, "work-item-taken"), "Ask dana to hand it back: they took it on " + since + ".", gone},
@@ -428,6 +429,26 @@ func TestTakeAndHandBackRefused(t *testing.T) {
 			if text, failed := p.call("hand_back", `{}`); text != tt.handBack || failed != (tt.handBack != gone) {
 				t.Errorf("the hand back: failed is %v, and the text %s", failed, text)
 			}
+		})
+	}
+}
+
+// TestARefusalAfterTheFirstAnswer has a take that Qory Apiary refuses while the member waits for
+// a machine to stop: the work item is still theirs unless the refusal says otherwise.
+func TestARefusalAfterTheFirstAnswer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		reply membertest.Reply
+		want  string
+	}{
+		"not ready": {membertest.Reply{Status: http.StatusTooManyRequests, Body: `{"error":"rate_limited"}`, Header: http.Header{"Retry-After": {"12"}}},
+			"Try again in 12 seconds: too many requests." + stillYours},
+		"closed": {refusedTake(t, "work-item-closed"), "Nothing is left to do: this work item is closed."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			newCheckout(t)
+			s, _ := memberServer(t)
+			s.Reply(http.MethodPost, takePath, answer(t, "waits-for-run"), tt.reply)
+			openProgram(t, s, "claude-code", "").fails("take", take341, tt.want)
 		})
 	}
 }
@@ -493,7 +514,7 @@ func TestOneWorkItemInACheckout(t *testing.T) {
 
 	// The work item is closed in Qory Apiary: the checkout is free.
 	s.Reply(http.MethodPost, takePath, refusedTake(t, "work-item-closed"))
-	p.fails("take", take341, "Take another work item: this one is closed.")
+	p.fails("take", take341, "Nothing is left to do: this work item is closed.")
 	p.fails("take", `{"work_item":342}`, uncommitted+"new.txt.")
 }
 
@@ -550,7 +571,7 @@ func TestUncommittedChanges(t *testing.T) {
 	for _, name := range []string{"a b.txt", "c.txt", "d.txt", "e.txt"} {
 		writeFile(t, filepath.Join(root, name), "text\n")
 	}
-	p.fails("take", take341, uncommitted+"sub/new.txt, a b.txt, c.txt and 2 more.")
+	p.fails("take", take341, uncommitted+"sub/new.txt, a b.txt, c.txt and 2 more."+stillYours)
 	runGit(t, root, "add", ".")
 	runGit(t, root, "commit", "--quiet", "--all", "-m", "changed")
 	p.want("take", take341, taken341)
@@ -954,7 +975,15 @@ func TestTheEndOfAnotherComputer(t *testing.T) {
 	s, _ := memberServer(t)
 	s.Reply(http.MethodPost, takePath, answer(t, "run-to-end"))
 	s.Reply(http.MethodPost, endPath, membertest.Reply{Status: http.StatusBadRequest, Body: `{"error":"invalid_request"}`})
-	openProgram(t, s, "claude-code", "").fails("take", take341, "Update qory, then try again: Qory Apiary refused the request (invalid_request).")
+	const refused = "Update qory, then try again: Qory Apiary refused the request (invalid_request)."
+	openProgram(t, s, "claude-code", "").fails("take", take341, refused)
+
+	// The end is sent, and the take after it is refused.
+	newCheckout(t)
+	s, _ = memberServer(t)
+	s.Reply(http.MethodPost, takePath, answer(t, "run-to-end"), membertest.Reply{Status: http.StatusBadRequest, Body: `{"error":"invalid_request"}`})
+	s.Reply(http.MethodPost, endPath, membertest.Reply{Status: http.StatusNoContent})
+	openProgram(t, s, "claude-code", "").fails("take", take341, refused)
 }
 
 // TestTheMachineStops has a member who agrees to stop the machine: the consent goes with

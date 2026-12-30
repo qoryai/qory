@@ -42,6 +42,8 @@ release may change what an existing document does, and states it under Upgrading
 - The page of a walled Codex run shows a call that failed as **Failed**, and one that `qory`
   refused in a limited session as **Not run: denied**. `events.jsonl` has the error or the
   reason. See Codex behind a wall in `docs/run-runtimes.md`.
+- The page of a walled Codex run shows every text of a subagent. Before, it showed only the
+  last one.
 - Codex can run a review session and the session that writes the locked checks. qory checks
   each command, read and write of such a session before it runs, as it does on Claude Code,
   and gives the session the file tools of `qory_review`. A short test run before each such
@@ -1784,6 +1786,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- When `take` gets the work item in Claude Code or Codex and then fails, the agent also
+  tells you: `Work item 12 is still yours: take it again, or hand it back.`
+- `take` on a closed work item says `Nothing is left to do: this work item is closed.` Before,
+  it told you to take another one.
+- When the harness's hooks need Node and your computer has none, qory tells you to install it
+  and put `node` on your `PATH`. Before, it showed only the error of the search.
+- The installs of a step manifest run once in each pass, and each step starts from a fresh
+  copy of what they left. Before, they ran again before each step.
 - `docs/run.md` is split into pages by topic, so that GitHub shows it with working section
   links. It starts with `qory run`, the hello example, the wall and the images, and links
   each section that moved.

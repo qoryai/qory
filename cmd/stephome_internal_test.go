@@ -181,12 +181,12 @@ func TestAStepWhoseCloneStopsGetsNoHome(t *testing.T) {
 	}
 }
 
-// TestEachStepStartsWithANewEmptyHome runs two installs and the command of each step of
-// both passes. Each container of one step gets the same folder, writable at stepHome, and
-// the same HOME argument. The folder is beside the step's clone, has mode 0700, and is
-// empty when the step's first container starts: it has nothing that an earlier step, or
-// the same step of the first pass, wrote. The clone's binds stay before the home's.
-func TestEachStepStartsWithANewEmptyHome(t *testing.T) {
+// TestEachPassStartsWithANewEmptyHome runs two installs and the command of each step of
+// both passes. Each container gets a home folder, writable at stepHome, and the same HOME
+// argument. The folder is beside the step's clone, has mode 0700, and is empty when the
+// pass's first install starts. Each step's home has what the installs wrote and nothing of an
+// earlier step or pass. The clone's binds stay before the home's.
+func TestEachPassStartsWithANewEmptyHome(t *testing.T) {
 	m := putBackManifest()
 	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1},
 		{Repository: "example-org/web", Command: "make deps", Minutes: 1}}
@@ -194,15 +194,14 @@ func TestEachStepStartsWithANewEmptyHome(t *testing.T) {
 	addWeb(sc)
 	sc.clones.files["tests/b.sh"] = "locked\n"
 	sc.clones.readOnly = []string{"tests/b.sh"}
+	for i := range m.Steps {
+		m.Steps[i].ReadOnly = []stepmanifest.Place{{Path: "tests/b.sh"}}
+	}
 	clones, err := filepath.EvalSymlinks(sc.s.clonesDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// homes has the home folder of each step, by "<pass>/<id>", in the order they ran.
-	homes := map[string]string{}
-	var order []string
 	sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
-		step, _, _ := strings.Cut(strings.TrimPrefix(spec.Name, "step "), ",")
 		home := homeOf(t, spec)
 		// The length check comes first: a shorter command fails here, not in a panic.
 		// The command of a step gets its output folder too, see TestRunStepsRunsEachStepInItsClone.
@@ -226,35 +225,33 @@ func TestEachStepStartsWithANewEmptyHome(t *testing.T) {
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		first, known := homes[step]
-		if !known {
-			homes[step] = home
-			order = append(order, step)
-			info, err := os.Lstat(home)
-			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-				t.Errorf("%s: the home is %v, %v, want a folder of mode 0700", spec.Name, info, err)
-			}
-			if filepath.Dir(home) != clones || filepath.Dir(spec.Dir) != clones || home == spec.Dir ||
-				within(spec.Dir, home) || within(home, spec.Dir) {
-				t.Errorf("%s: the home %q and the clone %q, want two folders in %q", spec.Name, home, spec.Dir, clones)
-			}
-			if len(names) != 0 {
-				t.Errorf("%s: the home starts with %q, want an empty folder", spec.Name, names)
-			}
-		} else if home != first || !slices.Equal(names, []string{"written"}) {
-			t.Errorf("%s: the home %q has %q, want %q with what the first install wrote", spec.Name, home, names, first)
+		info, err := os.Lstat(home)
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: the home is %v, %v, want a folder of mode 0700", spec.Name, info, err)
 		}
-		writeIn(t, home, "written", step+"\n")
+		if filepath.Dir(home) != clones || filepath.Dir(spec.Dir) != clones || home == spec.Dir ||
+			within(spec.Dir, home) || within(home, spec.Dir) {
+			t.Errorf("%s: the home %q and the clone %q, want two folders in %q", spec.Name, home, spec.Dir, clones)
+		}
+		want := []string{"install[0]", "install[1]"}
+		_, install, _ := strings.Cut(spec.Name, ", ")
+		if i := slices.Index(want, install); i >= 0 {
+			want = want[:i]
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("%s: the home starts with %q, want %q", spec.Name, names, want)
+		}
+		if install == "" {
+			install = "of a step"
+		}
+		writeIn(t, home, install, "written\n")
 		return exited(0, ""), nil
 	}
 	if _, _, err := runSteps(context.Background(), sc.s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"first/a", "first/b", "second/b"}; !slices.Equal(order, want) || len(sc.run.specs) != 9 {
-		t.Fatalf("the steps %q in %d containers, want %q in 9", order, len(sc.run.specs), want)
-	}
-	if homes["first/a"] == homes["first/b"] || homes["first/b"] == homes["second/b"] || homes["first/a"] == homes["second/b"] {
-		t.Errorf("the homes %q, want one for each step", homes)
+	if len(sc.run.specs) != 7 {
+		t.Fatalf("%d containers, want two installs in each pass and three steps", len(sc.run.specs))
 	}
 }
 

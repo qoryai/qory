@@ -490,7 +490,7 @@ func TestAMembersTakeGoesOn(t *testing.T) {
 				return nil
 			})
 			t.Cleanup(restore)
-			if text, failed := m.take(); !failed || text != "closed" {
+			if text, failed := m.take(); !failed || text != "closed"+stillYours {
 				t.Fatalf("failed is %v: %s", failed, text)
 			}
 			m.at(memberBranch, first)
@@ -541,7 +541,7 @@ func TestAMemberLeftTheBranch(t *testing.T) {
 	writeFile(t, filepath.Join(m.root, "app.txt"), "mine\n")
 
 	m.open("claude-code")
-	if text, failed := m.take(); !failed || text != "Run git switch "+memberBranch+", then take it again." {
+	if text, failed := m.take(); !failed || text != "Run git switch "+memberBranch+", then take it again."+stillYours {
 		t.Errorf("failed is %v: %s", failed, text)
 	}
 	m.at("main", m.head)
@@ -706,8 +706,8 @@ func TestAMembersSessionIsNotReady(t *testing.T) {
 			m.change = nil
 			m.open("claude-code")
 			text, failed := m.take()
-			if text = strings.ReplaceAll(text, sources(t), "<sources>"); !failed || text != tt.text {
-				t.Errorf("failed is %v, and the text is %q, want %q", failed, text, tt.text)
+			if text = strings.ReplaceAll(text, sources(t), "<sources>"); !failed || text != tt.text+stillYours {
+				t.Errorf("failed is %v, and the text is %q, want %q", failed, text, tt.text+stillYours)
 			}
 			// Without the harness's checks nothing is sent.
 			writeFile(t, briefToGet, "text")
@@ -733,6 +733,26 @@ func TestAMembersTakeIsSlow(t *testing.T) {
 		t.Fatalf("failed is %v: %s", failed, text)
 	}
 	m.ready("build", "\nOutputs: notes", onBranch)
+}
+
+// TestAMembersSlowTakeFails has a preparation that fails after the take answered: the result of
+// the job says that the work item is still the member's.
+func TestAMembersSlowTakeFails(t *testing.T) {
+	m := newMemberProject(t)
+	t.Cleanup(cmd.SetStartWait(time.Millisecond))
+	m.harness = "example-org/gone"
+	m.takes(1, "build", "notes")
+	m.open("claude-code")
+	text, failed := m.p.call("take", take341)
+	if failed || !strings.HasPrefix(text, stillPrepares) || strings.Contains(text, stillYours) {
+		t.Fatalf("failed is %v: %s", failed, text)
+	}
+	for strings.HasPrefix(text, stillPrepares) {
+		text, failed = m.p.call("get_result", `{}`)
+	}
+	if !failed || text != harnessAccess+stillYours {
+		t.Errorf("failed is %v: %s", failed, text)
+	}
 }
 
 // TestProgramsThatAreMissing has a computer without git and Node: nothing changes before the
@@ -766,7 +786,7 @@ func TestTheBaseComesInBeforeTheFirstWorkflow(t *testing.T) {
 	}))
 	m.takes(1, "build", "notes")
 	m.open("claude-code")
-	if text, failed := m.take(); !failed || text != "closed" {
+	if text, failed := m.take(); !failed || text != "closed"+stillYours {
 		t.Fatalf("failed is %v: %s", failed, text)
 	}
 	merge = nil

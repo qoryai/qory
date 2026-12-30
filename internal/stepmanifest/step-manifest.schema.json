@@ -20,7 +20,7 @@
       "$ref": "#/$defs/put_back"
     },
     "install": {
-      "description": "The commands that install what the steps need, at most one for each repository. Before each step, they run in that step's clone, in the order of the list.",
+      "description": "The commands that install what the steps need, at most one for each repository. They run once in each pass, in the order of the list, and each step starts from a fresh copy of the clone and the home folder they leave.",
       "type": "array",
       "maxItems": 50,
       "items": {
@@ -168,7 +168,7 @@
       }
     },
     "install": {
-      "description": "One install command, which runs before each step in that step's clone.",
+      "description": "One install command, which runs once in each pass, before its first step.",
       "type": "object",
       "required": [
         "command",

@@ -7,7 +7,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/term v0.2.1
 	github.com/creack/pty v1.1.24
-	github.com/qoryai/forager v0.7.1-0.20261230040849-1f208a77153b
+	github.com/qoryai/forager v0.7.1-0.20261230213630-bca296ce6fd3
 	github.com/qoryai/integrations v0.3.1-0.20261229164350-73ff7606e5ee
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2

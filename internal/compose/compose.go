@@ -2268,13 +2268,20 @@ const nodePlaceholder = "$QORY_NODE"
 // prebuild imports it.
 const walledNode = "/usr/local/bin/node"
 
+// textNoNode is the error of a computer without node, with the error of the search.
+const textNoNode = "Install Node, and put `node` on your `PATH`. The harness's hooks run on it.\n  %w"
+
 // nodePath is the absolute path of node for a run: [walledNode], where the image
 // of a walled run has it, or the node on qory's PATH for a run with no wall.
 func nodePath(walled bool) (string, error) {
 	if walled {
 		return walledNode, nil
 	}
-	return exec.LookPath("node")
+	node, err := exec.LookPath("node")
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", fmt.Errorf(textNoNode, err)
+	}
+	return node, err
 }
 
 // hasText reports whether a string inside v, at any depth, contains text.
