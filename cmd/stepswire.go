@@ -125,8 +125,8 @@ type stepsSetup struct {
 //
 // The plan is nil, and unlocked is the acceptance criteria that the run reads, for a work
 // item that needs no locked check: one with no acceptance criteria, see [noCriteria], such
-// as one on the fast track or from a person's change request, and one whose criteria a
-// person or a demo checks, with no check Tests, see [untestedCriteria]. It has no lock, so
+// as one on the fast track or from a person's change request, and one whose criteria
+// no test checks, see [untestedCriteria]. It has no lock, so
 // the run has no steps.
 func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion, error) {
 	var client *runapi.Client

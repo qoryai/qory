@@ -10260,8 +10260,8 @@ A run has no steps and no `qory.step_results` when one of these holds:
   not. A version of a cancelled run counts only when a gate approved it. A work item on
   the fast track has none, and so may one that came from a person's change request.
 - The approved version of `pinned_by.artifact` in the launch snapshot of session 1 has
-  one file, `<type>.json`, a document of acceptance criteria, and a person or a demo
-  checks each criterion that is not removed: its `check` is `Person` or `Demo: <title>`.
+  one file, `<type>.json`, a document of acceptance criteria, and no test checks a
+  criterion that is not removed: its `check` is `Person` or `Demo: <title>`.
   A criterion whose `check` is `Tests` needs the locked checks, and so does a file that
   qory cannot read: the steps then run.
 

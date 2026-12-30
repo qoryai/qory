@@ -256,8 +256,8 @@ release may change what an existing document does, and states it under Upgrading
   `name` runs in that folder.
 - Verify runs no steps before its session for a work item with no acceptance criteria,
   such as one on the fast track or a person's change request, and for one whose criteria
-  a person or a demo checks: each criterion that is not removed has the `check` `Person`
-  or `Demo: <title>`. With no criteria, the verification needs no criterion and no
+  no test checks: each criterion that is not removed has the `check` `Person` or
+  `Demo: <title>`. With no criteria, the verification needs no criterion and no
   `criteria_version`; otherwise it lists each criterion of the approved version. See [A
   work item that needs no locked check](docs/run.md#a-work-item-that-needs-no-locked-check).
   The `check` of a criterion in the [acceptance criteria
