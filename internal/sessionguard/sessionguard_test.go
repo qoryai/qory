@@ -9,9 +9,9 @@ import (
 )
 
 // commands are rules with a form of each kind: with a last word of any text, with no *,
-// with a * in a word, and denied.
+// with a * in a word, with the character *, and denied.
 var commands = sessionguard.Rules{
-	Commands:  []string{"/s/checks.cjs *", "/qory/qory run verdict passed", "find * -name *", "git stash -- ':!/x/*'"},
+	Commands:  []string{"/s/checks.cjs *", "/qory/qory run verdict passed", "find * -name *", "git stash -- ':!/x/*'", `du './r/\*' -s`},
 	Denied:    []string{"find *-exec*", "git stash -- ':!/x/* *'", "/s/checks.cjs *--tree*"},
 	Reviewers: []string{"correctness-reviewer"},
 }
@@ -73,6 +73,12 @@ func TestCommand(t *testing.T) {
 		{"a form with quotes", "git stash -- ':!/x/*'", true},
 		{"a form with other quotes", `git stash -- ":!/x/*"`, true},
 		{"a second word past a form with quotes", "git stash -- ':!/x/*' ':!/y'", false},
+		{"the character *", "du './r/*' -s", true},
+		{"the character * with no quotes, a wildcard", "du ./r/* -s", false},
+		{"a word for the character *", "du './r/x' -s", false},
+		{"nothing for the character *", "du './r/' -s", false},
+		{"more words for the character *", "du './r/*' -a './r/*' -s", false},
+		{"a word after a form with the character *", "du './r/*' -s x", false},
 	} {
 		if err := commands.Command("", c.text); (err == nil) != c.allowed {
 			t.Errorf("%s: %q: allowed is %v, want %v: %v", c.name, c.text, err == nil, c.allowed, err)

@@ -884,6 +884,31 @@ func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
 	}
 }
 
+// TestTheSkillsFindForFurtherRepositoriesRunsInEachLimitedSession: the guard of a review and
+// that of the session that writes the locked checks allow each find command of
+// [softwareFlow] in the harness checkout at QORY_TEST_HARNESS. It is skipped without
+// QORY_TEST_HARNESS.
+func TestTheSkillsFindForFurtherRepositoriesRunsInEachLimitedSession(t *testing.T) {
+	harness := os.Getenv("QORY_TEST_HARNESS")
+	if harness == "" {
+		t.Skip("QORY_TEST_HARNESS=<a harness checkout> runs it")
+	}
+	finds := slices.DeleteFunc(skillsCommands(t, harness, softwareFlow), func(c string) bool { return !strings.HasPrefix(c, "find ") })
+	if len(finds) == 0 {
+		t.Fatalf("%s has no find command", softwareFlow)
+	}
+	for session, rules := range map[string]sessionguard.Rules{
+		"a review": render.ReviewRules(render.ReviewPlaces{}, filepath.Dir(checks), nil),
+		"the session that writes the locked checks": guardRules(t),
+	} {
+		for _, find := range finds {
+			if err := rules.Command("", find); err != nil {
+				t.Errorf("%s: %v", session, err)
+			}
+		}
+	}
+}
+
 // The names of two change request folders other than "." and their folders in the checkout.
 const (
 	lib    = "r-2002-7-0a1b2c3d"

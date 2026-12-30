@@ -48,9 +48,9 @@ func (p CheckWriterPlaces) Check() error {
 	return nil
 }
 
-// findRepositories is the command with which the harness's skills look for the folder of
+// findRepositories is the form of the one command with which the harness's skills look for
 // further repositories. Claude Code runs it with no rule, since it only reads.
-const findRepositories = "find . -maxdepth 2 -path ./.qory/repositories -type d"
+const findRepositories = `find . -mindepth 3 -maxdepth 3 -path './.qory/repositories/\*' -type d`
 
 // ReviewRules are the limits of a review session at p for a runtime whose guard asks
 // [sessionguard] for each call: the commands of [ReviewCommands] and [findRepositories],

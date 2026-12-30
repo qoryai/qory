@@ -5,18 +5,23 @@ import (
 	"strings"
 )
 
-// matches reports whether words, a simple command, match form, whose * is any text. The
-// words are joined with sep, and so are those of form: with a sep that no word has, a space
-// in a quoted word is no end of a word; with a space, it is one. Quotes in form only show
-// how to type it. As on Claude Code, a form whose only * is a last word also matches the
-// command with no such word.
+// matches reports whether words, a simple command, match form, whose * is any text and
+// whose \* is the character *. The words are joined with sep, and so are those of form: with
+// a sep that no word has, a space in a quoted word is no end of a word; with a space, it is
+// one. Quotes in form only show how to type it. As on Claude Code, a form whose only * is a
+// last word also matches the command with no such word.
 func matches(form string, words []string, sep string) bool {
-	form = strings.ReplaceAll(form, "'", "")
+	// A NUL, which no form has, stands for \* until form is split at each other *.
+	form = strings.NewReplacer("'", "", `\*`, "\x00").Replace(form)
+	typed := strings.NewReplacer(" ", sep, "\x00", "*")
 	text := strings.Join(words, sep)
-	if bare, ok := strings.CutSuffix(form, " *"); ok && !strings.Contains(bare, "*") && text == strings.ReplaceAll(bare, " ", sep) {
+	if bare, ok := strings.CutSuffix(form, " *"); ok && !strings.Contains(bare, "*") && text == typed.Replace(bare) {
 		return true
 	}
-	parts := strings.Split(strings.ReplaceAll(form, " ", sep), "*")
+	parts := strings.Split(form, "*")
+	for i := range parts {
+		parts[i] = typed.Replace(parts[i])
+	}
 	if len(parts) == 1 {
 		return text == parts[0]
 	}

@@ -83,10 +83,22 @@ func checkGuarded(t *testing.T, name string, seen seenGuard, want bool) {
 // skills look for further repositories, in this form alone.
 func checkFind(t *testing.T, rules *sessionguard.Rules) {
 	t.Helper()
-	const find = "find . -maxdepth 2 -path ./.qory/repositories -type d"
-	for text, allowed := range map[string]bool{find: true, find + " -delete": false, "find / -maxdepth 2 -path ./.qory/repositories -type d": false} {
-		if err := rules.Command("", text); (err == nil) != allowed {
-			t.Errorf("%s: %v, want allowed %v", text, err, allowed)
+	const start, end = "find . -mindepth 3 -maxdepth 3 -path './.qory/repositories/", "' -type d"
+	if err := rules.Command("", start+"*"+end); err != nil {
+		t.Error(err)
+	}
+	for _, text := range []string{
+		start + "*" + end + " -delete",
+		start + "*' -delete -path '*" + end,
+		start + "*' -exec id ';' -path '*" + end,
+		start + "*' -fprint x -path '*" + end,
+		start + "*' -o -path '*" + end,
+		start + "* -delete" + end,
+		start + "x" + end,
+		"find / -mindepth 3 -maxdepth 3 -path './.qory/repositories/*' -type d",
+	} {
+		if rules.Command("", text) == nil {
+			t.Errorf("the session may run %s", text)
 		}
 	}
 }
