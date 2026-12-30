@@ -124,7 +124,7 @@ More: ` + apiaryDocs,
 	}
 	c.Flags().StringVar(&f.workspace, "workspace", "", "list the runs of one workspace, as `<org>/<workspace>`, such as acme/web")
 	c.Flags().StringVar(&f.workItem, "work-item", "", "list the runs of the work item `<number>` in the workspace; needs --workspace")
-	c.Flags().StringVar(&f.workflow, "workflow", "", "list the runs that start the workflow `<name>`, such as hello")
+	c.Flags().StringVar(&f.workflow, "workflow", "", "list the runs of the workflow `<name>`, such as hello")
 	c.Flags().StringVar(&f.state, "state", "", "list the runs in `<state>`: "+runStatesText)
 	c.Flags().StringVar(&f.since, "since", "", "list the runs created at or after `<time>`: a duration back from now, such as 1h, or an RFC 3339 time")
 	c.Flags().StringVar(&f.limit, "limit", "", "list at most `<number>` runs, from 1 to 100 (default 25)")

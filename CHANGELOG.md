@@ -1789,6 +1789,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- `qory apiary run list` shows the workflow that a run runs now or ran last, and `--workflow`
+  finds a run by any workflow that it ran or is to run. Before, both used only the workflow
+  that the run starts. An earlier Qory Apiary still sends the list by that workflow.
 - `docs/run.md` is split into pages by topic, so that GitHub shows it with working section
   links. It starts with `qory run`, the hello example, the wall and the images, and links
   each section that moved.
