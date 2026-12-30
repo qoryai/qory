@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,6 +135,11 @@ func readDestinations(path string) ([]contracts.Destination, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseDestinations(data)
+}
+
+// parseDestinations is [readDestinations] of data, a run's inputs.
+func parseDestinations(data []byte) ([]contracts.Destination, error) {
 	raw, err := destinationsMember(data)
 	if err != nil {
 		return nil, err
@@ -386,11 +392,21 @@ func placeFree(r *os.Root, d clone) error {
 	return nil
 }
 
-// cloneInto clones d into a new folder under r and moves it to d's folder, whose parts
-// [folders] makes, once [placeFree] passed.
+// cloner clones a destination. clone is [preparation.Clone] or a function like it, and
+// failed the error of the command for a clone of d that failed with err.
+type cloner struct {
+	clone  func(ctx context.Context, system, path, dest string) error
+	failed func(d clone, err error) error
+}
+
+// inSession is the [cloner] of a run's session, through the wall's proxy.
+var inSession = cloner{preparation.Clone, func(d clone, err error) error { return cloneFailed(d.id, err) }}
+
+// cloneInto clones d with by into a new folder under r and moves it to d's folder, whose
+// parts [folders] makes, once [placeFree] passed.
 //
 // shortcut: a raw git clone in the session skips the id check and the count but stays inside the run's read credential; accepted under 910
-func cloneInto(c *cobra.Command, r *os.Root, d clone) error {
+func cloneInto(ctx context.Context, r *os.Root, d clone, by cloner) error {
 	root := r.Name()
 	if err := placeFree(r, d); err != nil {
 		return clonesFolder(d.id, root, err)
@@ -401,8 +417,8 @@ func cloneInto(c *cobra.Command, r *os.Root, d clone) error {
 	}
 	defer os.RemoveAll(tmp)
 	repo := filepath.Join(tmp, "repository")
-	if err := preparation.Clone(c.Context(), d.system, d.path, repo); err != nil {
-		return cloneFailed(d.id, err)
+	if err := by.clone(ctx, d.system, d.path, repo); err != nil {
+		return by.failed(d, err)
 	}
 	if err := folders(r, filepath.Dir(d.rel), true); err != nil {
 		return clonesFolder(d.id, root, err)
@@ -513,6 +529,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#clone-a-destination`,
 		Args:        func(c *cobra.Command, args []string) error { return input(cobra.MinimumNArgs(1)(c, args)) },
 		Annotations: map[string]string{inWall: "true"},
 		RunE: func(c *cobra.Command, args []string) error {
+			if os.Getenv(envRunAPI) == "" {
+				place, err := servedPlace()
+				if err != nil {
+					return err
+				}
+				if place != nil {
+					return cloneForMember(c, place, args)
+				}
+			}
 			for _, name := range []string{envRunAPI, envHarnessHome} {
 				if os.Getenv(name) == "" {
 					return input(fmt.Errorf(textNotInSession, name))
@@ -525,54 +550,59 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#clone-a-destination`,
 			case err != nil:
 				return fmt.Errorf(textBadDestinations, integration.Printable(exports.HideURLError(err).Error()))
 			}
-			root := destinationsDir
-			wanted := make([]clone, len(args))
-			for i, arg := range args {
-				if wanted[i], err = cloneOf(arg, list, root); err != nil {
-					return err
-				}
-			}
-			record, r, err := openRecord(root)
-			if err != nil {
-				return clonesFolder(wanted[0].id, root, err)
-			}
-			defer r.Close()
-			defer record.Close()
-			recorded, err := clonedIDs(record)
-			if err != nil {
-				return clonesFolder(allClones, root, err)
-			}
-			counted := slices.Clone(recorded)
-			for _, w := range wanted {
-				if !slices.Contains(counted, w.id) {
-					counted = append(counted, w.id)
-				}
-			}
-			if len(counted) > maxClones {
-				return input(errors.New(textTooManyClones))
-			}
-			for _, w := range wanted {
-				// A clone the record has but whose folder is gone, such as one the agent
-				// removed, is cloned again, and counted once. A folder that is a clone
-				// already, such as that of another id with the same address, is kept.
-				if !cloned(r, w) {
-					if err := cloneInto(c, r, w); err != nil {
-						return err
-					}
-				}
-				if !slices.Contains(recorded, w.id) {
-					if _, err := fmt.Fprintln(record, w.id); err != nil {
-						return clonesFolder(w.id, root, err)
-					}
-					recorded = append(recorded, w.id)
-				}
-				if _, err := fmt.Fprintln(c.OutOrStdout(), w.id, w.dir); err != nil {
-					return err
-				}
-			}
-			return nil
+			return cloneDestinations(c.Context(), c.OutOrStdout(), list, destinationsDir, args, inSession)
 		},
 	}
+}
+
+// cloneDestinations clones the destinations of list with the ids args into the folder root,
+// each once, and writes the line of each to out.
+func cloneDestinations(ctx context.Context, out io.Writer, list []contracts.Destination, root string, args []string, by cloner) (err error) {
+	wanted := make([]clone, len(args))
+	for i, arg := range args {
+		if wanted[i], err = cloneOf(arg, list, root); err != nil {
+			return err
+		}
+	}
+	record, r, err := openRecord(root)
+	if err != nil {
+		return clonesFolder(wanted[0].id, root, err)
+	}
+	defer r.Close()
+	defer record.Close()
+	recorded, err := clonedIDs(record)
+	if err != nil {
+		return clonesFolder(allClones, root, err)
+	}
+	counted := slices.Clone(recorded)
+	for _, w := range wanted {
+		if !slices.Contains(counted, w.id) {
+			counted = append(counted, w.id)
+		}
+	}
+	if len(counted) > maxClones {
+		return input(errors.New(textTooManyClones))
+	}
+	for _, w := range wanted {
+		// A clone the record has but whose folder is gone, such as one the agent
+		// removed, is cloned again, and counted once. A folder that is a clone
+		// already, such as that of another id with the same address, is kept.
+		if !cloned(r, w) {
+			if err := cloneInto(ctx, r, w, by); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(recorded, w.id) {
+			if _, err := fmt.Fprintln(record, w.id); err != nil {
+				return clonesFolder(w.id, root, err)
+			}
+			recorded = append(recorded, w.id)
+		}
+		if _, err := fmt.Fprintln(out, w.id, w.dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // hasDestinations reports whether inputs, a run's inputs, list destinations.

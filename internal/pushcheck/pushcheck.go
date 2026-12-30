@@ -7,11 +7,13 @@
 // nor a withdrawal, with the pushed files beside them. A check that exits 0 lets the
 // version go on; any other end is a [Failure] with the fix first, which a walled run's
 // forwarder sends to the program that pushed as a [session.RunAPIRefusal], and which the
-// host's push step prints.
+// host's push step prints. In a member's session the check runs as a process on the member's
+// computer in place of the container, see [Checker.Env].
 package pushcheck
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -38,6 +40,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/hostrun"
 	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
@@ -87,13 +90,15 @@ const (
 const WorkflowVariable = "QORY_SESSION_WORKFLOW"
 
 // The texts of a check that did not pass. The program that pushed gets the fix alone in
-// line 1, ", and push again.", or ", then run again." for textNoNode and textNoProgram,
+// line 1, ", and push again.", ", then run again." for textNoNode and textNoProgram, or
+// ", then push again." for textNoNodeHere, the text of a member's computer without node;
 // then the cause on the next line; the push step's text has the fix, then the cause on
 // the next line.
 const (
 	textFailed      = "The check for %s failed:"
 	textFailedFix   = "Fix each finding below and push again.\n  "
 	textNoNode      = "Set wall.image or --image to an image with node, such as one built FROM qory-agent"
+	textNoNodeHere  = "Install Node.js on this computer"
 	textNoProgram   = "Install the program of the check"
 	textProgramIs   = "The program is %s."
 	textNotStarted  = "The check for %s could not start: %s."
@@ -194,7 +199,12 @@ type Checker struct {
 	// default image, and User the uid:gid the run's containers run as.
 	Image, User string
 	Engine      Engine
-	Fetch       Fetch
+	// Env, when not nil, runs the program as a process on this computer in place of a
+	// container, with Env as its whole environment, but for [WorkflowVariable]. The program
+	// gets the paths that its folders have here, and Image, User, Engine, Runtime, Limits and
+	// Label are not used.
+	Env   []string
+	Fetch Fetch
 	// Dir is the folder the check's temporary folders are made in; "" for the system's
 	// temporary folder.
 	Dir string
@@ -395,7 +405,7 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		if err != nil {
 			return nil, fmt.Errorf("writing the pushed file %s for the check failed: %w", exports.Value(f.Name, true), exports.HideError(err))
 		}
-		paths = append(paths, path.Join(FilesDir, f.Name))
+		paths = append(paths, path.Join(c.seen(pushed, FilesDir), f.Name))
 	}
 	err = c.Fetch(fetchCtx, pulled, append([]string{artifactType}, check.Reads...))
 	if err != nil {
@@ -424,7 +434,7 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 			return nil, fmt.Errorf("the clone of the session's commit for the check of %s failed: %w", artifactType, err)
 		}
 		if folder != "" {
-			clone, inputsData = at, CloneInputs(inputsData, folder, CloneDir)
+			clone, inputsData = at, CloneInputs(inputsData, folder, c.seen(at, CloneDir))
 		}
 	}
 	inputs := ""
@@ -440,12 +450,12 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 	}
 	args := slices.Clone(check.Command[1:])
 	if c.Inputs != "" {
-		args = append(args, "--inputs", c.Inputs)
+		args = append(args, "--inputs", c.seen(inputs, c.Inputs))
 	}
 	binds := []bind{{src: c.Home, dst: c.Home}, {src: pulled, dst: WorkDir},
 		{src: pushed, dst: FilesDir}}
 	if clone != "" {
-		args = append(args, "--clone", CloneDir)
+		args = append(args, "--clone", c.seen(clone, CloneDir))
 		binds = append(binds, bind{src: clone, dst: CloneDir})
 	}
 	args = append(args, paths...)
@@ -453,7 +463,7 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		binds = append(binds, bind{src: inputs, dst: c.Inputs})
 	}
 	end, err := c.run(ctx, container{program: check.Command[0], args: args, binds: binds,
-		workdir: WorkDir})
+		workdir: c.seen(pulled, WorkDir)})
 	if err != nil {
 		return nil, err
 	}
@@ -500,6 +510,15 @@ func (c *Checker) tempFolder() (string, error) {
 	return dir, nil
 }
 
+// seen is the path at which the program sees src: dst in its container, and src as a process,
+// see [Checker.Env].
+func (c *Checker) seen(src, dst string) string {
+	if c.Env != nil {
+		return src
+	}
+	return dst
+}
+
 // copyInputs writes data, the check's content for the run's inputs.json at path
 // ([Checker.InputsData]), into dir, a folder of [Checker.tempFolder], under the file's
 // name, and returns the copy's path.
@@ -511,7 +530,7 @@ func copyInputs(path string, data []byte, dir string) (string, error) {
 	return copied, nil
 }
 
-// ended is how the check's container ended.
+// ended is how the check's container, or its process, ended.
 type ended struct {
 	// timedOut is a program that ran past the limit, and startErr the engine's error
 	// for a program that did not start, "" for none.
@@ -551,8 +570,11 @@ type state struct {
 // run runs the program of spec in a new container and returns how it ended, with the
 // error of the container's removal in removeErr. The engine's failures, such as an engine
 // that is not reachable or that does not have the image, are errors; a program that does
-// not start is an end with startErr set.
+// not start is an end with startErr set. With [Checker.Env] set it is [Checker.process].
 func (c *Checker) run(ctx context.Context, spec container) (end ended, err error) {
+	if c.Env != nil {
+		return c.process(ctx, spec)
+	}
 	name, err := containerName()
 	if err != nil {
 		return ended{}, err
@@ -633,6 +655,38 @@ func (c *Checker) run(ctx context.Context, spec container) (end ended, err error
 		}
 	}
 	return ended{exitCode: s.ExitCode, stdout: stdout.Bytes(), stderr: stderr.Bytes()}, nil
+}
+
+// process runs the program of spec as a process on this computer and returns how it ended.
+// spec has the paths of this computer, so its binds have nothing to do.
+func (c *Checker) process(ctx context.Context, spec container) (ended, error) {
+	env := slices.Concat(c.Env, spec.env)
+	if c.Workflow != "" {
+		env = append(env, WorkflowVariable+"="+c.Workflow)
+	}
+	stdout, stderr := &capped{limit: maxOutput}, &capped{limit: maxOutput}
+	res, err := hostrun.Run(ctx, hostrun.Command{
+		Args: append([]string{spec.program}, spec.args...), Dir: spec.workdir, Env: env,
+		Limit: cmp.Or(c.Limit, Limit), Log: stdout, Stderr: stderr,
+	})
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+		return ended{startErr: err.Error()}, nil
+	case err != nil:
+		return ended{}, fmt.Errorf("the check's program did not run: %w", err)
+	case res.Cancelled:
+		return ended{}, fmt.Errorf("the check's time ran out: %w", ctx.Err())
+	case res.TimedOut:
+		return ended{timedOut: true}, nil
+	case res.ExitCode == exitCannotInvoke || res.ExitCode == exitNotFound:
+		if line, ok := notStarted(spec.program, lastLine(stderr.Bytes())); ok {
+			return ended{startErr: line}, nil
+		}
+	case res.Signal != 0:
+		// As a container reports it.
+		res.ExitCode = 128 + res.Signal
+	}
+	return ended{exitCode: res.ExitCode, stdout: stdout.Bytes(), stderr: stderr.Bytes()}, nil
 }
 
 // HasImage reports whether the engine has the image [Checker.Image], with docker image
@@ -783,7 +837,10 @@ func (c *Checker) failure(artifactType, program string, end ended) *Failure {
 		return failure(fmt.Sprintf(textTimeLimit, artifactType), textTimeCause)
 	case end.startErr != "":
 		cause := fmt.Sprintf(textNotStarted, artifactType, strings.TrimSuffix(c.mask(cleanLine(end.startErr)), "."))
-		if namesNode(program) {
+		switch node := namesNode(program); {
+		case node && c.Env != nil:
+			return failureThen(textNoNodeHere, ", then push again.", cause)
+		case node:
 			return failureThen(textNoNode, ", then run again.", cause)
 		}
 		return failureThen(textNoProgram, ", then run again.", fmt.Sprintf(textProgramIs, exports.Value(program, false))+"\n  "+cause)

@@ -96,12 +96,12 @@ func TestAReviewPlanTakesTheBaseThatQoryApiaryStoresForTheTarget(t *testing.T) {
 			fake := newFakeApiary()
 			fake.bases = c.bases
 			branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop"}}}
-			setup := reviewJoinSetup{workflow: "review-changes", res: reviewGroupResult(), cwd: "/checkout", branch: branch}
+			setup := reviewJoinSetup{workflow: "review-changes", res: reviewGroupResult(), cwd: "/checkout", system: "forge", branch: branch}
 			if !c.none {
 				setup.findings = stagedRun(t, fake)
 			}
 			p := &reviewJoinPlan{base: headA}
-			if err := p.readLedger(t.Context(), setup, "forge"); err != nil {
+			if err := p.readLedger(t.Context(), setup); err != nil {
 				t.Fatal(err)
 			}
 			if p.base != c.want || p.fromLedger != c.ledger || fake.gets != c.wantGets || !slices.Equal(p.roles, c.wantRoles) {
@@ -121,9 +121,9 @@ func TestAFoldersReviewStartsAtTheStoredBaseOfItsName(t *testing.T) {
 	fake := newFakeApiary()
 	fake.bases = []contracts.FindingBase{{Target: ledgerTarget, Name: "r-35", Base: stored}}
 	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop"}}}
-	setup := reviewJoinSetup{workflow: "review-changes", res: reviewGroupResult(), cwd: "/checkout", branch: branch, findings: stagedRun(t, fake)}
+	setup := reviewJoinSetup{workflow: "review-changes", res: reviewGroupResult(), cwd: "/checkout", system: "forge", branch: branch, findings: stagedRun(t, fake)}
 	p := &reviewJoinPlan{base: headA, listed: []listedReview{{name: "r-35", base: headB}, {name: "r-36", base: headB}}}
-	if err := p.readLedger(t.Context(), setup, "forge"); err != nil {
+	if err := p.readLedger(t.Context(), setup); err != nil {
 		t.Fatal(err)
 	}
 	if p.base != headA || p.fromLedger {
@@ -149,7 +149,7 @@ func TestAReviewPlanStopsWhenTheFindingsAreNotRead(t *testing.T) {
 	fake.getFate = func(int) error { return errors.New("no route") }
 	p := &reviewJoinPlan{base: headA}
 	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop"}}}
-	err := p.readLedger(t.Context(), reviewJoinSetup{findings: stagedRun(t, fake), res: reviewGroupResult(), branch: branch}, "forge")
+	err := p.readLedger(t.Context(), reviewJoinSetup{findings: stagedRun(t, fake), res: reviewGroupResult(), branch: branch, system: "forge"})
 	if !hasStop(err, "The findings of the work item are not read, so the review did not start") {
 		t.Errorf("a failed GET returned %v", err)
 	}

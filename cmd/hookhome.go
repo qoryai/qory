@@ -16,6 +16,9 @@ type hookHomesOf struct {
 	workflow string
 	under    string
 	number   int
+	// plain has the homes in the form of [render.BuildPlain], for a member's program, which
+	// starts the agent itself.
+	plain bool
 }
 
 // hookHome is the home of the session of one agent hook, which [buildHookHomes] renders.
@@ -55,7 +58,13 @@ func buildHookHomes(res *compose.Result, at hookHomesOf, runtimes []render.Runti
 		}
 		agent := res.ForAgent(h.Agent)
 		dir := hookHomeDir(at.under, at.number, h.Index)
-		if err := render.Build(agent, dir, runtimes...); err != nil {
+		var err error
+		if at.plain {
+			err = render.BuildPlain(agent, dir, res.Tiers)
+		} else {
+			err = render.Build(agent, dir, runtimes...)
+		}
+		if err != nil {
 			return nil, err
 		}
 		models := map[string]string{}

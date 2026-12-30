@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -79,4 +80,27 @@ fresh_objects "$t" "$@"
 		}
 	}
 	return nil
+}
+
+// RunHere runs the session on this machine, with the git of [hostgit.IsolatedEnv], in place of
+// the copy container. Its lines go to out. [Folder.Result] has the reason of a session that
+// stopped at a check. A cancel of ctx stops each git that the script started too.
+func (s Session) RunHere(ctx context.Context, out io.Writer) error {
+	env, err := hostgit.IsolatedEnv(ctx)
+	if err != nil {
+		return err
+	}
+	c := exec.CommandContext(ctx, s.Command, slices.Clone(s.Args)...)
+	for _, kv := range env {
+		if path, ok := strings.CutPrefix(kv, "PATH="); ok {
+			// The script takes its PATH as its first argument.
+			c.Args[2] = path
+			c.Env = append(slices.Clone(s.Env), kv)
+		}
+	}
+	c.Dir, c.Stdout, c.Stderr, c.WaitDelay = s.Dir, out, out, time.Second
+	hostgit.Group(c)
+	err = c.Run()
+	hostgit.StopGroup(c)
+	return err
 }

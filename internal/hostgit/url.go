@@ -1,6 +1,16 @@
 package hostgit
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+// hostName matches the hosts of [IsHost], and those with a dot at the end.
+var hostName = regexp.MustCompile(`^[a-z0-9.-]{1,253}$`)
+
+// IsHost reports whether host is the name of a host, with no port, from which qory makes an
+// address.
+func IsHost(host string) bool { return hostName.MatchString(host) && !strings.HasSuffix(host, ".") }
 
 // WithoutUserinfo is the URL u as the person reads where git goes, with the user and the
 // password masked as ***: everything before the last @ of the part git takes for the

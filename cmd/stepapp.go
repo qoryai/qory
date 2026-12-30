@@ -50,16 +50,29 @@ read -r qory_line <"$qory_ready/line" || exit 1
 rm -r "$qory_ready"
 exec /bin/sh -c "$3"`
 
+// appOnLocalhost is [installInFolder] with QORY_APP_ADDRESS set to $4, for the command of a
+// step that has the app on localhost.
+const appOnLocalhost = `export HOME="$1" ` + envAppAddress + `="$4" && cd -- "./$2" && exec /bin/sh -c "$3"`
+
 // appCommand is the command of a step container that runs command in repo as [inFolder]
-// does, with the app at address, <host>:<port>, on the same port of localhost.
+// does, with the app at address, <host>:<port>, on the same port of localhost. Without a
+// helper the app is on localhost already, and the command starts no relay.
 func (s stepsRun) appCommand(repo, command, address string) []string {
 	port := strconv.Itoa(s.manifest.Start.Port)
-	return []string{"/bin/sh", "-c", appInFolder, "sh", stepHome, repo, command, "http://localhost:" + port + "/", port + "=" + address}
+	text := appInFolder
+	if s.helper == "" {
+		text = appOnLocalhost
+	}
+	return []string{"/bin/sh", "-c", text, "sh", stepHome, repo, command, "http://localhost:" + port + "/", port + "=" + address}
 }
 
 // copyRelay copies the wall's helper to [stepRelayFile] in clonesDir, which each step of a
-// pass whose app started binds: Forager refuses a mount from the helper's folder.
+// pass whose app started binds: Forager refuses a mount from the helper's folder. It does
+// nothing without a helper.
 func (s stepsRun) copyRelay(clonesDir string) error {
+	if s.helper == "" {
+		return nil
+	}
 	file := filepath.Join(clonesDir, stepRelayFile)
 	err := copyFile(s.helper, file)
 	if err == nil {
@@ -154,22 +167,30 @@ func (s stepsRun) readAppEnd(ctx context.Context, app *passApp, rec *stepRecord)
 	if err != nil || end == nil {
 		return
 	}
-	exit, signal := exitOrSignal(end.ExitCode, end.Signal)
-	switch {
-	case end.OOMKilled:
-		app.cause = textAppMemory
-	case end.Signal == int(syscall.SIGKILL):
-		app.cause = textAppKilled
-	case signal != nil:
-		app.cause = fmt.Sprintf(textAppSignal, stepSignal(*signal))
-	default:
-		app.cause = fmt.Sprintf(textAppExit, end.ExitCode)
+	app.start.Ended = appEndRecordOf(end)
+	// A member's app is a process of this computer: qory sets no memory limit for it.
+	if _, process := s.run.(*processSteps); !process && end.Signal == int(syscall.SIGKILL) && !end.OOMKilled {
+		app.start.Ended.Cause = textAppKilled
 	}
-	app.start.Ended = &appEndRecord{Cause: app.cause, Exit: exit, Signal: signal, OOMKilled: end.OOMKilled}
+	app.cause = app.start.Ended.Cause
 	// TimedOut is nil when an install failed: the command, which reaches the app, did not run.
 	if rec.State == "ran" && rec.TimedOut != nil && (*rec.TimedOut || rec.OOMKilled || rec.Exit == nil || *rec.Exit != 0) {
 		*rec = stoppedRecord(rec.ID, rec.Pass, app.cause)
 	}
+}
+
+// appEndRecordOf is the record of end, with the stop line of the steps. An app container that
+// signal KILL stopped has another line, see [stepsRun.readAppEnd].
+func appEndRecordOf(end *session.AppEnd) *appEndRecord {
+	exit, signal := exitOrSignal(end.ExitCode, end.Signal)
+	cause := fmt.Sprintf(textAppExit, end.ExitCode)
+	switch {
+	case end.OOMKilled:
+		cause = textAppMemory
+	case signal != nil:
+		cause = fmt.Sprintf(textAppSignal, stepSignal(*signal))
+	}
+	return &appEndRecord{Cause: cause, Exit: exit, Signal: signal, OOMKilled: end.OOMKilled}
 }
 
 // startApp starts the app of s.manifest's start for pass, whose steps are ids, and writes

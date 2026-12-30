@@ -40,7 +40,7 @@ More: https://github.com/qoryai/qory
 ### SEE ALSO
 
 * [qory access-key](qory_access-key.md)	 - Make this machine's access key for its server
-* [qory apiary](qory_apiary.md)	 - Debug runs and set variables on a Qory Apiary server
+* [qory apiary](qory_apiary.md)	 - Log in to Qory Apiary, debug its runs and set variables
 * [qory artifact](qory_artifact.md)	 - Pull and push the artifacts of a work item
 * [qory config](qory_config.md)	 - Show every setting, its value, and the file it came from
 * [qory destination](qory_destination.md)	 - Clone the destinations of this run

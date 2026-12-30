@@ -28,7 +28,7 @@ var compiledDocuments = sync.OnceValues(func() (*jsonschema.Schema, error) {
 
 // ReadDocuments reads documents, the documents object of a run code's signed
 // redemption, run/v1 documents.schema.json. The schema checks the bytes before they are
-// decoded, and the documents are read as [readChecked] reads them: a member that the
+// decoded, and the documents are read as [ReadChecked] reads them: a member that the
 // contract does not define is not read, and a must_understand that lists one ends the
 // read. A documents object with a run_key or a run_code member is refused before
 // that, so the value of such a member is never decoded or copied. Then the rules the
@@ -60,7 +60,7 @@ func ReadDocuments(documents json.RawMessage) (contracts.Documents, error) {
 		return contracts.Documents{}, err
 	}
 	var doc contracts.Documents
-	if err := readChecked(s, documentsSchema, documents, &doc); err != nil {
+	if err := ReadChecked(s, documentsSchema, documents, &doc); err != nil {
 		return contracts.Documents{}, err
 	}
 	if doc.Check() != nil {

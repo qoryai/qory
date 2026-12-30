@@ -682,6 +682,9 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	if err := checkReviewGroups(res, p, opts.Base, opts.StackAs); err != nil {
 		return nil, err
 	}
+	if err := checkReviewers(res, p, dropped, opts.Base, opts.StackAs); err != nil {
+		return nil, err
+	}
 	if err := checkHooks(res, p, opts); err != nil {
 		return nil, err
 	}
@@ -957,6 +960,51 @@ func checkReviewGroups(res *Result, p *stack.Stack, base *Base, as string) error
 			return exports.Errorf("Change review_group of %s to a group role.\n  No module of the stack declares the group role %s.\n  workflows.%s is in %s.", name, shownKey("agents/"+group), name, stackFile(p, base, as))
 		case len(members) == 0:
 			return exports.Errorf("%s\n  The group role %s has no member.\n  workflows.%s is in %s.", altFix("Fill "+shownKey("agents/"+group), fmt.Sprintf("change review_group of %s", name)), shownKey("agents/"+group), name, stackFile(p, base, as))
+		}
+	}
+	return nil
+}
+
+// ReviewersOf is the agents that the reviewers of the workflow name, in the stack, lead to,
+// in their order, each once: a role is the agent that fills it. Nil when the workflow has no
+// reviewers, also when it has a review_group.
+func (r *Result) ReviewersOf(name string) []string {
+	var agents []string
+	for _, reviewer := range r.Stack.Workflows[name].Reviewers {
+		if _, agent := r.Resolve("agents", reviewer); !slices.Contains(agents, agent) {
+			agents = append(agents, agent)
+		}
+	}
+	return agents
+}
+
+// checkReviewers refuses a workflow of the stack whose reviewers have a name that is no
+// agent of the composed harness, see [Result.ReviewersOf], for the first such name of the
+// first such workflow in sorted order. The fix is in the checkout's exclude when that left
+// out the agent, or one that a module provides the role with, as dropped has them. The check
+// is the compose's, since the stack alone does not know its modules.
+func checkReviewers(res *Result, p *stack.Stack, dropped map[string][]Role, base *Base, as string) error {
+	for _, name := range slices.Sorted(maps.Keys(p.Workflows)) {
+		for _, reviewer := range p.Workflows[name].Reviewers {
+			_, agent := res.Resolve("agents", reviewer)
+			if slices.ContainsFunc(res.Entries, func(e Entry) bool { return e.Kind == "agents" && e.Name == agent }) {
+				continue
+			}
+			in := fmt.Sprintf("workflows.%s is in %s.", name, stackFile(p, base, as))
+			agents := []string{agent}
+			for _, r := range dropped["agents/"+reviewer] {
+				agents = append(agents, r.Name)
+			}
+			for _, a := range agents {
+				if x := excludeOf(res, "agents", a); x != nil && x.Listed != "" {
+					role := ""
+					if a != reviewer {
+						role = ", by the role " + shown(reviewer)
+					}
+					return exports.Errorf("%s\n  The reviewers of the workflow %s have it%s.\n  %s", altFix(fmt.Sprintf("Take %s out of exclude in %s", shownKey("agents/"+a), p.ConfigFile()), "add a module that ships it"), name, role, in)
+				}
+			}
+			return exports.Errorf("Change reviewers of %s to agents.\n  %s is no agent of the harness, and no role that one agent fills.\n  %s", name, shownKey("agents/"+reviewer), in)
 		}
 	}
 	return nil

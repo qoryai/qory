@@ -190,7 +190,7 @@ func TestApiaryEnrolStopsAtACodeOfAnotherKindBeforeAnyRequest(t *testing.T) {
 			if err == nil {
 				t.Fatal("enrol with a code of another kind succeeded")
 			}
-			if line := "Use a diagnostics code, qecd_..., or a member code, qecm_..., from Qory Apiary: this is " + want + ", for another kind of key."; firstLine(err.Error()) != line {
+			if line := "Use a diagnostics code, qecd_..., from Qory Apiary: this is " + want + ", for another kind of key."; firstLine(err.Error()) != line {
 				t.Errorf("first line %q, want %q", firstLine(err.Error()), line)
 			}
 			if cmd.ExitCode(err) != cmd.ExitInput {

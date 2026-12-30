@@ -18,9 +18,9 @@ Each command takes one scope:
   --target <org>/<workspace>/<target>    a target, by the tg_ id in the address of
                                          its page, such as acme/web/tg_0123456789abcdef
 
-list signs its request with the diagnostics key. set and unset sign theirs with your
-member key, so Qory Apiary shows you as the person who made the change. qory apiary
-enrol enrols both keys.
+list signs its request with the diagnostics key, which qory apiary enrol makes. set and
+unset sign theirs with your member key, which qory apiary login makes, so Qory Apiary
+shows you as the person who made the change.
 
 More: https://github.com/qoryai/qory/blob/main/docs/apiary.md
 
@@ -38,7 +38,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/apiary.md
 
 ### SEE ALSO
 
-* [qory apiary](qory_apiary.md)	 - Debug runs and set variables on a Qory Apiary server
+* [qory apiary](qory_apiary.md)	 - Log in to Qory Apiary, debug its runs and set variables
 * [qory apiary variable list](qory_apiary_variable_list.md)	 - List the variables and secrets of a scope on Qory Apiary
 * [qory apiary variable set](qory_apiary_variable_set.md)	 - Set a variable or a secret on Qory Apiary, from standard input
 * [qory apiary variable unset](qory_apiary_variable_unset.md)	 - Remove a variable or a secret from a scope on Qory Apiary

@@ -281,6 +281,17 @@ func TestFixtures(t *testing.T) {
 			if _, err := os.Stat("expected/review-groups.txt"); err == nil || b.Len() > 0 {
 				expectText(t, "expected/review-groups.txt", b.String())
 			}
+			// expected/reviewers.txt is each workflow that sets reviewers, with the agents
+			// in order, when the stack has any.
+			b.Reset()
+			for _, name := range slices.Sorted(maps.Keys(res.Stack.Workflows)) {
+				if agents := res.ReviewersOf(name); agents != nil {
+					fmt.Fprintf(&b, "%s %s\n", name, strings.Join(agents, " "))
+				}
+			}
+			if _, err := os.Stat("expected/reviewers.txt"); err == nil || b.Len() > 0 {
+				expectText(t, "expected/reviewers.txt", b.String())
+			}
 			// expected/runtimes.txt is the version each runtime is pinned to, with the file
 			// of the layer that pins it, when the stack pins any.
 			b.Reset()
@@ -296,7 +307,7 @@ func TestFixtures(t *testing.T) {
 }
 
 // fixVerbs are the verbs a refusal's fix line starts with.
-var fixVerbs = []string{"Add", "Bind", "Change", "Commit", "Complete", "Declare", "Fill", "Fix", "Give", "Keep", "Move", "Remove", "Rename", "Set", "Shorten", "Ship", "Write"}
+var fixVerbs = []string{"Add", "Bind", "Change", "Commit", "Complete", "Declare", "Fill", "Fix", "Give", "Keep", "Move", "Remove", "Rename", "Set", "Shorten", "Ship", "Take", "Write"}
 
 // printedLength is the length of line 1 of a refusal as qory prints it, after "✗ ".
 func printedLength(line string) int { return utf8.RuneCountInString("✗ " + line) }

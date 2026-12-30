@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/procgroup"
 )
 
 // The words of [Run]. The first %s is where the failure is: a lifecycle command, or a
@@ -110,7 +111,7 @@ func runStep(ctx context.Context, where string, s Step, dir string, env []string
 	c.Stdin = nil
 	c.Stdout, c.Stderr = stdout, stderr
 	c.WaitDelay = grace
-	group(c)
+	procgroup.Set(c)
 	var stoppedAt atomic.Int64
 	terminate := c.Cancel
 	c.Cancel = func() error {
@@ -126,7 +127,7 @@ func runStep(ctx context.Context, where string, s Step, dir string, env []string
 		if at := stoppedAt.Load(); at != 0 {
 			deadline = time.Unix(0, at).Add(grace)
 		}
-		endGroup(c, deadline)
+		procgroup.End(c, deadline)
 		return fmt.Errorf(textStopped, where)
 	}
 	var ee *exec.ExitError

@@ -44,7 +44,7 @@ const (
 // for a server with the feature workflow_model off. Each error ends with
 // [codeUsed]. The read ends at deadline, the end of the run's setup, and has no such end
 // when deadline is zero.
-func (r *codeRun) readWorkItem(ctx context.Context, run openedRun, deadline time.Time) error {
+func (r *codeRun) readWorkItem(ctx context.Context, run runCalls, deadline time.Time) error {
 	if r == nil || r.workItem == "" || !hasRunAPI(run) {
 		return nil
 	}
@@ -71,7 +71,7 @@ func (r *codeRun) readWorkItem(ctx context.Context, run openedRun, deadline time
 
 // setupClient is the run API client of run, with ctx bounded by [runAPITimeout] and by
 // deadline when it is not zero, and what ends that ctx. Each error ends with [codeUsed].
-func setupClient(ctx context.Context, run openedRun, deadline time.Time) (*runapi.Client, context.Context, context.CancelFunc, error) {
+func setupClient(ctx context.Context, run runCalls, deadline time.Time) (*runapi.Client, context.Context, context.CancelFunc, error) {
 	httpClient, base, err := run.RunAPI()
 	if err != nil {
 		return nil, ctx, func() {}, fmt.Errorf("%w%s", err, codeUsed)
@@ -97,10 +97,14 @@ func setupClient(ctx context.Context, run openedRun, deadline time.Time) (*runap
 // target version on the system of its repositories, or that starts at the head of the base, see
 // [codeRun.startsAtBase]. Such a run with change requests in other folders gets a branch for
 // those folders, with no start for the working folder, which stays at target_version.
+// system is the host of the run's repositories. own are the commits that this run pushed
+// before: Qory Apiary leaves them out of the work item. The version that the run starts from can
+// be one of the run itself, and they are never skipped as those of a run that is over, since the
+// run goes on. A run on a machine has none.
 // Each error ends with [codeUsed]. The reads end at deadline, the end of the run's setup,
 // and have no such end when deadline is zero.
-func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.Time) (*preparation.WorkBranch, error) {
-	if r == nil || r.snapshot == nil || r.target.Version == "" || r.target.System != run.System() {
+func (r *codeRun) readBranch(ctx context.Context, run runCalls, system string, own []runapi.PushedEntry, deadline time.Time) (*preparation.WorkBranch, error) {
+	if r == nil || r.snapshot == nil || r.target.Version == "" || r.target.System != system {
 		return nil, nil
 	}
 	if r.startsAtBase() && len(r.target.Listed) == 0 {
@@ -126,7 +130,7 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		return nil, errors.New(textNoPlace)
 	}
 	branch := &preparation.WorkBranch{Ref: r.writePlace.Ref, Place: r.writePlace.Ref, Collection: r.writePlace.Collection}
-	pushed := snapshot.PushedCommits
+	pushed := slices.Concat(snapshot.PushedCommits, own)
 	if len(r.target.Listed) > 0 {
 		branch.Fallback = branch.Ref
 	}
@@ -157,9 +161,10 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		// A commit that the start's run pushed after the start, which no version of the run
 		// confirms, counts as a cancelled run's: the run does not move there, and its push
 		// replaces it.
-		pushed = slices.Clone(pushed)
 		for _, i := range skipped {
-			pushed[at[i]].Cancelled = true
+			if at[i] < len(snapshot.PushedCommits) {
+				pushed[at[i]].Cancelled = true
+			}
 		}
 	}
 

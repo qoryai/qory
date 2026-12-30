@@ -87,3 +87,23 @@ func Written(s Setting) bool {
 // Identity reports whether key is one of the two keys of a commit's identity, which an
 // agent sets to commit, and which make git run no program.
 func Identity(key string) bool { return key == "user.name" || key == "user.email" }
+
+// CopyIdentity sets the name and the email that a repository has in its configuration in another
+// one, which keeps those that it has. from and to run git in the one and in the other. The
+// configuration of a repository includes the files that it names, as for each other git there: a
+// clone brings none, so a person set them.
+func CopyIdentity(from, to func(args ...string) (string, error)) error {
+	for _, key := range []string{"user.name", "user.email"} {
+		value, err := from("config", "--local", "--includes", "--get", key)
+		if err != nil {
+			continue
+		}
+		if _, err := to("config", "--local", "--includes", "--get", key); err == nil {
+			continue
+		}
+		if _, err := to("config", key, strings.TrimSpace(value)); err != nil {
+			return err
+		}
+	}
+	return nil
+}

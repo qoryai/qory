@@ -122,6 +122,8 @@ func fromAnswerOnly(cmd *cobra.Command, runtime string, extra []string) error {
 // the id of the documents' subject when the subject is a work item, and "" for a subject
 // of another kind or none; subjectKind is the subject's kind.
 type codeRun struct {
+	// byMember is a run on a member's computer, set for the reads of [codeRun.folderExtensions].
+	byMember    bool
 	subjectKind string
 	runtime     string
 	settings    []provisioner.Setting
@@ -965,10 +967,18 @@ const inputsMember = "qory"
 // for a person's run. Each field is one member, always written, except BranchBase,
 // MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, HookSession, HookNotes,
 // StepResults, StartHooks, Outbox, RuntimeLimits, PreviousSession, ChangeRequests, Process,
-// Trigger, StartedBy, KeyShapes and Model, and Outputs, which is no member.
+// Trigger, StartedBy, KeyShapes, Model, Session and Repositories, and Outputs, which is no
+// member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
+	// Session is the number of the session, for one of a member alone: the harness takes it as
+	// the sign of a session on a member's computer. 0, and no member, for any other.
+	Session int `json:"session,omitempty"`
+	// Repositories are the paths of the run's repositories, the target first and then the read
+	// targets, for a session of a member alone: any other session has them in the variable
+	// QORY_RUN_REPOSITORIES. nil, and no member, for a run whose target is no repository.
+	Repositories []string `json:"repositories,omitempty"`
 	// HarnessExtensions is the harness report's extensions, {} for none.
 	HarnessExtensions map[string]any `json:"harness_extensions"`
 	// Commands are the commands of the checkout's qory.yaml or harness.yaml, only the keys it
@@ -1012,7 +1022,8 @@ type qoryInputs struct {
 	// runtime writes into the agent, that model, see [agentModels]; {} for none.
 	AgentModels map[string]string `json:"agent_models"`
 	// ParsersPath is [parsersPath], the folder that the harness requires the parser
-	// packages of the agent image from.
+	// packages of the agent image from. In a member's session, it and CodeGrammars are
+	// folders of the cache, or "", see [memberStart.addParsers].
 	ParsersPath string `json:"parsers_path"`
 	// CodeGrammars is [codeGrammars], the folder of the grammars that the harness loads
 	// with web-tree-sitter from ParsersPath, with grammars.json, which lists them.

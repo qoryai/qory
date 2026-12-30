@@ -27,12 +27,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/qoryai/qory/internal/proxygit"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // Host is the host the server answers for.
@@ -412,7 +414,8 @@ func (s *Server) RepositoryWithLinks(t *testing.T, path, branch string, files, l
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	Git(t, s.Root, "clone", "--quiet", "--bare", work, dest)
+	// A push to the server gets the options from the repository alone.
+	Git(t, s.Root, slices.Concat([]string{"clone", "--quiet", "--bare"}, testenv.NoMaintenance, []string{work, dest})...)
 	return Git(t, work, "rev-parse", "HEAD")
 }
 
@@ -420,7 +423,7 @@ func (s *Server) RepositoryWithLinks(t *testing.T, path, branch string, files, l
 // and returns its output, trimmed; it fails the test on an error.
 func Git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", slices.Concat(testenv.NoMaintenance, args)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	out, err := cmd.CombinedOutput()

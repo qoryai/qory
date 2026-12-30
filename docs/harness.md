@@ -371,8 +371,13 @@ reviewer that reads only some files lists them in its frontmatter, `paths: ["**/
 The home's `roles.json` contains each member with its `paths`, and the agent files that
 qory writes for a runtime leave the key out.
 
+A workflow can also name its reviewers one by one, with `reviewers: [proposal-reviewer]` in
+place of `review_group`. Each name is an agent of the harness, or a role that one agent
+fills. This starts no review session, and the agent files of these agents stay as they are.
+
 A group that the `review_group` of a workflow names is the reviewers of a review session,
-and on Claude Code their agent files have no Bash and no Agent. qory writes the
+and on Claude Code their agent files have no Bash and no Agent, except when you [take on a
+work item on your computer](work-item.md). qory writes the
 frontmatter of each member itself, in this order: `name`, set to the entry's name, then
 `description`, then `color`, `effort`, `maxTurns` and `model`, then `tools` without any
 `Bash` entry (also one with a rule, such as `Bash(git)`), then `disallowedTools` with
@@ -1017,7 +1022,7 @@ An agent's `tools` key limits what the agent can use on Claude Code. An agent wi
 
 On Codex, qory writes `[features]` with `shell_tool = false` into the agent's file `agents/<name>.toml` when the agent has a `tools` key that lists none of `Read`, `Grep`, `Glob`, `Bash` and `PowerShell`. That agent has no shell. An agent with no `tools` key keeps the shell. An agent whose `disallowedTools` key lists `Bash` has no shell either, so it reads no files on Codex. Codex 0.149.0 or later reads this setting.
 
-Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can also run commands on Codex. A rule such as `Read(./docs/**)` or `Bash(git:*)` does not limit it there. A reviewer of a review session, a member of a group that the `review_group` of a workflow names, is the exception: in that session, it has no shell on Codex, and reads files with the tools of [`qory_review`](run.md#a-limited-session-on-codex). What limits any other agent is the same as for the session that starts it: behind a wall, the container, the read-only checkout of a run or an agent hook that only reads, and the harness's hooks; without a wall, Codex's sandbox and the harness's hooks.
+Codex reads files through the shell, so an agent that lists `Read`, `Grep` or `Glob` can also run commands on Codex. A rule such as `Read(./docs/**)` or `Bash(git:*)` does not limit it there. A reviewer of a review session, a member of a group that the `review_group` of a workflow names, is the exception: in that session, in a run on a machine, it has no shell on Codex, and reads files with the tools of [`qory_review`](run.md#a-limited-session-on-codex). What limits any other agent is the same as for the session that starts it: behind a wall, the container, the read-only checkout of a run or an agent hook that only reads, and the harness's hooks; without a wall, Codex's sandbox and the harness's hooks.
 
 Codex has no setting for any other tool of an agent. An agent without `Write` or `Edit` in its `tools` key can still write files with Codex's `apply_patch` tool, because Codex cannot turn that tool off for one agent. An agent's file [cannot set the agent's sandbox](https://learn.chatgpt.com/docs/agent-configuration/subagents) either.
 

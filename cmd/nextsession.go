@@ -77,7 +77,20 @@ type nextSender func(ctx context.Context, body []byte) ([]byte, error)
 //
 // A request with no response, a refusal of the gateway's, and a refusal of Qory Apiary's
 // with a status of 500 or above or the code rate_limited are sent again, see [retryNext].
+//
+// The run is one on a machine: the schema cannot check that Qory Apiary sends such a run the
+// time limit of each session, so an answer without it is one outside its schema here.
 func askNextSession(ctx context.Context, send nextSender, session int, out session.Outcome, d provisioner.DraftFacts) (contracts.NextSessionAnswer, string, error) {
+	a, ended, err := askAnyNextSession(ctx, send, session, out, d)
+	if err == nil && a.Next == contracts.NextSessionKindSession && a.TimeLimitMinutes == 0 {
+		return contracts.NextSessionAnswer{}, "", nextUnread(session, errors.New("it breaks next-session-answer.schema.json"))
+	}
+	return a, ended, err
+}
+
+// askAnyNextSession is [askNextSession] for a run on a machine or on a member's computer,
+// whose sessions have no time limit.
+func askAnyNextSession(ctx context.Context, send nextSender, session int, out session.Outcome, d provisioner.DraftFacts) (contracts.NextSessionAnswer, string, error) {
 	body, err := provisioner.NextSessionBody(session, out.State, out.Reason, d)
 	if err != nil {
 		return contracts.NextSessionAnswer{}, "", fmt.Errorf(textNextNoBody, requestName(session, false), shownError(err))
@@ -110,9 +123,14 @@ func askNextSession(ctx context.Context, send nextSender, session int, out sessi
 	}
 	a, err := provisioner.ReadNextSessionAnswer(answer)
 	if err != nil {
-		return contracts.NextSessionAnswer{}, "", fmt.Errorf(textNextUnread, requestName(session, false), unreadAnswer(err))
+		return contracts.NextSessionAnswer{}, "", nextUnread(session, err)
 	}
 	return a, "", nil
+}
+
+// nextUnread is the error of an answer to the request after session that err shows unread.
+func nextUnread(session int, err error) error {
+	return fmt.Errorf(textNextUnread, requestName(session, false), unreadAnswer(err))
 }
 
 // unreadAnswer is the line of an answer that err, an error of

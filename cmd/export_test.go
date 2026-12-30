@@ -34,6 +34,8 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/foragerdir"
+	"github.com/qoryai/qory/internal/membersession"
+	"github.com/qoryai/qory/internal/parserfetch"
 	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
@@ -2073,3 +2075,158 @@ func ForagerVersion() string { return builtForager() }
 
 // QoryVersion is the qory_version this qory reports, its version's title.
 func QoryVersion() string { return build().title() }
+
+// SetMemberSleep replaces the waits of qory apiary mcp between two requests, and returns
+// what puts them back.
+func SetMemberSleep(sleep func(context.Context, time.Duration) error) (restore func()) {
+	old := memberSleep
+	memberSleep = sleep
+	return func() { memberSleep = old }
+}
+
+// SetMemberClock replaces the clock of the requests of a qory apiary mcp that starts, and returns
+// what puts it back.
+func SetMemberClock(now func() time.Time) (restore func()) {
+	old := memberNow
+	memberNow = now
+	return func() { memberNow = old }
+}
+
+// SetMemberCheck sets the check of qory apiary mcp for the artifacts and the verdicts that
+// the commands of a member's session send, and returns what puts the one of before back.
+func SetMemberCheck(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) (restore func()) {
+	return setMemberReady(func(s *memberStart) (memberReady, error) { return memberReady{check: check}, nil })
+}
+
+// setMemberReady has each take of qory apiary mcp prepare its session with ready, which knows no
+// harness, and answer as a take without a run does. It returns what puts the one of before back.
+func setMemberReady(ready func(*memberStart) (memberReady, error)) (restore func()) {
+	old := memberPrepare
+	memberPrepare = func(s *memberStart, _ context.Context) (memberReady, error) {
+		r, err := ready(s)
+		r.text = takenText(s.answer)
+		return r, err
+	}
+	return func() { memberPrepare = old }
+}
+
+// SetMemberPrepare has each take prepare its session as outside a test, after another of these
+// functions, and returns what puts the one of before back.
+func SetMemberPrepare() (restore func()) {
+	old := memberPrepare
+	memberPrepare = (*memberStart).prepare
+	return func() { memberPrepare = old }
+}
+
+// SetMemberParsers has the sessions of a member get the parsers with fetch, and returns what puts
+// the one of before back.
+func SetMemberParsers(fetch func(context.Context, io.Writer) (parserfetch.Folder, error)) (restore func()) {
+	old := fetchParsers
+	fetchParsers = fetch
+	return func() { fetchParsers = old }
+}
+
+// SetMemberStop has stop called after each step of the preparation of a session, and returns what
+// puts the one of before back.
+func SetMemberStop(stop func(membersession.Step) error) (restore func()) {
+	old := memberStop
+	memberStop = stop
+	return func() { memberStop = old }
+}
+
+// SetBringInBase has merge bring the base into the checkout at root, on the branch ref, and
+// returns what puts the one of before back.
+func SetBringInBase(merge func(root, ref string) error) (restore func()) {
+	return SetMemberPusher(TestPusher{Merge: merge})
+}
+
+// TestPusher is the push of a member's session in a test: each function gets the root of the
+// checkout and the branch.
+type TestPusher struct {
+	CommitLeft func(root, ref string) error
+	Merge      func(root, ref string) error
+	Push       func(root, ref string) (string, error)
+	OpenMerge  func(root, ref string) (bool, error)
+	MergeStart func() string
+}
+
+// SetMemberPusher has the sessions of a member push with p, and returns what puts the push of
+// before back.
+func SetMemberPusher(p TestPusher) (restore func()) {
+	old := memberPusherOf
+	memberPusherOf = func(s *memberStart) (memberPusher, error) { return testPusher{p, s}, nil }
+	return func() { memberPusherOf = old }
+}
+
+type testPusher struct {
+	p TestPusher
+	s *memberStart
+}
+
+func (t testPusher) commitLeft(context.Context, int64) error {
+	return t.p.CommitLeft(t.s.place.Root, t.s.branch.Ref)
+}
+
+func (t testPusher) merge(ctx context.Context, _ string) (string, error) {
+	if t.p.Merge != nil {
+		if err := t.p.Merge(t.s.place.Root, t.s.branch.Ref); err != nil {
+			return "", err
+		}
+	}
+	head := headCommit(ctx, t.s.place.Root)
+	t.s.state.Done.Head = head
+	return head, nil
+}
+
+func (testPusher) base(bool, bool) (state, version string) { return "", "" }
+
+func (testPusher) told() {}
+
+func (t testPusher) push(ctx context.Context, _ string, _ bool) (membersession.Pushed, error) {
+	text, err := t.p.Push(t.s.place.Root, t.s.branch.Ref)
+	return membersession.Pushed{At: time.Now(), Text: text, Commit: headCommit(ctx, t.s.place.Root)}, err
+}
+
+func (t testPusher) openMerge(context.Context) (bool, error) {
+	return t.p.OpenMerge(t.s.place.Root, t.s.branch.Ref)
+}
+
+func (t testPusher) ready(*workflowHarness, string, string, writtenInputs) {}
+
+func (t testPusher) mergeStart() string { return t.p.MergeStart() }
+
+// SetStartWait has a take wait for its preparation for at most wait, and returns what puts the
+// limit of before back.
+func SetStartWait(wait time.Duration) (restore func()) {
+	old := startWait
+	startWait = wait
+	return func() { startWait = old }
+}
+
+// SetMemberHome has the takes of qory apiary mcp give the composed home, waits wait in a call
+// of get_result, and returns what puts both of before back.
+func SetMemberHome(home string, wait time.Duration) (restore func()) {
+	before := jobWait
+	jobWait = wait
+	prepare := setMemberReady(func(*memberStart) (memberReady, error) { return memberReady{home: home}, nil })
+	return func() { prepare(); jobWait = before }
+}
+
+// KeepTempFolders keeps the entries of the PATH in folders for temporary files, where the tests
+// have their programs, for this process.
+func KeepTempFolders() { tempFolders = func() []string { return nil } }
+
+// SetMemberRules has qory apiary mcp check what a session of workflow, one of workflows,
+// sends with the push checks of home, and returns what puts the check of before back.
+func SetMemberRules(home, inputs, workflow string, workflows map[string]stack.Workflow) (restore func()) {
+	return setMemberReady(func(s *memberStart) (memberReady, error) {
+		now := s.calls.now.Load()
+		api, err := s.calls.runAPI(now)
+		if err != nil {
+			return memberReady{}, err
+		}
+		r := memberRules{home: home, workflows: workflows, workflow: workflow, access: stack.AccessWrite, inputs: inputs, inputsData: now.inputs}
+		check, err := r.check(api, filepath.Join(s.Dir(), pushChecksDir))
+		return memberReady{home: home, check: check}, err
+	})
+}

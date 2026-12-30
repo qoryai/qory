@@ -498,8 +498,8 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 			if c.noCriteria {
 				steps, results, unlocked = nil, "", &criteriaVersion{none: true, ids: []string{}}
 			}
-			_, err := planVerifyReview(t.Context(), reviewJoinSetup{
-				run: serverRun{server: pullRequestServer(t, c.version)}, spec: spec, workflow: "review-changes", root: cwd, cwd: cwd,
+			_, err := planVerifyReview(t.Context(), spec, reviewJoinSetup{
+				run: serverRun{server: pullRequestServer(t, c.version)}, workflow: "review-changes", root: cwd, cwd: cwd,
 				branch: &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop", Commit: head}}},
 				number: 2, runtime: "claude", findings: stagedRun(t, newFakeApiary()), res: reviewGroupResult(),
 				target: &contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}},

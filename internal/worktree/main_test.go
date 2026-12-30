@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/internal/hostgit"
+	"github.com/qoryai/qory/internal/testenv"
 	"github.com/qoryai/qory/internal/worktree"
 )
 
@@ -45,7 +46,8 @@ func TestMainReturnsAGitTooOld(t *testing.T) {
 
 // TestMainAndListReadAPathWithALineEndWhole lists the working trees of a checkout and of
 // a worktree whose folder names have a line end in them: git lists them with -z, and
-// Main and List return the whole paths.
+// Main and List return the whole paths. MemberMain does too, with a git that starts in the root
+// folder.
 func TestMainAndListReadAPathWithALineEndWhole(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -80,5 +82,12 @@ func TestMainAndListReadAPathWithALineEndWhole(t *testing.T) {
 	entries, err := worktree.List(root)
 	if err != nil || len(entries) != 2 || entries[0].Path != root || entries[1].Path != wt || entries[1].Branch != "feature" {
 		t.Errorf("entries %+v, %v, want %q and %q on feature", entries, err, root, wt)
+	}
+	testenv.Shim(t, "git", root, wt)
+	t.Chdir(wt)
+	for _, dir := range []string{root, wt, "."} {
+		if got, err := worktree.MemberMain(dir); err != nil || got != root {
+			t.Errorf("in %q the main checkout of a member is %q, %v, want %q", dir, got, err, root)
+		}
 	}
 }

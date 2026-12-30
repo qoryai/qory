@@ -6,9 +6,9 @@ run, as one JSON document, so that a person or an agent can find why the run fai
 `qory apiary variable list`, `set` and `unset` list, set and remove the variables and
 secrets of an organisation, a workspace or a target.
 
-qory signs each request with a key stored on this computer, which
-`qory apiary enrol <server> <code>` makes and enrols once per server: a diagnostics key
-for the lists and the diagnostics, and your member key for `set` and `unset`.
+qory signs each request with a key stored on this computer, made once per server: a
+diagnostics key for the lists and the diagnostics, which `qory apiary enrol <server> <code>`
+makes, and your member key for `set` and `unset`, which `qory apiary login <address>` makes.
 
 ```sh
 qory apiary enrol https://apiary.example qecd_F1XT-0RE0-0000-0000-0000-0000-00.uoES-kuj1vk0sq0qoGlmAg
@@ -16,10 +16,13 @@ qory apiary run list --state failed --since 24h
 qory apiary run diagnose rn_0123456789abcdef
 qory apiary run diagnose rn_0123456789abcdef --server https://apiary.example
 qory apiary run diagnose rn_0123456789abcdef > diagnostics.json
-qory apiary enrol https://apiary.example qecm_F1XT-0RE0-0000-0000-0000-0000-00.uoES-kuj1vk0sq0qoGlmAg
+qory apiary login https://apiary.example
 qory apiary variable list --workspace acme/web
 echo https://api.example.com | qory apiary variable set API_URL --workspace acme/web
 ```
+
+To take on a work item in Claude Code or Codex, log in with `qory apiary login <address>`, see
+[Take on a work item on your computer](work-item.md).
 
 ## The diagnostics key
 
@@ -34,22 +37,17 @@ writes neither.
 
 ## The member key
 
-A member key is an access key of kind `member`, made on this computer as a diagnostics
-key is. It acts as you: Qory Apiary gives it your roles, for setting and unsetting
-variables and secrets alone, and shows you as the person who made each change. You make
-its code on your account page in Qory Apiary, under **Keys for qory**, and revoke the key
-there. An instance admin may revoke it too.
+A member key is an access key of kind `member`, made on this computer when you log in with
+`qory apiary login <address>`, see [Set it up](work-item.md#set-it-up). It acts as you: Qory
+Apiary gives it your roles, for work items, variables and secrets alone, and shows you as the
+person who made each change. qory writes the key to the directory `member` in the server's
+directory, beside the diagnostics key.
 
-To enrol it, run `qory apiary enrol <server> <code>` with the code, which starts with
-`qecm_`, as in [Enrol a diagnostics key](#enrol-a-diagnostics-key). qory writes the key
-to the directory `member` in the server's directory, beside the diagnostics key, and
-prints:
+Without Claude Code or Codex, the log-in stores the key, so `qory apiary variable set` works,
+and then ends with the error `Claude Code or Codex not found. Install one, then run this again.`
 
-```text
-Enrolled member key ak_0123456789abcdef for apiary.example.
-```
-
-`qory access-key enrol` stops at a member code, before anything is made or sent.
+To log out, open **Computers** on your account page in Qory Apiary. An instance admin can log
+you out too.
 
 ## Enrol a diagnostics key
 
@@ -99,9 +97,9 @@ If Qory Apiary refuses the code or the key, qory moves the new secret aside to
 
 ## The files
 
-`qory apiary enrol` writes the keys to one directory per server, under the user's
-configuration directory, `$XDG_CONFIG_HOME/qory` or `~/.config/qory`, and the other
-`qory apiary` commands read them from there:
+`qory apiary enrol` and `qory apiary login` write the keys to one directory per server, under
+the user's configuration directory, `$XDG_CONFIG_HOME/qory` or `~/.config/qory`, and the
+other `qory apiary` commands read them from there:
 
 ```text
 ~/.config/qory/apiary/                  mode 0700
@@ -304,8 +302,8 @@ folders stays as it is. qory prints one line per file it writes, and exits 1 whe
 cannot write one.
 
 qory signs the agent's commands with the keys on this computer: a diagnostics key to
-read runs, and a member key to set variables, which you make on your account page in
-Qory Apiary. Enrol each key with `qory apiary enrol <server> <code>`.
+read runs, which you enrol with `qory apiary enrol <server> <code>`, and your member key to
+set variables, which you get with `qory apiary login <address>`.
 
 ## Errors
 
@@ -329,11 +327,10 @@ Each error's first line starts with the fix.
 
 | First line | What happened |
 |---|---|
-| `Use a diagnostics code, qecd_..., or a member code, qecm_..., from Qory Apiary: ...` | The code is neither a diagnostics nor a member code, or does not read. Nothing was sent. |
-| `Remove access-key-secret and apiary.json from <dir> to enrol a new <kind> key for <host>: the directory contains a <kind> key already.` | The key's directory contains a key. Nothing was sent. |
-| `Get a new diagnostics enrolment code from Instance settings > Diagnostics keys in Qory Apiary: <host> refused the code as used, expired or cancelled (unauthorized, 401).` | The diagnostics code was used, has expired or was cancelled. |
-| `Make a new code on your account page in Qory Apiary, under Keys for qory: <host> refused the code as used, expired or cancelled (unauthorized, 401).` | The member code was used, has expired or was cancelled. |
-| `Ask an instance admin of <host> to revoke the access key <id>: Qory Apiary enrolled it for ..., not as a <kind> key, so qory kept nothing.` | Qory Apiary enrolled the key as another kind. The key is active, and qory deleted its secret. |
+| `Use a diagnostics code, qecd_..., from Qory Apiary: ...` | The code is no diagnostics code, or does not read. Nothing was sent. |
+| `Remove access-key-secret and apiary.json from <dir> to enrol a new diagnostics key for <host>: the directory contains a diagnostics key already.` | The key's directory contains a key. Nothing was sent. |
+| `Get a new diagnostics enrolment code from Instance settings > Diagnostics keys in Qory Apiary: <host> refused the code as used, expired or cancelled (unauthorized, 401).` | The code was used, has expired or was cancelled. |
+| `Ask an instance admin of <host> to revoke the access key <id>: Qory Apiary enrolled it for ..., not as a diagnostics key, so qory kept nothing.` | Qory Apiary enrolled the key as another kind. The key is active, and qory deleted its secret. |
 | `Check that <server> is the Qory Apiary server that issued the code, then run the same command again within 15 minutes: ...` | The response is not signed with the server key whose fingerprint is in the code. qory stored no key. |
 | `Check that <server> is reachable, then run the same command again within 15 minutes to retry with the same key: <error>.` | The request did not reach Qory Apiary, or no response came. |
 | `Run the same command again to finish the enrolment: Qory Apiary enrolled the key <id>, and <error>.` | A file of the key could not be written after Qory Apiary enrolled it. |
@@ -377,8 +374,12 @@ not reachable, and with these:
 | `Pass --<flag> as ...` | The scope is outside its rule, and the next line contains it. Nothing was sent. |
 | `Pass a name of letters, digits and _ that does not start with a digit, at most 128 characters, such as API_URL.` | The name is outside its rule. Nothing was sent. |
 | `Pass one name, such as API_URL: ...` | No name, or more arguments than the name. Nothing was sent. |
-| `Enrol a member key first: make a code on your account page.` | `set` or `unset` found no member key. Nothing was sent. |
-| ``Remove access-key-secret and apiary.json from <dir>, then run `qory apiary enrol <server> <code>` again: <host> did not accept the member key <id> (401).`` | Qory Apiary has no such key, has revoked it, or this computer's clock is more than 300 seconds off; the next line says so. |
+| `Log in first: qory apiary login <address>` | `set` or `unset` found no member key. Nothing was sent. |
+| `Log in again: qory apiary login <address>` | This computer is logged out in Qory Apiary. Nothing changed. |
+| `Check this computer's clock, then try again: your log-in was not accepted.` | This computer's clock is more than 300 seconds off. Nothing changed. |
+| `Check that <server> is reachable: <error>.` | The request did not reach Qory Apiary, or its response did not come. When `set` or `unset` sent the request, the next line says that qory cannot tell whether Qory Apiary saved the change. |
+| `Check that <server> is reachable, then try again: 502 Bad Gateway.` | Qory Apiary did not answer `set` or `unset`, as while it restarts; the status can also be 503 or 504. The next line says that qory cannot tell whether Qory Apiary saved the change. |
+| `Check the address <address>, then log in again: another server answered.` | The response to `set` or `unset` is not signed with the server's key. The next line says that qory cannot tell whether Qory Apiary saved the change. |
 | `<host> did not save <NAME> on <scope>: <field> <reason> (not_saved, 422).` | Qory Apiary did not save the change, for the reason it gives, such as a name that a scope above locks. |
 | `Ask an owner or admin of <scope> to set <NAME>: your role cannot change variables (forbidden, 403).` | Your role in the scope may not set or unset variables; `unset` says unset. |
 | `Check <scope>: it does not exist on <host>, or you are not a member of it (not_found, 404).` | `set` or `unset` found no such scope for you. For `unset`, the scope may also not set the name. |

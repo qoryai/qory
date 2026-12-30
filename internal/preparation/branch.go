@@ -260,6 +260,8 @@ type WorkRepository struct {
 	// ended by a space, so that a WorkRepository stays comparable: the run's commits leave out
 	// their history.
 	bases string
+	// atServer is the heads of the branch and of its base at the server, for a member's push.
+	atServer string
 	// conflict is the last merge with conflicts that [MergeBase] made, zero for none.
 	conflict mergeConflict
 	// listedHead is the head of Ref at the forge that [RunAt] fetched for a Listed folder:
@@ -499,16 +501,25 @@ func NewerBase(ctx context.Context, base []string, system, path, stored, cut, he
 	if err != nil {
 		return "", limited(ctx, reads, err)
 	}
-	onHead, err := h.descends(reads, stored, head)
+	newer, err := h.newer(reads, stored, cut, head)
 	if err != nil {
 		return "", limited(ctx, reads, err)
+	}
+	return newer, nil
+}
+
+// newer is [NewerBase] for two commits of h that differ.
+func (h *history) newer(ctx context.Context, stored, cut, head string) (string, error) {
+	onHead, err := h.descends(ctx, stored, head)
+	if err != nil {
+		return "", err
 	}
 	if !onHead {
 		return cut, nil
 	}
-	older, err := h.descends(reads, cut, stored)
+	older, err := h.descends(ctx, cut, stored)
 	if err != nil {
-		return "", limited(ctx, reads, err)
+		return "", err
 	}
 	if older {
 		return stored, nil

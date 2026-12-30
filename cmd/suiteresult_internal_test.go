@@ -130,7 +130,7 @@ func TestOutputWithNoTextLineInTheCapHasTheLineInTheFileAndTheFinding(t *testing
 		t.Fatal(err)
 	}
 	h.suiteRun.findings = &findingsRun{code: &codeRun{snapshot: &snapshot}}
-	end := h.suiteRun.endingFor(nil, suite.Outcome{State: suite.Failed}, nil, &session.Result{After: res})
+	end := h.suiteRun.endingFor(nil, suite.Outcome{State: suite.Failed}, nil, h.stepOf(res))
 	if end.Tail != noTextLine {
 		t.Errorf("the ending has the tail %q, want %q", end.Tail, noTextLine)
 	}

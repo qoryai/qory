@@ -87,7 +87,8 @@ type stepsRun struct {
 	foragerFiles, written []string
 	limits                wall.Limits
 	// helper is the wall's helper, qory's Linux build, which the steps of a manifest with
-	// start run as their relay, see [stepsRun.copyRelay].
+	// start run as their relay, see [stepsRun.copyRelay]; "" when the steps reach the app on
+	// localhost without one.
 	helper string
 	// spec is the spec of the session after the steps. The image resolver and the command of
 	// each step with harness get its HarnessHome, and the command of each step with variables

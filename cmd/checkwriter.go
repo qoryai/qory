@@ -137,10 +137,12 @@ var (
 
 // lockClone is [pushcheck.Checker.Clone]: for a push of a lock type of the session, a
 // fresh clone at at of the head of the run's target, the first repository of the work
-// branch, in the working folder, see [preparation.SessionClone], and the target's folder.
+// branch, in the working folder, see [preparation.SessionClone], and in a member's session
+// [preparation.MemberClone], and the target's folder.
 // Each further repository is cloned in its folder in the clone: a read target, which no
 // push moves, at its start commit, see [preparation.StartClone]; the folder of a listed
-// change request that the session writes at its head, see [preparation.HeadCloneIn]. Both
+// change request that the session writes at its head, see [preparation.HeadCloneIn], and in a
+// member's session [preparation.MemberCloneIn]. Both
 // first stop on a link on the way to the folder. The push check then reads the session's
 // commits from a clone that the agent cannot write, so it refuses a lock that the checks
 // script's lock verb would refuse, whoever pushes it. Any other type, a run with no target
@@ -159,7 +161,11 @@ func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) 
 		return "", nil
 	}
 	folder := filepath.Join(l.dir, filepath.FromSlash(r.Dir))
-	if err := sessionClone(ctx, os.Environ(), folder, at, r); err != nil {
+	top := sessionClone
+	if p.byMember {
+		top = preparation.MemberClone
+	}
+	if err := top(ctx, os.Environ(), folder, at, r); err != nil {
 		return "", cloneRefused(r, r, err)
 	}
 	// A folder before those in it.
@@ -170,6 +176,9 @@ func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) 
 		clone := startClone
 		if f.Listed && !f.ReadOnly {
 			clone = headClone
+			if p.byMember {
+				clone = preparation.MemberCloneIn
+			}
 		}
 		if err := clone(ctx, os.Environ(), l.dir, filepath.Join(l.dir, filepath.FromSlash(f.Dir)), at, f.Dir, f); err != nil {
 			return "", cloneRefused(r, f, err)

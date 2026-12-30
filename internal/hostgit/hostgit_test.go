@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/internal/hostgit"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // TestMain runs every test of the package with a home, the XDG directories and the
@@ -247,6 +248,24 @@ func TestGitRunsByItsResolvedPath(t *testing.T) {
 		}
 		if _, err := os.Stat(marker); err == nil {
 			t.Errorf("%s: the git the link leads to now ran", c.name)
+		}
+	}
+}
+
+// TestFromRootStartsGitOutsideTheRepository has a git that is the shim of a version manager: it runs the
+// program that a file of its working folder names. The file of the repository names none.
+func TestFromRootStartsGitOutsideTheRepository(t *testing.T) {
+	hermetic(t)
+	dir := newRepo(t)
+	testenv.Shim(t, "git", dir)
+	t.Chdir(dir)
+	for _, in := range []string{dir, "."} {
+		cmd, err := hostgit.Command(hostgit.FromRoot(context.Background()), in, "rev-parse", "--show-toplevel")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := cmd.CombinedOutput(); err != nil || filepath.Base(strings.TrimSpace(string(out))) != filepath.Base(dir) {
+			t.Errorf("in %s git prints %s, %v", in, out, err)
 		}
 	}
 }

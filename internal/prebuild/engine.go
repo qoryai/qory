@@ -20,6 +20,7 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/procgroup"
 )
 
 // AllowedEnv are the variables of this process's environment that reach the programs
@@ -219,7 +220,7 @@ func (e engine) run(ctx context.Context, stdin io.Reader, stdout io.Writer, name
 		c.Stderr = tail
 	}
 	c.WaitDelay = grace
-	group(c)
+	procgroup.Set(c)
 	err := c.Run()
 	if l, ok := tail.(*cliLog); ok {
 		if ferr := l.flush(); err == nil {
@@ -227,7 +228,7 @@ func (e engine) run(ctx context.Context, stdin io.Reader, stdout io.Writer, name
 		}
 	}
 	if ctx.Err() != nil {
-		endGroup(c, time.Now().Add(grace))
+		procgroup.End(c, time.Now().Add(grace))
 		return ctx.Err()
 	}
 	if err == nil {

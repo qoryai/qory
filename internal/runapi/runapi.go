@@ -614,6 +614,25 @@ type PushedCommit struct {
 	Collection string `json:"collection"`
 	WritePath  string `json:"write_path"`
 	Commit     string `json:"commit"`
+	// Commits are the newest commits of the push, 1 to [MaxCommitLines], a parent before its
+	// child, the last one Commit. Only a run that a member has sends them.
+	Commits []CommitLine `json:"commits,omitempty"`
+}
+
+// The limits of the commits of one [PushedCommit]: how many it has, and the characters of the
+// subject of each.
+const (
+	MaxCommitLines   = 20
+	MaxCommitSubject = 200
+)
+
+// CommitLine is one commit of a push: its full id, the first line of its message, at most
+// [MaxCommitSubject] characters with keys masked, and its committer time, RFC 3339 in UTC with
+// whole seconds.
+type CommitLine struct {
+	Commit  string `json:"commit"`
+	Subject string `json:"subject"`
+	Time    string `json:"time"`
 }
 
 // PushedCommitsBody is the body of one pushed-commits call, the report of the repositories

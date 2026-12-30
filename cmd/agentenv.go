@@ -171,10 +171,10 @@ func keptNames(spec *runSpec, d *wall.Docker, runAPI bool) (always, ca []string,
 }
 
 // hasRunAPI reports whether run has a run API: Forager sets QORY_RUN_API in each
-// session of the run to the base URL [openedRun.RunAPI] returns, which comes from the
+// session of the run to the base URL [runCalls.RunAPI] returns, which comes from the
 // gateway's response to the run's open, and sets no QORY_RUN_API for a run with none.
 // It is false too once the run is closing; no session joins the run then.
-func hasRunAPI(run openedRun) bool {
+func hasRunAPI(run runCalls) bool {
 	_, base, err := run.RunAPI()
 	return err == nil && base != ""
 }

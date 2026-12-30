@@ -11,11 +11,12 @@ qory signs each request with a key on this computer.
 
 - `run list`, `run diagnose` and `variable list` need a diagnostics key. An instance
   admin makes its code under Instance settings > Diagnostics keys in Qory Apiary.
-- `variable set` and `variable unset` need a member key. The person makes its code on
-  their account page in Qory Apiary, under Keys for qory.
+  The person enrols it once with `qory apiary enrol <server> <code>`.
+- `variable set` and `variable unset` need the person's log-in. The person runs
+  `qory apiary login <address>` once in their terminal, where qory asks for their password.
 
-The person enrols each key once with `qory apiary enrol <server> <code>`. If a command
-stops for a missing key, tell the person which key to enrol and where to make its code.
+If a command stops for a missing key or log-in, give the person the command to run. For the
+diagnostics key, tell them where to get the code.
 
 If keys for several servers are on this computer, add `--server <url>` to each command.
 

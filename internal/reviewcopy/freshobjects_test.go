@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -304,5 +305,47 @@ func TestCopyObjectsOnThisMachine(t *testing.T) {
 	}
 	if has(fake, blob) {
 		t.Error("the copy has the blob's id with the false bytes")
+	}
+}
+
+// TestRunHere copies the commit of a checkout on this machine and runs no program of it. A blob
+// whose bytes the source changed stops the copy, and Result says so.
+func TestRunHere(t *testing.T) {
+	c := newCheckout(t, "sha1")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	source := filepath.Join(c.dir, ".git")
+	copied := func() (Folder, error) {
+		f, err := New(filepath.Join(t.TempDir(), "review"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = filepath.WalkDir(f.Root(), func(p string, _ fs.DirEntry, _ error) error { return os.Chmod(p, 0o755) })
+		})
+		s, err := f.Session(source, c.head, c.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, s.RunHere(t.Context(), t.Output())
+	}
+	f, err := copied()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := f.Result(); err != nil || len(left) != 2 {
+		t.Errorf("the copy leaves out %v, %v", left, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.Commit(), "README.md")); string(b) != "new line\n" {
+		t.Errorf("the copy has %q, %v", b, err)
+	}
+	if _, err := os.Stat(c.marker); err == nil {
+		t.Error("a program of the checkout ran")
+	}
+
+	plant(t, source, testGit(t, c.dir, "rev-parse", "HEAD:README.md"), "blob", []byte("other\n"))
+	f, err = copied()
+	if _, why := f.Result(); err == nil || why == nil {
+		t.Errorf("the copy of a changed blob: %v, %v", err, why)
 	}
 }

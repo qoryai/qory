@@ -141,6 +141,26 @@ func TestAReadSessionWithNoReviewGroupReadsTheCheckoutBetweenTwoWriteSessions(t 
 	}
 }
 
+// TestAWorkflowWithReviewersStartsAsBefore is a write run whose session 2 is plain-read with
+// reviewers in its entry of the stack: it joins as a reading session, and is no review
+// session.
+func TestAWorkflowWithReviewersStartsAsBefore(t *testing.T) {
+	r, joins, p := reviewRunWith(t, reviewCfg{
+		stack: "workflows:\n  hello:\n    name: Hello\n    access: write\n    plan: build-plan\n" +
+			"  plain-read:\n    name: Read\n    access: read\n    reviewers: [code-reviewer]\n" +
+			"  review-changes: {name: Review changes}\n",
+	}, answerFor(2, "plain-read"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 {
+		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
+	}
+	wantsWriting(t, 1, joins[0], p.h.dir)
+	wantsReading(t, 2, joins[1], p.h.dir)
+	if rs, has := joins[1].qory["review_session"]; has {
+		t.Errorf("session 2 has qory.review_session %v, want none", rs)
+	}
+}
+
 // gitStatus is git status --porcelain of dir.
 func gitStatus(t *testing.T, dir string) string {
 	t.Helper()

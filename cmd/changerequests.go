@@ -296,7 +296,7 @@ func (c *codeRun) readFolderExtensions(ctx context.Context, branch *preparation.
 			e.HarnessExtensions, e.Commands = got.extensions, got.commands
 			continue
 		}
-		extensions, commands, err := folderExtensions(ctx, branch, cwd, *e)
+		extensions, commands, err := c.folderExtensions(ctx, branch, cwd, *e)
 		if err != nil {
 			return stopCompose(composeCause(err, error.Error), err)
 		}
@@ -308,14 +308,18 @@ func (c *codeRun) readFolderExtensions(ctx context.Context, branch *preparation.
 
 // folderExtensions is harness.extensions and the commands of the folder of e, as
 // [codeRun.readFolderExtensions] reads them.
-func folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string, e changeRequestEntry) (map[string]any, config.Commands, error) {
+func (c *codeRun) folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string, e changeRequestEntry) (map[string]any, config.Commands, error) {
 	i := folderIndex(branch, e.Folder)
 	if i < 0 {
 		return map[string]any{}, config.Commands{}, nil
 	}
 	commit := branch.Repositories[i].AtCheckout().Commit
 	folder := filepath.Join(cwd, filepath.FromSlash(e.Folder))
-	files, err := preparation.CommitFiles(ctx, os.Environ(), cwd, folder, commit, config.Names, maxFolderFile)
+	read := preparation.CommitFiles
+	if c.byMember {
+		read = preparation.MemberCommitFiles
+	}
+	files, err := read(ctx, os.Environ(), cwd, folder, commit, config.Names, maxFolderFile)
 	var refused *preparation.CommitFileError
 	switch {
 	case errors.As(err, &refused):

@@ -125,11 +125,17 @@ func artifactRefused(err error) bool {
 }
 
 // runAPIClient returns the client of the run the command runs in, or nil outside a run. The
-// default transport reaches the gateway through HTTP_PROXY.
+// default transport reaches the gateway through HTTP_PROXY. In a member's session the
+// client's requests go through the files of [filecall].
 func runAPIClient() (*runapi.Client, error) {
 	base := os.Getenv(envRunAPI)
 	if base == "" {
-		return nil, nil
+		place, err := servedPlace()
+		if err != nil || place == nil {
+			return nil, err
+		}
+
+		return runapi.New(memberBase, &http.Client{Timeout: runAPITimeout, Transport: memberTransport{place}})
 	}
 
 	return runapi.New(base, &http.Client{Timeout: runAPITimeout})
@@ -1212,12 +1218,15 @@ func checkoutRoot() (string, error) {
 // storeRoot returns the checkout of the store. In a wall it is the checkout of
 // [runStartFolder], so each command of the run finds one store from any folder. Under
 // sysbox-runc, a read run and a review join included, in a session with a Docker daemon,
-// and with no wall, it is the checkout that the working directory is in.
+// and with no wall, it is the checkout that the working directory is in. In a member's
+// session it is the folder that the member works in.
 func storeRoot() (string, error) {
 	if os.Getenv(envRunAPI) != "" {
 		if start := runStartFolder(); start != "" {
 			return checkout.Root(start)
 		}
+	} else if place := memberPlace(); place != nil {
+		return place.Root, nil
 	}
 
 	return checkoutRoot()
@@ -1345,7 +1354,7 @@ func (s *artifactStore) realDir(parts ...string) (string, error) {
 // can reset the shell to another folder between two commands, and elsewhere relative to
 // the working directory.
 func (s *artifactStore) shown(path string) string {
-	if os.Getenv(envRunAPI) != "" {
+	if os.Getenv(envRunAPI) != "" || memberPlace() != nil {
 		return path
 	}
 

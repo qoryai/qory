@@ -10,6 +10,7 @@ package reviewfiles
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,7 +167,7 @@ type toolResult struct {
 
 // call runs the tool whose name is in params. A tool's failure is a result with isError;
 // an unknown tool or arguments of the wrong form are an error of the request.
-func (s *server) call(params json.RawMessage) (any, *mcpserver.Error) {
+func (s *server) call(_ context.Context, _ *mcpserver.Client, params json.RawMessage) (any, *mcpserver.Error) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`

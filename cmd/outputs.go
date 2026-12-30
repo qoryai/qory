@@ -404,6 +404,9 @@ type runOutputs struct {
 	types        []exports.ProcessType
 	target       *contracts.Target
 	noRepository bool
+	// stored is told each type once its version is stored, before its files leave the outbox, nil
+	// for nobody.
+	stored func(typ string) error
 }
 
 // readyOutput is an output of the outbox that passed its checks: the version to store, and the

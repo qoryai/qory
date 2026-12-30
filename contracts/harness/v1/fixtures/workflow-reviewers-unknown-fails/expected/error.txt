@@ -1,0 +1,3 @@
+Change reviewers of propose-changes to agents.
+  agents/second-reader is no agent of the harness, and no role that one agent fills.
+  workflows.propose-changes is in the qory-stack.yaml of the base stack core@working-tree.

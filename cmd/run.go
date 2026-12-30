@@ -948,7 +948,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// hookHomes are the homes of the agent hooks of the session composed last, see
 			// [buildHookHomes]; hookLaunchOf makes the launch of such a hook's session against
 			// its home, set by prepareLaunch; sessionAgent is the member qory of the inputs.json
-			// of the session that joined last, as writeSessionInputs wrote it, and sessionFresh
+			// of the session that joined last, as writeInputs wrote it, and sessionFresh
 			// whether that session started on a fresh agent home.
 			var hookHomes []hookHome
 			// enrichNotes is the notes of the run's enrich hooks, which every inputs.json after
@@ -989,7 +989,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// session 1, see [beforeSessionLater]. A review join gets them from its plan.
 			var laterSteps bool
 			// inputsPending is what qory adds to the session's inputs.json, and the stage's
-			// outputs for outputs.json, set by prepareLaunch, which writeSessionInputs writes
+			// outputs for outputs.json, set by prepareLaunch, which writeInputs writes
 			// with the session's start values.
 			var inputsPending qoryInputs
 			// startsRan is the records of the start hooks that session 1 ran for the workflows of
@@ -1008,7 +1008,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var promptStarted string
 			// join is the spec of the session's join, after the image's switch, as
 			// [session.Run.Inside] reads it.
-			writeSessionInputs := func(join session.SessionSpec) error {
+			writeInputs := func(join session.SessionSpec) error {
 				// A person's run gets its inputs folder here, also one that registers itself
 				// through gateway.server.via: only a run given a run key or a run code has one
 				// from the start.
@@ -1020,115 +1020,50 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					in = dir
 				}
-				// shapes are the key shapes that forager.yaml adds, which go to key-shapes.json
-				// in the home.
-				shapes := addedKeyShapes(conf.Forager)
 				q := inputsPending
 				// The run's id is the one the session gets as QORY_RUN_ID.
-				q.RunID = spec.RunID
-				q.SessionEnv = run.SessionEnvPath()
-				q.StartCommits = startCommits(branch, cwd)
-				q.Install = q.Commands.Install
-				q.BranchBase = branchBase(branch)
-				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
-				q.RuntimeLimits = runtimeLimitsOf(inactivity, q.Runtime)
-				q.PreviousSession = previous
-				q.CredentialVariables = credentials
-				if len(shapes) > 0 {
-					q.KeyShapes = keyShapesFile
-				}
-				q.HookNotes = enrichNotes.entries()
-				if fromCode != nil {
-					// Session 1 reads each folder's extensions; a later session writes the same.
-					if err := fromCode.readFolderExtensions(setupCtx, branch, cwd); err != nil {
-						return err
-					}
-					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch, q.HarnessExtensions, q.Commands)
-					q.Process, q.Trigger, q.StartedBy = fromCode.process, fromCode.trigger, fromCode.startedBy
-				}
-				// An error is a runtime list that this build of qory cannot read, as
-				// [keptNames] returns it.
-				names, err := agentVariables()
-				if err != nil {
-					return err
-				}
-				q.AgentVariables = names
+				q.RunID, q.SessionEnv = spec.RunID, run.SessionEnvPath()
+				q.PreviousSession, q.CredentialVariables, q.HookNotes = previous, credentials, enrichNotes.entries()
 				if startSnapshot != "" {
 					q.StartArtifacts = filepath.Join(in, startArtifactsDir)
+				}
+				inputs := sessionInputs{
+					code: fromCode, dispatched: dispatched, in: in, home: at.home, homeStays: runHome == "",
+					qory: q, branch: branch, cwd: cwd, inactivity: inactivity, shapes: addedKeyShapes(conf.Forager), said: said,
 				}
 				// The session reads its outbox and its repositories' folders as its wall shows
 				// them, and the push checks read the paths on this machine. An error is the one
 				// the join would return.
-				agent := q
 				if walled {
-					inside, err := run.Inside(join)
-					if err != nil {
-						bound := at.root
-						if copied != nil {
-							bound = copied.dir.Work()
+					inputs.inside = func(agent qoryInputs) (qoryInputs, error) {
+						inside, err := run.Inside(join)
+						if err != nil {
+							bound := at.root
+							if copied != nil {
+								bound = copied.dir.Work()
+							}
+							if m := mountRefused(err, passed{foragerDir: foragerDir, stateDir: state, spec: &spec, root: bound, own: own}); m != nil {
+								return qoryInputs{}, m
+							}
+							return qoryInputs{}, err
 						}
-						if m := mountRefused(err, passed{foragerDir: foragerDir, stateDir: state, spec: &spec, root: bound, own: own}); m != nil {
-							return m
+						// A session that binds the checkout sees it at at.root, the mount's path,
+						// which Inside writes inside: cwd may reach it through a link. A review
+						// join and a copy bind another folder.
+						if copied == nil && bindsAt(join.Mounts, at.root) {
+							agent.StartCommits = startCommits(branch, belowRoot(at.root, cwd))
 						}
-						return err
+						return insideInputs(agent, inside), nil
 					}
-					// A session that binds the checkout sees it at at.root, the mount's path,
-					// which Inside writes inside: cwd may reach it through a link. A review
-					// join and a copy bind another folder.
-					if copied == nil && bindsAt(join.Mounts, at.root) {
-						agent.StartCommits = startCommits(branch, belowRoot(at.root, cwd))
-					}
-					agent = insideInputs(agent, inside)
 				}
-				sessionAgent = agent
-				// The files that inputs.json lists are beside it before it lists them.
-				if _, err := writeBeside(in, q, nil); err != nil {
-					return keyedError(fromCode, inputsNotWritten(err))
-				}
-				file, data, outputs, raw, err := fromCode.writeInputs(in, agent, q)
-				if err != nil {
-					return keyedError(fromCode, inputsNotWritten(err))
-				}
+				written, done, err := writeSessionInputs(setupCtx, inputs)
+				cleanups = append(cleanups, done)
+				sessionAgent = written.agent
 				// Every push check gets --inputs: the harness reads the repository's commands there.
-				checks.setInputs(file, raw)
-				// A home that is not this run's alone, from --home or harness.home, or an
-				// unwalled run's .qory/harness, keeps no copy once the run is over: a folder
-				// beside inputs.json that qory made goes also when a write into it fails, so
-				// the next run there finds none.
-				name, err := writeBeside(at.home, q, func(folder string) {
-					if runHome == "" {
-						copied := filepath.Join(at.home, folder)
-						cleanups = append(cleanups, func() { removeFolderCopy(copied, said) })
-					}
-				})
-				// The file of the key shapes goes before inputs.json, so that inputs.json never
-				// names a file that is not there yet.
-				if err == nil && len(shapes) > 0 {
-					if err = writeKeyShapes(at.home, shapes); err != nil {
-						name = keyShapesFile
-					} else if runHome == "" {
-						copied := filepath.Join(at.home, keyShapesFile)
-						cleanups = append(cleanups, func() { removeInputsCopy(copied, said) })
-					}
+				if written.file != "" {
+					checks.setInputs(written.file, written.checks)
 				}
-				if err == nil {
-					name, err = copyInputs(at.home, data, outputs)
-				}
-				if err != nil {
-					if !dispatched {
-						return personsInputsNotCopied(at.home, name, err)
-					}
-					return keyedError(fromCode, inputsNotCopied(at.home, name, err))
-				}
-				// A home that is not this run's alone, from --home or harness.home, or an
-				// unwalled run's .qory/harness, keeps no file of the run once the run is over.
-				if runHome == "" {
-					for _, name := range []string{inputsFile, outputsFile} {
-						copied := filepath.Join(at.home, name)
-						cleanups = append(cleanups, func() { removeInputsCopy(copied, said) })
-					}
-				}
-				return nil
+				return err
 			}
 			prepareLaunch := func(stepCtx context.Context, w io.Writer, n int) (freshHome bool, err error) {
 				// later is a session after the run's first, or the review that the run starts at,
@@ -1158,19 +1093,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if fromCode != nil {
 					composing.hookHomes = &hookHomesOf{workflow: fromCode.workflow, under: filepath.Dir(in), number: n}
 				}
-				c, err := composeForRun(w, composing, at, runtime, dispatched, walled)
-				if err != nil && composing.git != nil && composing.git.Named != nil {
-					return false, namedComposeError(err, composing.git.Named)
-				}
-				if err != nil && composing.git != nil {
-					return false, proxyComposeError(err, composing.git.Proxy, dispatched)
-				}
+				c, err := composeWorkflow(w, workflowCompose{options: composing, at: at, runtime: runtime, code: fromCode, dispatched: dispatched, walled: walled})
 				if err != nil {
 					return false, err
 				}
 				hookHomes = c.hookHomes
 				// The report on disk can be another run's by now, so the run reads what it composed.
-				rep, harness, workflows := c.rep, c.harness, c.workflows
+				rep, harness, workflows, types := c.rep, c.harness, c.workflows, c.types
 				sessionReport = rep
 				if !later {
 					composing.launched, composing.launchedConf = &rep, &c.conf
@@ -1180,28 +1109,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						building.moduleEnv = moduleEnv(c.res, at.home)
 					}
 				}
-				// A run from a run code reads the artifact types of a fetched process.yaml, which
-				// the compose did not check.
-				if fromCode != nil {
-					err := checkFetchedProcess(c.res)
-					if err != nil && composing.git != nil && composing.git.Named != nil {
-						return false, namedComposeError(input(err), composing.git.Named)
-					}
-					// A shown harness's line starts and ends as a hidden one's does, see
-					// [hiddenComposeError].
-					if err != nil {
-						return false, harnessStop(fromCode.phrase(), composeCause(err, error.Error), input(err))
-					}
-				}
-				// types are the artifact types of the composed process.yaml, which outputs.json
-				// and the submit step read; the send of each comes from the documents' deliver.
-				types, _ := harnessTypes(rep)
-				if err := fromCode.checkOutputTypes(types); err != nil {
-					return false, err
-				}
 				extensions, commands, fetch, pins, pinFile = rep.Extensions, c.conf.Commands, c.res.Fetch, c.runtimes, c.pinFile
 				generatedFolders = c.res.GeneratedFolders
-				planWorkflow, planType = planOf(fromCode, workflows)
+				planWorkflow, planType = c.planWorkflow, c.planType
 				var reviewLevel, reviewSteps string
 				if !later && !answeredFirst && startsAtReview(fromCode, workflows) {
 					if reviewLevel, reviewSteps, atReview, err = continuedReview(stepCtx, run, fromCode, workflows, harnessStage(rep, fromCode.process)); err != nil {
@@ -1235,18 +1145,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// Each session reads the artifacts of its launch, never a version that its agent
 				// pushes later.
-				plans := snapshotPlanTypes(workflows, planWorkflow, planType)
 				if !later {
-					snapshotPlans = plans
+					snapshotPlans = c.snapshotPlans
 				}
 				if dispatched && in != "" {
-					if startSnapshot, err = launchSnapshot(stepCtx, run, in, plans, fromCode.writtenTypes()); err != nil {
+					if startSnapshot, err = launchSnapshot(stepCtx, run, in, c.snapshotPlans, fromCode.writtenTypes()); err != nil {
 						return false, err
 					}
 				}
 				checks.setSession(planWorkflow, planType, startSnapshot)
 				checks.setTypes(types)
-				sessionJudges = fromCode == nil || workflowJudges(workflows, fromCode.workflow)
+				sessionJudges = c.judges
 				var launch render.Launch
 				if name, launch, err = resolveLaunch(rep, conf, runtime, at.home); err != nil {
 					return false, err
@@ -1274,25 +1183,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					fmt.Fprintln(w, "qory run:", first+checkoutOnlyLine(name, parts))
 				}
-				if dispatched {
-					// inputs.json has the inputs of a run code, if any, and what qory adds, which the
-					// report has. Session 1 writes it once the branch switch and the setup are
-					// done, so its start commits are final; a later session starts at the last
-					// pushed commits, so it writes it once its outbox is known.
-					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Outputs: fromCode.outputs(types), Fetch: c.res.Fetch}
-					if fromCode != nil {
-						inputs := newWorkflowInputs(workflows, rep, fromCode.workflow)
-						inputsPending.Workflow = &inputs
-					}
-					// A later session of a workflow with steps before it reads the results at
-					// the path where session 1 read them, bound read-only.
-					if laterSteps {
-						inputsPending.StepResults = stepResults
-					}
-					if later {
-						inputsPending.StartHooks = startsRan.inputs(fromCode.workflow)
-					}
-				}
 				if fromCode != nil {
 					if extra, err = fromCode.workflowArgs(name, rep, in, run.System()); err != nil {
 						return false, err
@@ -1301,41 +1191,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// The documents' deliver is the run's at level write, and a different one in the
 				// harness gets a line.
 				submitLevel := accessOf(fromCode, workflows)
-				// Only a session at level write stores its outputs: a session at write-no-push or
-				// read has no submit program and no outbox.
-				outputs = nil
-				if findings.active() {
-					if err := findings.clearOpen(in); err != nil {
-						return false, &runLineError{err}
-					}
-				}
-				if submitLevel == stack.AccessWrite && fromCode.writes() && fromCode.snapshot != nil {
-					// A session that writes starts with the open findings of its work item.
-					if findings.active() {
-						if err := findings.writeOpen(stepCtx, in, w); err != nil {
-							return false, &runLineError{err}
-						}
-					}
-					if branch != nil {
-						// The outbox is in the checkout's .qory, which no commit has: a walled
-						// session writes it through the checkout's mount. Its folder is in the
-						// checkout's .git/info/exclude, which no commit has either, so a git add
-						// -A or git commit -a of the agent leaves the outbox out.
-						if err := render.Exclude(at.root, outboxExclude); err != nil {
-							return false, err
-						}
-					}
-					// Each session starts with an empty outbox: an output that a session before
-					// left, such as one that failed, is never stored after this session.
-					if err := clearOutbox(at.root, true); err != nil {
-						return false, err
-					}
-					delivered, err := fromCode.deliveredTypes(types)
-					if err != nil {
-						return false, err
-					}
-					outputs = &runOutputs{root: at.root, stage: fromCode.snapshot.Outputs, types: delivered, target: fromCode.targetRef, noRepository: !listed.working()}
-					inputsPending.Outbox = outboxPath(at.root)
+				if outputs, err = prepareWriter(stepCtx, w, writerSetup{code: fromCode, findings: findings, level: submitLevel, in: in, root: at.root, hasBranch: branch != nil, noRepository: !listed.working(), types: types}); err != nil {
+					return false, err
 				}
 				// The composed harness's submit program runs on a run with neither a run code nor a
 				// run key, on the person's machine and with the person's login of the forge's
@@ -1346,17 +1203,26 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if code == nil && key == nil && c.submitProgram != nil {
 					program = &submitProgram{command: c.submitProgram.Command, limit: submitLimit}
 				}
+				// inputs.json has the inputs of a run code, if any, and what qory adds, which the
+				// report has. Session 1 writes it once the branch switch and the setup are
+				// done, so its start commits are final; a later session starts at the last
+				// pushed commits, so it writes it once its outbox is known.
 				// A person's run, with or without a submit program, also one that registers
 				// itself through gateway.server.via, gets inputs.json with the member qory alone,
 				// as a run with a run key does: a hook of the harness reads the run's id there.
-				if !dispatched {
-					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Fetch: c.res.Fetch}
-				}
-				// Every session's inputs.json has its runtime, its models and the folders of the
-				// parsers and the grammars.
-				inputsPending.Runtime, inputsPending.Model, inputsPending.ParsersPath, inputsPending.CodeGrammars = name, rep.Target.Model, parsersPath, codeGrammars
-				if inputsPending.AgentModels, err = agentModels(c.res, renderer, rep.Target.Runtimes); err != nil {
+				if inputsPending, err = c.inputs(fromCode, renderer); err != nil {
 					return false, input(err)
+				}
+				// A later session of a workflow with steps before it reads the results at
+				// the path where session 1 read them, bound read-only.
+				if laterSteps {
+					inputsPending.StepResults = stepResults
+				}
+				if dispatched && later {
+					inputsPending.StartHooks = startsRan.inputs(fromCode.workflow)
+				}
+				if outputs != nil {
+					inputsPending.Outbox = outboxPath(at.root)
 				}
 				// A run with no run code gets qory.workflow when its prompt starts with the
 				// command of a workflow in the composed table, read from extra, before a wall
@@ -1374,7 +1240,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// A review join writes its inputs.json once its copy exists, see
 				// [reviewJoinPlan], after the setup container is removed.
 				if dispatched && later && !reviewNext {
-					if err := writeSessionInputs(spec.SessionSpec); err != nil {
+					if err := writeInputs(spec.SessionSpec); err != nil {
 						return false, err
 					}
 				}
@@ -1449,9 +1315,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// at write-no-push. The copy is made once the setup container is removed, in
 					// prepareLater.
 					setup := reviewJoinSetup{
-						run: run, spec: &spec, workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
+						run: run, system: run.System(), workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
 						branch: branch, in: in, suite: lastSuite, starts: lastStarts, folderCommands: fromCode.folderCommands(), noTest: commands.Test == "", copied: copied != nil,
-						number: n, runtime: name, descriptor: rt, findings: findings, res: c.res,
+						number: n, runtime: name, protected: protectedFolders(rt), findings: findings, res: c.res,
 					}
 					plan, err := (*reviewJoinPlan)(nil), error(nil)
 					// The types have the send of the run documents, not of the harness's
@@ -1464,9 +1330,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						setup.snapshot, setup.targetVersion = fromCode.snapshot, fromCode.target.Version
 						setup.steps, setup.stepResults, setup.unlocked, setup.notMet = steps, stepResults, unlocked, notMet
 						setup.fromChangeRequest = fromCode.fromChangeRequest()
-						plan, err = planVerifyReview(stepCtx, setup)
+						plan, err = planVerifyReview(stepCtx, &spec, setup)
 					} else {
-						plan, err = planReviewJoin(stepCtx, setup)
+						plan, err = planReviewJoin(stepCtx, &spec, setup)
 					}
 					if err != nil {
 						return false, &runLineError{err}
@@ -1903,7 +1769,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if fetches || building != nil {
 					if fetches {
 						var err error
-						if branch, err = fromCode.readBranch(ctx, run, setupDeadline); err != nil {
+						if branch, err = fromCode.readBranch(ctx, run, run.System(), nil, setupDeadline); err != nil {
 							return &runLineError{err}
 						}
 						if branch != nil {
@@ -2488,7 +2354,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							return err
 						}
 					}
-					if err := writeSessionInputs(spec.SessionSpec); err != nil {
+					if err := writeInputs(spec.SessionSpec); err != nil {
 						return err
 					}
 					enter(stepPushChecks)
@@ -2522,25 +2388,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						return laterHomeStop(walledHomeOf, n, stayed, err)
 					}
 				}
-				// The session's inputs.json and outputs.json replace the ones before, in the
-				// inputs folder and in the home, which qory wrote and the compose would find,
-				// and so do the copies of the enrich hooks' notes.
-				for _, f := range []string{filepath.Join(in, inputsFile), filepath.Join(at.home, inputsFile), filepath.Join(in, outputsFile), filepath.Join(at.home, outputsFile)} {
-					if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
-						return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
-					}
-				}
-				for _, dir := range []string{filepath.Join(in, hookNotesDir), filepath.Join(at.home, hookNotesDir), filepath.Join(in, startHooksDir), filepath.Join(at.home, startHooksDir)} {
-					if err := os.RemoveAll(dir); err != nil {
-						return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
-					}
-				}
-				// The files of a review join before are gone too, so a session never reads them,
-				// and so is its copy. Its reports folder stays until the run ends; qory
-				// reads no report from it.
-				if err := os.RemoveAll(filepath.Join(in, reviewInputsDir)); err != nil {
+				// The session's inputs.json and outputs.json replace the ones before.
+				if err := removeSessionInputs(in, at.home); err != nil {
 					return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
 				}
+				// The copy of a review join before goes too. Its reports folder stays until the run
+				// ends; qory reads no report from it.
 				if review != nil {
 					review.removeCopy()
 				}
@@ -2625,7 +2478,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					enter(stepReviewCopy)
 					err := inStep(run, streams.errOut, event.StepCopy, textReviewCopyStep, cut, func(w io.Writer) error {
-						return review.makeCopy(laterCtx, run, &spec, w)
+						return review.makeCopy(laterCtx, copyInContainer(run, &spec), w)
 					})
 					if err != nil {
 						return &runLineError{err}
@@ -2648,7 +2501,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if err != nil {
 						return err
 					}
-					if err := writeSessionInputs(join); err != nil {
+					if err := writeInputs(join); err != nil {
 						return err
 					}
 				}
@@ -2775,7 +2628,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// The tests have a limit of their own, which does not count in the setup's.
 					started := time.Now()
 					spec.Stdout, spec.Stderr = streams.session()
-					red, over, err := suites.before(ctx)
+					red, over, err := suites.before(ctx, run)
 					leaveOut(started)
 					switch {
 					case err != nil:
@@ -3029,7 +2882,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case atReview:
 					prepErr = reviewWork()
 				default:
-					prepErr = writeSessionInputs(spec.SessionSpec)
+					prepErr = writeInputs(spec.SessionSpec)
 				}
 				// The last check of the step results, on the session's final mounts. A review join
 				// has its own, see [reviewJoinPlan.check].
@@ -3256,7 +3109,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// before the hooks.
 				var runOver bool
 				afterSession := func(pushes bool) bool {
-					if runOver = suites.runAfter(ctx, res, merges); runOver {
+					if runOver = suites.runAfter(ctx, run, res, merges); runOver {
 						return false
 					}
 					out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
@@ -3449,98 +3302,94 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					push != nil && push.ended != "" {
 					break
 				}
-				// The findings of the session are posted before the next-session request, which
-				// the verdict of a review round and the replies of a write session decide.
+				// beforeRequest merges the base after a session that pushes nothing, and stops what
+				// is left of the session.
+				beforeRequest := func() (ended string, err error) {
+					// A review join and a reading session push nothing, so the merge of the base after
+					// them runs here, in a run that pushes. The merge commit stays in the checkout until
+					// a later push, see [baseMerge]. The merge runs under [pushContext], as the push
+					// step after a session does.
+					if (reviewJoin || reading) && merges != nil && !merges.held && canPush(fromCode, level, branch) {
+						if err := agentStopProof(walled, run.ContainerKept(), "qory merged nothing"); err != nil {
+							return "", err
+						}
+						var limit time.Time
+						if timeout > 0 {
+							limit = deadline
+						}
+						err = func() error {
+							mergeCtx, cancel := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
+							defer cancel()
+							before := merges.mergeCommits()
+							if err := merges.step(mergeCtx, func() bool { return mergeCtx.Err() != nil }); err != nil {
+								return err
+							}
+							if reading {
+								merges.keepCommits(before)
+							}
+							if merges.result.State != "" {
+								findings.begin(branch, true)
+							}
+							return nil
+						}()
+						if err != nil {
+							return "", err
+						}
+					}
+					// No process of the session may push once Qory Apiary hears that it ended: before
+					// the request, the stop of a walled agent is proven, and a write run's setup
+					// container is removed. The push step did both for a session that keeps work.
+					if walled && push == nil {
+						if err := agentStopProof(true, run.ContainerKept(), fmt.Sprintf("session %d does not start", number)); err != nil {
+							return "", err
+						}
+						if !readOnly {
+							removeCtx, cancelRemove := context.WithTimeout(ctx, removeSetupLimit)
+							removeErr := run.RemoveSetup(removeCtx)
+							cancelRemove()
+							// shortcut: a removal that failed in a step Forager wrote also gets the stop
+							// step, a second failed step; mark it as in the step if a run shows one.
+							switch {
+							case removeErr != nil && fromCode == nil:
+								// A run with no run code has no work item to take in again: its line is
+								// the removal's error, as the copy step prints it.
+								return "", &runLineError{errors.New(shownError(removeErr))}
+							case removeErr != nil:
+								return "", &runLineError{fmt.Errorf(textSetupBeforeNext, number, strings.TrimSuffix(shownError(removeErr), "."))}
+							}
+						}
+					}
+					return "", nil
+				}
+				end := sessionEnd{
+					session: res.Session, outcome: asked, findings: findings, review: review, report: sessionReport, posts: push != nil,
+					before: beforeRequest, facts: draftFacts, w: stderr,
+				}
+				if !nextKey {
+					end.send = run.NextSession
+				}
+				next, finishErr := finishSession(ctx, end)
 				switch {
-				case reviewJoin && asked.State == event.StateSucceeded:
-					laterErr = findings.finishReview(ctx, review, sessionReport)
-					// A stop that landed by now ends the run as any stop between two sessions.
-					if errors.As(laterErr, new(*harnessFault)) && ctx.Err() == nil {
-						reviewFault, laterErr = laterErr, nil
-						break sessions
-					}
-				case push != nil && findings.active() && asked.State == event.StateSucceeded:
-					laterErr = findings.postReplies(ctx, stderr)
-				}
-				if laterErr != nil {
-					laterErr = &runLineError{laterErr}
-					break
-				}
-				// A review join and a reading session push nothing, so the merge of the base after
-				// them runs here, in a run that pushes. The merge commit stays in the checkout until
-				// a later push, see [baseMerge]. The merge runs under [pushContext], as the push
-				// step after a session does.
-				if (reviewJoin || reading) && merges != nil && !merges.held && canPush(fromCode, level, branch) {
-					if laterErr = agentStopProof(walled, run.ContainerKept(), "qory merged nothing"); laterErr != nil {
-						break
-					}
-					var limit time.Time
-					if timeout > 0 {
-						limit = deadline
-					}
-					laterErr = func() error {
-						mergeCtx, cancel := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
-						defer cancel()
-						before := merges.mergeCommits()
-						if err := merges.step(mergeCtx, func() bool { return mergeCtx.Err() != nil }); err != nil {
-							return err
-						}
-						if reading {
-							merges.keepCommits(before)
-						}
-						if merges.result.State != "" {
-							findings.begin(branch, true)
-						}
-						return nil
-					}()
-					if laterErr != nil {
-						break
-					}
-				}
-				// No process of the session may push once Qory Apiary hears that it ended: before
-				// the request, the stop of a walled agent is proven, and a write run's setup
-				// container is removed. The push step did both for a session that keeps work.
-				if walled && push == nil {
-					if laterErr = agentStopProof(true, run.ContainerKept(), fmt.Sprintf("session %d does not start", number)); laterErr != nil {
-						break
-					}
-					if !readOnly {
-						removeCtx, cancelRemove := context.WithTimeout(ctx, removeSetupLimit)
-						removeErr := run.RemoveSetup(removeCtx)
-						cancelRemove()
-						// shortcut: a removal that failed in a step Forager wrote also gets the stop
-						// step, a second failed step; mark it as in the step if a run shows one.
-						switch {
-						case removeErr != nil && fromCode == nil:
-							// A run with no run code has no work item to take in again: its line is
-							// the removal's error, as the copy step prints it.
-							laterErr = &runLineError{errors.New(shownError(removeErr))}
-							break sessions
-						case removeErr != nil:
-							laterErr = &runLineError{fmt.Errorf(textSetupBeforeNext, number, strings.TrimSuffix(shownError(removeErr), "."))}
-							break sessions
-						}
-					}
+				case next.fault != nil:
+					reviewFault = next.fault
+					break sessions
+				case finishErr != nil:
+					laterErr = finishErr
+					break sessions
+				case next.ended != "":
+					fmt.Fprintln(streams.errOut, next.ended)
+					break sessions
+				case next.answer.Next == contracts.NextSessionKindEnd:
+					said(fmt.Sprintf(textLaterEnd, res.Session))
+					break sessions
 				}
 				if nextKey {
 					said(fmt.Sprintf(textNextKey, res.Session, outcomeOf(asked.State, asked.Reason).reason, number))
 				} else {
-					a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, draftFacts())
-					switch {
-					case nextErr != nil:
-						laterErr = &runLineError{nextErr}
-						break sessions
-					case endLine != "":
-						fmt.Fprintln(streams.errOut, endLine)
-						break sessions
-					case a.Next == contracts.NextSessionKindEnd:
-						said(fmt.Sprintf(textLaterEnd, res.Session))
-						break sessions
-					}
 					merges.reported()
 					// The answer that starts a session decides the merge after it.
 					if merges != nil {
-						merges.held = a.BaseHeld
+						merges.held = next.answer.BaseHeld
 					}
 					// A run with no wall has no proof that the session stopped, so no next session
 					// starts; a walled run proved the stop before the request.
@@ -3549,7 +3398,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 					previous = previousSessionOf(res, fromCode.workflow)
-					if err := fromCode.next(a); err != nil {
+					if err := fromCode.next(next.answer); err != nil {
 						laterErr = &runLineError{err}
 						break
 					}
@@ -3890,6 +3739,20 @@ type runSpec struct {
 	unprivilegedSetup bool
 }
 
+// runCalls are the calls and the folder of a run that the inputs and the end of a session
+// need: a run with no container and no gateway of qory has them too.
+type runCalls interface {
+	// RunAPI is the client and base URL of the run's run API on this machine, until the
+	// close.
+	RunAPI() (*http.Client, string, error)
+	// Dir is the run directory.
+	Dir() string
+	// Findings and PostFindings are the GET and the POST of the findings of the run's work
+	// item over the link of the run's gateway, and return the answer's body; see
+	// [findingsCalls], [session.Run.Findings] and [session.Run.PostFindings].
+	findingsCalls
+}
+
 // openedRun is a run open at its gateway, as qory run uses it: a [*session.Run], as
 // [foragerRun] gives it.
 type openedRun interface {
@@ -3966,9 +3829,6 @@ type openedRun interface {
 	// nil for none; see [session.Run.SessionSecrets]. Each session's inputs.json lists
 	// them as credentials.
 	SessionSecrets() []string
-	// RunAPI is the client and base URL of the run's run API on this machine, until the
-	// close.
-	RunAPI() (*http.Client, string, error)
 	// PushedCommits sends the report of a push, the body of POST pushed-commits, over the
 	// link of the run's gateway and returns the answer's body; see
 	// [session.Run.PushedCommits]. The run API's client does not reach this route.
@@ -3976,15 +3836,11 @@ type openedRun interface {
 	// NextSession sends the next-session request after a session, over the link of the
 	// run's gateway, and returns the answer's body; see [session.Run.NextSession].
 	NextSession(ctx context.Context, body []byte) ([]byte, error)
-	// Findings and PostFindings are the GET and the POST of the findings of the run's work
-	// item over the link of the run's gateway, and return the answer's body; see
-	// [findingsCalls], [session.Run.Findings] and [session.Run.PostFindings].
-	findingsCalls
+	// RunAPI, Dir, Findings and PostFindings are the calls of the run and its folder.
+	runCalls
 	// Image is the image chosen at the run's open, the zero Image with no wall or when
 	// the gateway's run answer has no image; a walled run with no image fails at the open.
 	Image() session.Image
-	// Dir is the run directory.
-	Dir() string
 	// SetRunAPICheck sets the check of each POST to the run API from behind the wall,
 	// before the setup and the first join; see [session.Run.SetRunAPICheck].
 	SetRunAPICheck(check func(ctx context.Context, req session.RunAPIRequest) (*session.RunAPIRefusal, error)) error

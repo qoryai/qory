@@ -18,6 +18,7 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -265,6 +266,10 @@ func httpsOf(rest, sep string) string {
 type Git struct {
 	// Proxy is the run's stack proxy.
 	Proxy proxygit.Proxy
+	// AsPerson is set for a run on the computer of a member: git is the one of the person, with
+	// their configuration and sign-in and without the proxy, as with no Git at all. A fetch that
+	// fails over https runs again over ssh, for a person who signs in that way.
+	AsPerson bool
 	// Fetched, when set, is called once per URL and ref that a resolve asked the remote
 	// for, with [Options.Name] of that resolve, the full commit it resolved to and how
 	// long the lookup and the fetch took.
@@ -277,6 +282,9 @@ type Git struct {
 	// addresses no text shows; see [Named].
 	Named *Named
 }
+
+// proxied reports whether git goes through a run's stack proxy, not with the person's sign-in.
+func (o Options) proxied() bool { return o.Git != nil && !o.Git.AsPerson }
 
 // Memo remembers what each git source resolved to during one compose, by URL and ref, so
 // every module from one repository at one ref, and the base stack, lands on one commit
@@ -298,6 +306,35 @@ type memoEntry struct {
 
 // NewMemo returns an empty [Memo].
 func NewMemo() *Memo { return &Memo{seen: map[[2]string]memoEntry{}} }
+
+// Commit is the commit that a git source resolved to.
+type Commit struct {
+	URL    string `json:"url"`
+	Ref    string `json:"ref"`
+	Commit string `json:"commit"`
+}
+
+// MemoOf returns a [Memo] that has the commits, so a compose takes them for as long as their
+// clones are in the cache, and resolves any other source.
+func MemoOf(commits []Commit) *Memo {
+	m := NewMemo()
+	for _, c := range commits {
+		m.put(c.URL, c.Ref, memoEntry{commit: c.Commit})
+	}
+	return m
+}
+
+// Commits is what m has, in the order of the URLs and refs, for [MemoOf].
+func (m *Memo) Commits() []Commit {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	commits := make([]Commit, 0, len(m.seen))
+	for at, e := range m.seen {
+		commits = append(commits, Commit{at[0], at[1], e.commit})
+	}
+	slices.SortFunc(commits, func(a, b Commit) int { return cmp.Or(cmp.Compare(a.URL, b.URL), cmp.Compare(a.Ref, b.Ref)) })
+	return commits
+}
 
 // get returns what url at ref resolved to earlier in this compose. A nil memo holds
 // nothing.
@@ -392,6 +429,9 @@ type Options struct {
 	// Name is the source as a text of a [Named] compose shows it, such as the base of the
 	// workspace's harness or the module tools, read when Git has a [Named].
 	Name string
+	// url is the URL of the source that git fetches, and flags are -c flags for its git.
+	url   string
+	flags []string
 }
 
 // Resolve turns a source into a directory and its pin. A relative path resolves against
@@ -526,6 +566,7 @@ func CacheDir() (string, error) {
 // stays as it was when the branch moves on. [commitOf] says which commit the ref is now;
 // the memo answers for a URL and ref resolved earlier in the same compose.
 func resolveGit(s stack.Source, opts Options) (Resolved, error) {
+	opts.url = s.Git
 	n := named(opts)
 	if n != nil {
 		n.Add(s, shownAs(s, opts))
@@ -794,7 +835,7 @@ func lsRemote(dir string, s stack.Source, opts Options, names ...string) (map[st
 		}
 	}
 	in := dir
-	if opts.Git != nil {
+	if opts.proxied() {
 		// Through a run's proxy, git runs in a new empty folder of dir, and
 		// [git] sets dir as the ceiling, so no repository's configuration applies to the
 		// lookup, not even one at dir/.git.
@@ -920,7 +961,8 @@ func fetch(dir string, s stack.Source, ref string, opts Options) (string, error)
 	steps := [][]string{
 		{"init", "--quiet"},
 		{"remote", "add", "--", "origin", s.Git},
-		{"fetch", "--quiet", "--depth", "1", "origin", "--", ref},
+		// The maintenance of a fetch goes on in the background, which nothing here waits for.
+		{"fetch", "--quiet", "--no-auto-maintenance", "--depth", "1", "origin", "--", ref},
 		{"checkout", "--quiet", "--detach", "FETCH_HEAD"},
 	}
 	for _, args := range steps {
@@ -1006,12 +1048,12 @@ func cacheName(v string) string {
 //
 // fetch and ls-remote run through [hostgit.Remote]; every other git has no protocol.
 //
-// With opts.Git nil, git runs as [hostgit.Unchecked] or [hostgit.Remote] makes it, with
-// every prompt off, the terminal's, an askpass program's and ssh's, so a remote that wants a
-// password or an unknown host key fails instead of waiting. A GIT_SSH_COMMAND the
-// environment already carries is kept.
+// With opts.Git nil or [Git.AsPerson], git runs as [hostgit.Unchecked] or [hostgit.Remote]
+// makes it, with every prompt off, the terminal's, an askpass program's and ssh's, so a
+// remote that wants a password or an unknown host key fails instead of waiting. A
+// GIT_SSH_COMMAND the environment already carries is kept.
 //
-// With opts.Git set, git is the one [hostgit.Unchecked] finds, with the options of
+// Otherwise git is the one [hostgit.Unchecked] finds, with the options of
 // [proxygit.Hardened] and [proxygit.HTTPSOnly] and the environment [proxygit.Env]
 // makes for the run's stack proxy, for fetch and ls-remote alone, and with
 // GIT_CEILING_DIRECTORIES set to dir's parent; its folder is one of the run's cache, which
@@ -1022,8 +1064,11 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if opts.Git != nil && opts.Git.AsPerson && remote(args[0]) {
+		return gitAsPerson(ctx, dir, opts, args)
+	}
 	var p *proxygit.Proxy
-	if opts.Git != nil {
+	if opts.proxied() {
 		p = &opts.Git.Proxy
 	}
 	var out []byte
@@ -1042,6 +1087,34 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 	return out, err
 }
 
+// remote reports whether git reaches the remote with subcommand.
+func remote(subcommand string) bool { return subcommand == "fetch" || subcommand == "ls-remote" }
+
+// personHTTPS and personSSH are the most time of a git that reaches the remote over https and
+// over ssh, with the sign-in of a person that can wait for an answer.
+const (
+	personHTTPS = 2 * time.Minute
+	personSSH   = 8 * time.Minute
+)
+
+// gitAsPerson is [git] for a fetch or an ls-remote with the sign-in of a person: over https, and
+// over ssh when that fails. When both fail, the output and the error are those of the first.
+func gitAsPerson(ctx context.Context, dir string, opts Options, args []string) ([]byte, error) {
+	limit := opts.Timeout
+	opts.Timeout = cmp.Or(limit, personHTTPS)
+	out, _, err := gitOnce(dir, opts, args...)
+	u, bad := url.Parse(opts.url)
+	if err == nil || ctx.Err() != nil || bad != nil || u.Scheme != "https" || u.User != nil || !hostgit.IsHost(u.Host) {
+		return out, err
+	}
+	opts.Timeout = cmp.Or(limit, personSSH)
+	opts.flags = []string{"-c", "protocol.ssh.allow=always", "-c", "url.ssh://git@" + u.Host + "/.insteadOf=https://" + u.Host + "/"}
+	if over, _, err := gitOnce(dir, opts, args...); err == nil {
+		return over, nil
+	}
+	return out, err
+}
+
 // gitOnce is one run of [git]. failed is true when git, run through a run's proxy, ended
 // with a failure of its own, not at a limit or a stop.
 func gitOnce(dir string, opts Options, args ...string) (out []byte, failed bool, err error) {
@@ -1056,13 +1129,12 @@ func gitOnce(dir string, opts Options, args ...string) (out []byte, failed bool,
 	}
 	defer cancel()
 	command := hostgit.Unchecked
-	remote := args[0] == "fetch" || args[0] == "ls-remote"
-	if remote {
+	if remote(args[0]) {
 		command = hostgit.Remote
 	}
-	if opts.Git != nil {
+	if opts.proxied() {
 		p := &opts.Git.Proxy
-		if !remote {
+		if !remote(args[0]) {
 			// A git with no protocol gets the environment of a git with an empty proxy: the
 			// password is only in the environment of a git that can use it.
 			p = &proxygit.Proxy{}
@@ -1094,12 +1166,18 @@ func gitOnce(dir string, opts Options, args ...string) (out []byte, failed bool,
 		}
 		return out, err != nil, err
 	}
-	cmd, err := command(ctx, dir, hostgit.Base(ctx), args...)
+	cmd, err := command(ctx, dir, hostgit.Base(ctx), slices.Concat(opts.flags, args)...)
 	if err != nil {
 		return nil, false, err
 	}
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=")
-	if os.Getenv("GIT_SSH_COMMAND") == "" {
+	if opts.flags != nil {
+		ssh, err := hostgit.AskNothing(ctx, dir, hostgit.Base(ctx))
+		if err != nil {
+			return nil, false, err
+		}
+		cmd.Env = append(cmd.Env, ssh...)
+	} else if os.Getenv("GIT_SSH_COMMAND") == "" {
 		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}
 	cmd.WaitDelay = time.Second
@@ -1122,7 +1200,7 @@ func gitOnce(dir string, opts Options, args ...string) (out []byte, failed bool,
 // the dirty mark is a note in the report and not a reason to refuse a compose. The error
 // is a git older than 2.38, see [hostgit.Ready], which is one.
 func dirty(dir string) (bool, error) {
-	cmd, err := hostgit.Command(context.Background(), dir, "status", "--porcelain", "--", ".")
+	cmd, err := hostgit.Command(hostgit.FromRoot(context.Background()), dir, "status", "--porcelain", "--", ".")
 	if err != nil {
 		return false, err
 	}

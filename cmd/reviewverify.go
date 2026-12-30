@@ -13,10 +13,8 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
-	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/preparation"
-	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -47,44 +45,44 @@ const textNoReviewBase = "The run has no base commit for the diff, so the review
 // a run with none stops. [reviewJoinPlan.fetchBase] then replaces a stored base with the
 // newer of it and the run's branch base, the merge base of the commit and the run's target
 // version. Every error is a [reviewStop].
-func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
-	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime); err != nil {
+func planVerifyReview(ctx context.Context, spec *runSpec, s reviewJoinSetup) (*reviewJoinPlan, error) {
+	if err := s.joins(spec, "the commit"); err != nil {
 		return nil, err
-	}
-	rt, _ := render.Lookup(s.runtime)
-	_, ok := render.ReviewGuard(rt)
-	if !ok {
-		return nil, noReviewGuard(s.runtime)
-	}
-	if s.copied {
-		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the commit from the checkout's git folder")
 	}
 	if s.unlocked == nil && (s.steps == nil || s.stepResults == "") {
 		return nil, errors.New(textReviewNoSteps)
 	}
-	p := &reviewJoinPlan{
-		home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res,
-		workflow: s.workflow, verify: true, unlocked: s.unlocked,
-		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps), steps: s.steps, notMet: s.notMet,
-		types: s.types, target: s.target, protected: protectedFolders(s.descriptor),
-	}
 	var err error
-	if p.commit, _, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
+	if s.commit, _, s.source, err = reviewTarget(s.branch, s.cwd); err != nil {
 		return nil, err
 	}
-	if p.listed, err = listedReviews(s.branch, s.cwd); err != nil {
-		return nil, err
-	}
-	p.cwd = s.cwd
-	if p.client, err = reviewClient(s.run); err != nil {
-		return nil, err
-	}
-	stage, err := readStage(ctx, p.client, "the review did not start")
+	p, err := s.verified(ctx)
 	if err != nil {
 		return nil, err
 	}
-	p.stage, p.round, p.outputs = stage.id, stage.round, stage.outputs
-	if err := p.readLedger(ctx, s, s.run.System()); err != nil {
+	p.atHead = true
+	if err := checkWallUser(spec); err != nil {
+		return nil, err
+	}
+	if err := p.folders(filepath.Dir(s.in), s.number); err != nil {
+		return nil, err
+	}
+	if err := p.planFurtherCopies(filepath.Dir(s.in), s.number); err != nil {
+		p.remove()
+		return nil, err
+	}
+	return p, nil
+}
+
+// verified is the plan of the review of s.commit after Verify. It makes no folder.
+func (s reviewJoinSetup) verified(ctx context.Context) (*reviewJoinPlan, error) {
+	p, err := s.plan()
+	if err != nil {
+		return nil, err
+	}
+	p.verify, p.unlocked, p.notMet = true, s.unlocked, s.notMet
+	p.stepResults, p.stepIDs, p.steps = s.stepResults, firstPassSteps(s.steps), s.steps
+	if err := p.readRound(ctx, s); err != nil {
 		return nil, err
 	}
 	if p.findings == nil {
@@ -104,13 +102,6 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		}
 		p.pushedBase = true
 	}
-	if err := p.folders(s, true); err != nil {
-		return nil, err
-	}
-	if err := p.planFurtherCopies(filepath.Dir(s.in), s.number); err != nil {
-		p.remove()
-		return nil, err
-	}
 	return p, nil
 }
 
@@ -127,7 +118,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 // a review after Verify with no such workflow, and for another review in a run that is not
 // at write: it then starts as in a read run, and qory sends no verdict. The error is that of
 // the launch snapshot, which reads the same index next.
-func continuedReview(ctx context.Context, run openedRun, r *codeRun, workflows map[string]stack.Workflow, stage []string) (level, steps string, ok bool, err error) {
+func continuedReview(ctx context.Context, run runCalls, r *codeRun, workflows map[string]stack.Workflow, stage []string) (level, steps string, ok bool, err error) {
 	var v *runapi.Version
 	if hasRunAPI(run) && r.snapshot != nil && r.snapshot.Stage.ID != nil {
 		client, err := reviewClient(run)

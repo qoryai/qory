@@ -7,8 +7,8 @@ import (
 	"syscall"
 )
 
-// ownedByMe reports whether the effective user owns the file.
-func ownedByMe(info os.FileInfo) bool {
+// OwnedByMe reports whether the effective user owns the file.
+func OwnedByMe(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(st.Uid) == os.Geteuid()
 }

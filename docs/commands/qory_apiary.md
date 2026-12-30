@@ -1,14 +1,14 @@
 ## qory apiary
 
-Debug runs and set variables on a Qory Apiary server
+Log in to Qory Apiary, debug its runs and set variables
 
 ### Synopsis
 
-Work with a Qory Apiary server as a person who debugs its runs and sets their
-variables and secrets.
+Log in to a Qory Apiary server to take on its work items in Claude Code or Codex. Debug
+its runs, and set their variables and secrets.
 
-  enrol              make a diagnostics or member key and enrol it with a code from
-                     Qory Apiary
+  login              log in to Qory Apiary
+  enrol              make a diagnostics key and enrol it with a code from Qory Apiary
   run list           list the runs, the last created first
   run diagnose       print a run's diagnostics document
   variable list      list the variables and secrets of a scope
@@ -20,9 +20,9 @@ stays in ~/.config/qory/apiary/<host>. Qory Apiary keeps its public half.
 
   diagnostics key   lists runs, reads their diagnostics and lists variables and
                     secrets; an instance admin makes its code
-  member key        sets and unsets variables and secrets as you, in
-                    ~/.config/qory/apiary/<host>/member; you make its code on your
-                    account page
+  member key        takes on work items, and sets and unsets variables and secrets, as
+                    you; qory apiary login makes it, in
+                    ~/.config/qory/apiary/<host>/member
 
 More: https://github.com/qoryai/qory/blob/main/docs/apiary.md
 
@@ -41,7 +41,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/apiary.md
 ### SEE ALSO
 
 * [qory](qory.md)	 - Get your coding agent ready to work, and keep it in check
-* [qory apiary enrol](qory_apiary_enrol.md)	 - Enrol a diagnostics or member key with a code from Qory Apiary
+* [qory apiary enrol](qory_apiary_enrol.md)	 - Enrol a diagnostics key with a code from Qory Apiary
+* [qory apiary login](qory_apiary_login.md)	 - Log in to Qory Apiary
 * [qory apiary run](qory_apiary_run.md)	 - List runs and read what Qory Apiary recorded about one
 * [qory apiary variable](qory_apiary_variable.md)	 - List, set and unset variables and secrets on Qory Apiary
 

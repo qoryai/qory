@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/integration"
@@ -88,6 +89,14 @@ func SessionClone(ctx context.Context, base []string, folder, clone string, r Wo
 	if err := safeAfterRun(ctx, folder); err != nil {
 		return cloneStop(err)
 	}
+	return MemberClone(ctx, base, folder, clone, r)
+}
+
+// MemberClone is [SessionClone] for folder, a member's checkout, without the check of its
+// .git: that has the settings of the member, and can be a file, as in a worktree. git starts
+// no program that a repository's settings name for the reads here.
+func MemberClone(ctx context.Context, base []string, folder, clone string, r WorkRepository) error {
+	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	head, err := stepGit(noRemote, "")(ctx, folder, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return cloneFailed("the read of the head", err)
@@ -110,7 +119,7 @@ func SessionClone(ctx context.Context, base []string, folder, clone string, r Wo
 // so both checks hold at their moment alone, as in [SessionClone]. Replace it when those
 // tries run in step containers.
 func StartClone(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
-	return cloneIn(ctx, base, root, folder, top, rel, r, false)
+	return cloneIn(ctx, base, root, folder, top, rel, r, false, safeAfterRun)
 }
 
 // HeadCloneIn is [StartClone] of the head of folder, which git reads after the check of
@@ -120,18 +129,35 @@ func StartClone(ctx context.Context, base []string, root, folder, top, rel strin
 // shortcut: the session can still write folder while qory reads its head, as in
 // [SessionClone]. Replace it when those tries run in step containers.
 func HeadCloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
-	return cloneIn(ctx, base, root, folder, top, rel, r, true)
+	return cloneIn(ctx, base, root, folder, top, rel, r, true, safeAfterRun)
 }
 
-// cloneIn is [StartClone], or [HeadCloneIn] when head is true.
-func cloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository, head bool) error {
+// MemberCloneIn is [HeadCloneIn] without the check of folder's .git, as [MemberClone] is
+// [SessionClone] without it.
+func MemberCloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
+	return cloneIn(ctx, base, root, folder, top, rel, r, true, func(context.Context, string) error { return nil })
+}
+
+// CheckoutClone is [StartClone] for a checkout of the member at folder, under root: git takes
+// from it the objects alone, as [ScopeClone] does, so its configuration is the member's, and
+// it can be a linked worktree.
+func CheckoutClone(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
+	if err := noLinkTo(root, folder); err != nil {
+		return cloneStop(err)
+	}
+	return cloneAt(ctx, base, folder, top, rel, r, r.Commit)
+}
+
+// cloneIn is [StartClone], or [HeadCloneIn] when head is true, with check as the check of folder's
+// .git.
+func cloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository, head bool, check func(ctx context.Context, dir string) error) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	if folder != root {
 		if err := noLinkTo(root, folder); err != nil {
 			return cloneStop(err)
 		}
 	}
-	if err := safeAfterRun(ctx, folder); err != nil {
+	if err := check(ctx, folder); err != nil {
 		return cloneStop(err)
 	}
 	commit := r.Commit
@@ -142,6 +168,11 @@ func cloneIn(ctx context.Context, base []string, root, folder, top, rel string, 
 		}
 		commit = strings.TrimSpace(out)
 	}
+	return cloneAt(ctx, base, folder, top, rel, r, commit)
+}
+
+// cloneAt is [ScopeClone] of commit at rel in top, for [StartClone] after its checks of folder.
+func cloneAt(ctx context.Context, base []string, folder, top, rel string, r WorkRepository, commit string) error {
 	names := strings.Split(path.Clean(rel), "/")
 	if path.IsAbs(rel) || slices.Contains(names, "..") || slices.Contains(names, ".") {
 		return fmt.Errorf("the folder %s of repository %s is not in the clone", exports.Value(rel, false), ShownPath(r.Path))
@@ -217,13 +248,33 @@ func cloneFailed(step string, err error) error {
 // takes the base's changes back out. Any other commit of a resolution counts from its parent.
 // A commit with no parent is an error.
 func ChangedPath(ctx context.Context, base []string, dir string, r WorkRepository, head string) (commit, path string, err error) {
+	return changedPath(ctx, base, dir, r, head, func(path string) bool { return !inQory(path) })
+}
+
+// ChangedPaths returns each path that a commit of [ChangedPath] changes, those of .qory/ too,
+// in the order of the commits.
+func ChangedPaths(ctx context.Context, base []string, dir string, r WorkRepository, head string) (paths []string, err error) {
+	_, _, err = changedPath(ctx, base, dir, r, head, func(path string) bool {
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+		return false
+	})
+	return paths, err
+}
+
+// inQory reports whether path is in .qory/.
+func inQory(path string) bool { return strings.HasPrefix(path, checkout.Dir+"/") }
+
+// changedPath is [ChangedPath] for the paths that counts counts.
+func changedPath(ctx context.Context, base []string, dir string, r WorkRepository, head string, counts func(path string) bool) (commit, path string, err error) {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	git := stepGit(noRemote, "")
 	// Each commit, once per parent for a merge and first-parent first, is
 	// \x01<commit>\x02<parents>\x00, then a status letter and a path for each path it changes,
 	// each ended by \x00. A path is read by its place after a status, so no byte in a path can
 	// pass for a commit.
-	args := slices.Concat([]string{"-c", "core.quotePath=false", "log", "--reverse", "-m", "--no-renames", "--name-status", "-z",
+	args := slices.Concat([]string{"-c", "core.quotePath=false", "log", "--reverse", "-m", "--no-renames", "--ignore-submodules=none", "--name-status", "-z",
 		"--format=%x01%H%x02%P", head, "^" + r.Commit}, excluded(presentCommits(ctx, git, dir, r.baseVersions())), []string{"--"})
 	out, err := git(ctx, dir, args...)
 	if err != nil {
@@ -255,7 +306,7 @@ func ChangedPath(ctx context.Context, base []string, dir string, r WorkRepositor
 				if again {
 					break
 				}
-				if p, err := firstChanged(ctx, git, dir, f, c); err != nil || p != "" {
+				if p, err := firstChanged(ctx, git, dir, f, c, counts); err != nil || p != "" {
 					return c, p, err
 				}
 			}
@@ -265,7 +316,7 @@ func ChangedPath(ctx context.Context, base []string, dir string, r WorkRepositor
 			return "", "", fmt.Errorf("the list of the paths of the commits has an unknown line: %s", exports.Value(fields[i], false))
 		}
 		i++
-		if !skip && !strings.HasPrefix(fields[i], ".qory/") {
+		if !skip && counts(fields[i]) {
 			return commit, fields[i], nil
 		}
 	}
@@ -305,15 +356,15 @@ func bringsBaseIn(ctx context.Context, git gitRunner, dir string, c mergeConflic
 	}, nil
 }
 
-// firstChanged is the first path outside .qory/ in which the trees of the commits from and to
-// of the repository at dir differ, "" for none.
-func firstChanged(ctx context.Context, git gitRunner, dir, from, to string) (string, error) {
-	out, err := git(ctx, dir, "-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--name-only", "-z", from, to, "--")
+// firstChanged is the first path that counts counts in which the trees of the commits from and
+// to of the repository at dir differ, "" for none.
+func firstChanged(ctx context.Context, git gitRunner, dir, from, to string, counts func(path string) bool) (string, error) {
+	out, err := git(ctx, dir, "-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", from, to, "--")
 	if err != nil {
 		return "", cloneFailed("the list of the paths of commit "+shortCommit(to)+" from the merge start", err)
 	}
 	for _, p := range strings.Split(out, "\x00") {
-		if p != "" && !strings.HasPrefix(p, ".qory/") {
+		if p != "" && counts(p) {
 			return p, nil
 		}
 	}

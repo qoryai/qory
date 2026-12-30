@@ -12,11 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/cobra"
-
-	"github.com/qoryai/qory/internal/apiarydir"
 	"github.com/qoryai/qory/internal/exports"
-	"github.com/qoryai/qory/internal/mcpserver"
 	"github.com/qoryai/qory/internal/sourcetext"
 	"github.com/qoryai/qory/internal/ui"
 )
@@ -167,22 +163,4 @@ func cleanLine(s string, limit int) string {
 		return string(r[:limit]) + "…"
 	}
 	return s
-}
-
-// newApiaryMCP builds the hidden qory apiary mcp: the MCP server that Claude Code and
-// Codex start after a log-in, for the Qory Apiary at its address. It has no tools yet.
-func newApiaryMCP() *cobra.Command {
-	return &cobra.Command{
-		Use:    "mcp <address>",
-		Short:  "Serve Qory Apiary to Claude Code and Codex over MCP",
-		Hidden: true,
-		Args:   oneAddress("qory apiary mcp"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := apiarydir.HostName(args[0]); err != nil {
-				return input(err)
-			}
-			s := &mcpserver.Server{Command: "qory apiary mcp", Name: serverEntry, Version: build().title()}
-			return s.Serve(cmd.InOrStdin(), cmd.OutOrStdout())
-		},
-	}
 }

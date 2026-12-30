@@ -22,6 +22,10 @@ type workflowInputs struct {
 	// Module is the module of the workflow's skill or command, see [workflowModule], which
 	// the harness writes into a fault file of the workflow's session.
 	Module string `json:"module"`
+	// Reviewers are the agents that review the outputs of the workflow, see
+	// [compose.Result.ReviewersOf], for a session of a member alone; nil, and no member, for
+	// any other session and for a workflow that names none.
+	Reviewers []string `json:"reviewers,omitempty"`
 }
 
 // newWorkflowInputs is qory.workflow for a session of the workflow name, with

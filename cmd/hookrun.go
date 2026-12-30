@@ -16,7 +16,6 @@ import (
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
-	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/compose"
@@ -25,7 +24,6 @@ import (
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
-	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -104,30 +102,15 @@ const (
 // maxShownHookName is the most characters of a hook's name in a line of qory run.
 const maxShownHookName = 32
 
-// hookRestoreLimit is the longest the restore after one hook may take, all its rounds: the
-// default limit of a hook, [stack.DefaultHookTimeout], reused. A test sets a shorter one. A
-// second stop of qory run ends it sooner.
-var hookRestoreLimit = stack.DefaultHookTimeout
-
-// The causes of a restore that ended before it was done: no push follows.
-const (
-	causeRestoreLimit   = "the restore ran past its limit of %s"
-	causeRestoreStopped = "a second stop of qory run ended the restore"
-)
-
-// hookRemoveWait is how long the removal of the setup container before a session's hooks may
-// take.
-const hookRemoveWait = removeSetupLimit
-
-// runHookContainer runs the container of a program hook, [dockerGitContainer]; a test replaces it.
-var runHookContainer = dockerGitContainer
-
 // readHooks reads the hooks of a session's home, [hookrun.Read]; a test replaces it.
 var readHooks = hookrun.Read
 
 // hookSetup is what the workflow hooks of one session need from the run.
 type hookSetup struct {
-	run    openedRun
+	// run is the run, an [openedRun] when runner is nil, and spec its spec, which [machineHooks]
+	// alone reads. walled is whether the run has a wall, true for a member's session, which needs
+	// none.
+	run    runCalls
 	spec   *runSpec
 	runID  string
 	walled bool
@@ -165,6 +148,59 @@ type hookSetup struct {
 	// notes is the notes of the run's enrich hooks, which each enrich hook of the session
 	// adds to; nil for a run that gives an enrich hook no notes file.
 	notes *runNotes
+	// noted keeps the findings before the first post of the hooks, for a session that can post them
+	// again after a call that did not end. It is nil for qory run, which posts them once.
+	noted notedFindings
+	// runner is what runs the hooks, nil for [machineHooks].
+	runner func(*sessionHooks) hookRunner
+}
+
+// hookRunner is what runs the hooks of a session: [machineHooks] for qory run. Which hooks run,
+// in what order, and what their ends mean is the same for each, see [sessionHooks].
+type hookRunner interface {
+	// read writes the program at path, as the commit of the hooks has it, to the file dest. Its
+	// errors are those of [hookrun.Program].
+	read(ctx context.Context, path, commit, dest string) error
+	// settle waits until nothing of the session can write the checkout, before the hooks at
+	// its end.
+	settle(ctx context.Context) error
+	// snapshot is taken before the first hook. undo, called after each one, undoes what the
+	// hook changed in the checkout.
+	snapshot(ctx context.Context) (undo func(context.Context) error, err error)
+	// step starts the step name, for the lines of one hook.
+	step(name string) (hostStep, error)
+	// run runs the program hook p for at most limit, with its output to out.
+	run(ctx context.Context, p hookProgram, limit time.Duration, out io.Writer) hookEnd
+	// agent runs the agent hook p and returns its record. A hook that has none yet sets
+	// [sessionHooks.later].
+	agent(ctx context.Context, p hookProgram) hookrun.Record
+	// ended is the record of a hook that ended in an earlier call of the same session, which
+	// does not run again, and keep keeps that of one that ended now, with its notes.
+	ended(hook compose.Hook) (hookrun.Record, bool)
+	keep(hook compose.Hook, r hookrun.Record) error
+}
+
+// hookEnd is how the program of a hook ended.
+type hookEnd struct {
+	// code is its exit status, and timedOut whether it ran past its limit. err is the error of a
+	// program that did not start or that a limit or a stop ended.
+	code     int
+	timedOut bool
+	err      error
+	// refused is the cause of a program that cannot run on this commit, "" for none.
+	refused string
+	// kept is the line for a program that may still write the checkout, "" for none.
+	kept string
+	// later is why the program did not run yet, see [sessionHooks.later].
+	later error
+}
+
+// runner is what runs the hooks of h.
+func (h *sessionHooks) runner() hookRunner {
+	if h.s.runner != nil {
+		return h.s.runner(h)
+	}
+	return machineHooks{h, h.s.run.(openedRun)}
 }
 
 // stageStarts is the records of the start hooks that session 1 ran, by workflow: each
@@ -217,6 +253,9 @@ type sessionHooks struct {
 	// first agent hook's join that returned no result. See [sessionHooks.after].
 	ended   *session.Result
 	joinErr error
+	// later is why the hooks stopped at one that has no record yet: it and those after it run at
+	// the next call. Nil for qory run, which has no such call.
+	later error
 	// reports is the report of each agent hook that qory read, by the hook's index, which
 	// the hook's findings follow, see [where.hookEvents].
 	reports map[int]reviewround.Report
@@ -343,6 +382,8 @@ func openHooks(ctx context.Context, s hookSetup) (*sessionHooks, error) {
 	}
 	records = append(records, h.runAll(ctx, h.programs(ctx, start, s.commit), false)...)
 	switch {
+	case h.later != nil:
+		return nil, h.later
 	case h.kept != "":
 		// The hook's container may still write the checkout, so the session does not join.
 		h.records = records
@@ -414,7 +455,7 @@ func (h *sessionHooks) programs(ctx context.Context, hooks []compose.Hook, commi
 			case commit == "":
 				err = errors.New(causeNoHead)
 			default:
-				err = hookrun.Program(ctx, h.s.checkout, commit, hook.Run[0], p.program)
+				err = h.runner().read(ctx, hook.Run[0], commit, p.program)
 			}
 			// A path that is no file, or a program too large, is the repository's to fix; any
 			// other cause is not.
@@ -549,7 +590,7 @@ func (h *sessionHooks) post(ctx context.Context, tries int, clean bool) error {
 			agents[p.hook.Index] = &report
 		}
 	}
-	ledger, err := h.s.findings.postHooks(ctx, h.records, agents)
+	ledger, err := h.s.findings.postHooks(ctx, h.records, agents, h.s.noted)
 	if err != nil {
 		return err
 	}
@@ -599,13 +640,12 @@ func stopCause(ctx context.Context, atEnd bool) string {
 }
 
 // runAll runs the hooks of programs one after another, in their order, and returns their
-// records: a program hook in a host step, an agent hook as a session, see
-// [sessionHooks.runAgent]. Before the first, it takes the snapshot of the checkout, and
-// after each it restores the checkout from it. Hooks at the end of a session, atEnd, run once
-// the setup container is removed, which can write the checkout; hooks at session 1's start run
-// before it starts. A run with no wall runs none:
-// each hook is red. A restore that failed sets [sessionHooks.unrestored], and no hook runs after
-// it, nor after an agent hook that ended the run or whose join failed.
+// records: a program hook in a step, an agent hook as [hookRunner.agent] does. Before the
+// first, it takes the snapshot of the checkout, and after each it restores the checkout from
+// it. Hooks at the end of a session, atEnd, run once the setup container is removed, which can
+// write the checkout; hooks at session 1's start run before it starts. A run with no wall runs
+// none: each hook is red. A restore that failed sets [sessionHooks.unrestored], and no hook
+// runs after it, nor after an agent hook that ended the run or whose join failed.
 func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd bool) []hookrun.Record {
 	if len(programs) == 0 {
 		return nil
@@ -635,13 +675,9 @@ func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd
 		}
 		return records
 	}
+	runner := h.runner()
 	if atEnd {
-		removeCtx, cancel := context.WithTimeout(ctx, hookRemoveWait)
-		err := h.s.run.RemoveSetup(removeCtx)
-		cancel()
-		if err == nil {
-			err = agentStopProof(true, h.s.run.ContainerKept(), "no hook ran")
-		}
+		err := runner.settle(ctx)
 		switch {
 		case ctx.Err() != nil:
 			return cutAll()
@@ -656,7 +692,7 @@ func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd
 			programs, h.unread = h.programs(ctx, hooks, h.s.commit), false
 		}
 	}
-	snap, err := hookrun.Take(ctx, h.s.checkout, h.folder)
+	undo, err := runner.snapshot(ctx)
 	switch {
 	case ctx.Err() != nil:
 		return cutAll()
@@ -665,6 +701,13 @@ func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd
 	}
 	var records []hookrun.Record
 	for _, p := range programs {
+		if r, ok := runner.ended(p.hook); ok {
+			if _, reported := h.reports[p.hook.Index]; !reported {
+				h.findings += len(r.Findings)
+			}
+			records = append(records, r)
+			continue
+		}
 		switch {
 		case h.unrestored:
 			records = append(records, h.red(p.hook, -1, causeUnrestored, ""))
@@ -678,10 +721,17 @@ func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd
 			continue
 		}
 		if p.hook.Agent != "" {
-			records = append(records, h.runAgent(ctx, p))
-			if err := h.restore(ctx, snap); err != nil {
+			r := runner.agent(ctx, p)
+			if h.later != nil {
+				return records
+			}
+			records = append(records, r)
+			if err := undo(ctx); err != nil {
 				h.unrestored = true
 				h.s.said(fmt.Sprintf(textHookUndoFail, shownHookName(p.hook.Name), err))
+			}
+			if !h.keep(p.hook, r) {
+				return records
 			}
 			continue
 		}
@@ -702,15 +752,21 @@ func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd
 			}
 		}
 		r := h.runOne(ctx, p, atEnd)
+		if h.later != nil {
+			return records
+		}
 		// A container that may still run may still write the notes.
 		if p.notes != "" && h.kept == "" {
 			r.NotesSkipped = h.s.notes.take(p.hook, h.s.number, p.notes)
 		}
 		records = append(records, r)
+		if !h.keep(p.hook, r) {
+			return records
+		}
 		if p.refused != "" {
 			continue
 		}
-		if err := h.restore(ctx, snap); err != nil {
+		if err := undo(ctx); err != nil {
 			h.unrestored = true
 			h.s.said(fmt.Sprintf(textHookUndoFail, shownHookName(p.hook.Name), err))
 		}
@@ -718,35 +774,20 @@ func (h *sessionHooks) runAll(ctx context.Context, programs []hookProgram, atEnd
 	return records
 }
 
-// restore restores the checkout from snap after a hook, see [hookrun.Snapshot.Restore], and
-// returns the cause of a restore that failed as one line. The restore runs also after a stop,
-// so a hook's change never reaches the push, for at most [hookRestoreLimit], and a second stop
-// of qory run ends it; a restore that ended before it was done failed.
-func (h *sessionHooks) restore(ctx context.Context, snap *hookrun.Snapshot) error {
-	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookRestoreLimit)
-	defer cancel()
-	if h.s.again != nil {
-		stop := context.AfterFunc(h.s.again, cancel)
-		defer stop()
+// keep keeps the record r of hook, unless a stop ended the hook, and reports whether the hooks go
+// on: one that is not kept would run again.
+func (h *sessionHooks) keep(hook compose.Hook, r hookrun.Record) bool {
+	if !h.cut {
+		h.later = h.runner().keep(hook, r)
 	}
-	err := snap.Restore(restoreCtx)
-	switch {
-	case err == nil:
-		return nil
-	case h.s.again != nil && h.s.again.Err() != nil:
-		return errors.New(causeRestoreStopped)
-	case restoreCtx.Err() != nil:
-		return fmt.Errorf(causeRestoreLimit, limitText(hookRestoreLimit))
-	}
-	return errors.New(causeLine(err))
+	return h.later == nil
 }
 
-// runOne runs the program hook p in a container of the run's image, in a host step, and
-// returns its record. A hook whose program was not read does not run: it is red, with its line
-// in the step.
+// runOne runs the program hook p, in a step, and returns its record. A hook whose program was
+// not read does not run: it is red, with its line in the step.
 func (h *sessionHooks) runOne(ctx context.Context, p hookProgram, atEnd bool) hookrun.Record {
 	name := shownHookName(p.hook.Name)
-	step, stepErr := h.s.run.StartStep(event.StepHost, fmt.Sprintf(textHookStep, name, p.hook.At))
+	step, stepErr := h.runner().step(fmt.Sprintf(textHookStep, name, p.hook.At))
 	// The program's output goes to out, which writes no line to the status descriptor, and qory's
 	// lines to w.
 	var w, out io.Writer = h.s.stderr, h.s.stderr
@@ -764,27 +805,36 @@ func (h *sessionHooks) runOne(ctx context.Context, p hookProgram, atEnd bool) ho
 		}
 	}
 	say := func(line string) { fmt.Fprintln(w, "qory run: "+line) }
-	if p.refused != "" {
-		r := h.red(p.hook, -1, p.refused, "")
-		say(fmt.Sprintf(p.line, name, p.refused))
+	refuse := func(line, cause string) hookrun.Record {
+		r := h.red(p.hook, -1, cause, "")
+		say(fmt.Sprintf(line, name, cause))
 		exit(event.StateFailed, -1)
 		return r
+	}
+	if p.refused != "" {
+		return refuse(p.line, p.refused)
 	}
 	limit := time.Duration(p.hook.TimeoutSeconds) * time.Second
 	if limit <= 0 {
 		limit = stack.DefaultHookTimeout
 	}
-	limited, cancel := context.WithTimeout(ctx, limit)
-	code, err := runHookContainer(limited, h.container(p, out))
-	timedOut := limited.Err() != nil || errors.Is(err, context.DeadlineExceeded)
-	cancel()
+	end := h.runner().run(ctx, p, limit, out)
+	code, err := end.code, end.err
 	if output != nil {
 		output.flush()
 	}
-	if removeErr := removalError(err); removeErr != nil && (timedOut || ctx.Err() != nil) {
-		// The container may still write the checkout, so no restore holds and no push follows.
+	if end.later != nil && ctx.Err() == nil {
+		h.later = end.later
+		exit(event.StateFailed, -1)
+		return hookrun.Record{}
+	}
+	if end.refused != "" {
+		return refuse(textHookNoRun, end.refused)
+	}
+	if end.kept != "" {
+		// No restore holds, and no push follows.
 		h.unrestored = true
-		h.kept = h.keptLine(name, removeErr)
+		h.kept = end.kept
 		say(h.kept)
 	}
 	switch {
@@ -798,7 +848,7 @@ func (h *sessionHooks) runOne(ctx context.Context, p hookProgram, atEnd bool) ho
 		}
 		exit(event.StateCancelled, -1)
 		return h.red(p.hook, -1, cause, "")
-	case timedOut:
+	case end.timedOut:
 		cause := fmt.Sprintf("it ran past its limit of %d seconds", int(limit.Seconds()))
 		say(fmt.Sprintf(textHookTimedOut, name, int(limit.Seconds())))
 		exit(event.StateFailed, -1)
@@ -829,37 +879,6 @@ func (h *sessionHooks) runOne(ctx context.Context, p hookProgram, atEnd bool) ho
 	}
 }
 
-// container is the container of the program hook p: the run's image, the wall's user and
-// limits, no network, no capability and no join of the run's gateway, so the hook reaches no run
-// variable, no run API and no forge. The checkout is bound at its path for writing, with its
-// .git and its .qory bound read-only over it, and the program read-only at its path. The run's
-// read targets are read-only repositories below .qory, in [preparation.Repositories], so the hook
-// writes none, and the snapshot and the restore cover the target alone. Nothing below .qory is
-// bound by its path. The program runs in the checkout's root with the hook's arguments, and HOME
-// at /tmp. An enrich hook also gets the folder of its notes, writable, and the path of
-// [hookNotesFile] there in [envHookNotes].
-//
-// shortcut: the hook runs as the wall's user, and qory restores the checkout as this process's
-// user; with another wall user, git clean on this machine may not empty a folder that the hook
-// made, the restore fails and the run ends with no push. Replace it when the restore runs in a
-// container as the wall's user.
-func (h *sessionHooks) container(p hookProgram, out io.Writer) gitContainer {
-	mounts := []wall.Mount{
-		{Path: h.s.checkout}, {Path: filepath.Join(h.s.checkout, ".git"), ReadOnly: true},
-		{Path: filepath.Join(h.s.checkout, ".qory"), ReadOnly: true},
-	}
-	env := []string{"HOME=/tmp"}
-	if p.notes != "" {
-		mounts = append(mounts, wall.Mount{Path: p.notes})
-		env = append(env, envHookNotes+"="+filepath.Join(p.notes, hookNotesFile))
-	}
-	mounts = append(mounts, wall.Mount{Path: p.program, ReadOnly: true})
-	gs := runcopy.GitSession{Command: p.program, Args: p.hook.Run[1:], Env: env, Dir: h.s.checkout}
-	c := gitContainerFor(h.s.run, h.s.spec, h.s.runID, gs, mounts, out)
-	c.Name = "qory-hook-" + h.s.runID
-	return c
-}
-
 // qoryFolder makes the folder .qory in the checkout at dir when it has none, mode 0755, and
 // returns an error when .qory is not a folder, such as a link.
 func qoryFolder(dir string) error {
@@ -869,36 +888,6 @@ func qoryFolder(dir string) error {
 	}
 	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
 		return errors.New(causeNoQory)
-	}
-	return nil
-}
-
-// keptLine is the line of the hook name whose container's removal failed with removeErr, with
-// docker rm's output when there is one.
-func (h *sessionHooks) keptLine(name string, removeErr error) string {
-	container := "qory-hook-" + h.s.runID
-	cause := causeLine(removeErr)
-	var rm *removeError
-	switch {
-	case errors.As(removeErr, &rm) && rm.out != "":
-		cause = causeLine(errors.New(rm.out))
-	case rm != nil:
-		cause = causeLine(rm.err)
-	}
-	return fmt.Sprintf(textHookKept, name, container, cause)
-}
-
-// removalError is the error of the removal of a hook's container in err, the error of
-// [runHookContainer] after a stop or a time-out: nil when the removal passed.
-func removalError(err error) error {
-	joined, ok := err.(interface{ Unwrap() []error })
-	if !ok {
-		return nil
-	}
-	for _, e := range joined.Unwrap() {
-		if !errors.Is(e, context.Canceled) && !errors.Is(e, context.DeadlineExceeded) {
-			return e
-		}
 	}
 	return nil
 }
@@ -947,7 +936,7 @@ func (h *sessionHooks) red(hook compose.Hook, exit int, cause, line string) hook
 // lineStep writes line, a line of qory run about hook, into a host step of the hook that
 // ends with state, or to stderr when the step does not start.
 func (h *sessionHooks) lineStep(hook compose.Hook, line, state string) {
-	step, err := h.s.run.StartStep(event.StepHost, fmt.Sprintf(textHookStep, shownHookName(hook.Name), hook.At))
+	step, err := h.runner().step(fmt.Sprintf(textHookStep, shownHookName(hook.Name), hook.At))
 	if err != nil {
 		fmt.Fprintln(h.s.stderr, "qory run: "+line)
 		return

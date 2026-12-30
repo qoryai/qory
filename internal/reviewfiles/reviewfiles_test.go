@@ -589,11 +589,11 @@ func tree(t *testing.T, root string) string {
 func TestRequestsOfTheWrongForm(t *testing.T) {
 	root := copyRoot(t)
 	responses, err := serve(t, root,
+		`[{"jsonrpc":"2.0","id":4,"method":"ping"}]`,
+		`{"jsonrpc":"1.0","id":5,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"x"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"README.md","mode":"w"}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":7}}}`,
-		`[{"jsonrpc":"2.0","id":4,"method":"ping"}]`,
-		`{"jsonrpc":"1.0","id":5,"method":"ping"}`,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -605,7 +605,7 @@ func TestRequestsOfTheWrongForm(t *testing.T) {
 		}
 		codes = append(codes, r.Error.Code)
 	}
-	if !slices.Equal(codes, []int{-32602, -32602, -32602, -32600, -32600}) {
+	if !slices.Equal(codes, []int{-32600, -32600, -32602, -32602, -32602}) {
 		t.Errorf("the codes are %v", codes)
 	}
 	responses, err = serve(t, root, `{"jsonrpc":"2.0","id":1,`)

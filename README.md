@@ -114,6 +114,14 @@ qory run --wall docker --image my-agent:1   # in a container; you build the imag
 
 More: [docs/run.md](docs/run.md).
 
+## 4. Take on a work item
+
+[Qory Apiary](https://github.com/qoryai/apiary) is the server where your team chooses, starts and
+follows its work. Take on one of its work items on your own computer, in Claude Code or Codex:
+`qory` prepares each workflow, checks the work and pushes it.
+
+More: [docs/work-item.md](docs/work-item.md).
+
 ## The parts of Qory
 
 `qory` works alone. The other parts add a server, machines and connections to outside systems:

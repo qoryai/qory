@@ -913,7 +913,7 @@ func TestARunCodeOnTheRealStdinClosesItsCopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := exec.Command(os.Args[0], "--", path)
+		c := exec.Command(os.Args[0], "-test.run=^$", "--", path)
 		c.Env = append(os.Environ(), "QORY_TEST_RUN_CODE=1", "QORY_RUN_KEY=")
 		c.Stdin, c.ExtraFiles = in, []*os.File{copied}
 		out, err := c.CombinedOutput()

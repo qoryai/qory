@@ -1,0 +1,3 @@
+Take agents/proposal-reviewer out of exclude in qory.yaml, or add a module that ships it.
+  The reviewers of the workflow propose-changes have it.
+  workflows.propose-changes is in the qory-stack.yaml of the base stack core@working-tree.

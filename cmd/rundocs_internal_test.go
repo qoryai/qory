@@ -673,7 +673,7 @@ func TestAHarnessDocumentThatDefinesAStackIsWrittenWithTheRunsRuntime(t *testing
 			t.Fatal(err)
 		}
 		h := doc.Harness
-		if h.Extends != nil || h.Target.Runtime != settings.Runtime || len(h.Modules) != 1 || h.Workflows["example"] != (contracts.HarnessWorkflow{Access: "write", Plan: "build-plan", Tier: "thinking"}) {
+		if h.Extends != nil || h.Target.Runtime != settings.Runtime || len(h.Modules) != 1 || !reflect.DeepEqual(h.Workflows["example"], contracts.HarnessWorkflow{Access: "write", Plan: "build-plan", Tier: "thinking"}) {
 			t.Errorf("run settings %+v: harness.yaml has:\n%s", settings, r.harness)
 		}
 	}

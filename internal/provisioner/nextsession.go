@@ -85,7 +85,7 @@ func NextSessionBody(session int, state, reason string, d DraftFacts) ([]byte, e
 		return nil, err
 	}
 	var checked contracts.NextSessionRequest
-	if err := readChecked(s, nextSessionRequestSchema, body, &checked); err != nil {
+	if err := ReadChecked(s, nextSessionRequestSchema, body, &checked); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -103,7 +103,7 @@ func ReadNextSessionAnswer(body []byte) (contracts.NextSessionAnswer, error) {
 		return contracts.NextSessionAnswer{}, err
 	}
 	var a contracts.NextSessionAnswer
-	if err := readChecked(s, nextSessionAnswerSchema, body, &a); err != nil {
+	if err := ReadChecked(s, nextSessionAnswerSchema, body, &a); err != nil {
 		return contracts.NextSessionAnswer{}, err
 	}
 	if a.Next == contracts.NextSessionKindEnd {

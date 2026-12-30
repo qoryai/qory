@@ -489,7 +489,7 @@ func TestMakeCopyStopsWithTheCauseOfEachFailure(t *testing.T) {
 	run := func(p *reviewJoinPlan, f func(c gitContainer) (int, error)) (string, error) {
 		runGitContainer = func(_ context.Context, c gitContainer) (int, error) { return f(c) }
 		var out bytes.Buffer
-		err := p.makeCopy(t.Context(), copyRun{}, spec, &out)
+		err := p.makeCopy(t.Context(), copyInContainer(copyRun{}, spec), &out)
 		return out.String(), err
 	}
 
@@ -508,7 +508,7 @@ func TestMakeCopyStopsWithTheCauseOfEachFailure(t *testing.T) {
 	cut, cancel := context.WithCancel(t.Context())
 	cancel()
 	runGitContainer = func(context.Context, gitContainer) (int, error) { return -1, context.Canceled }
-	if err := copyPlan(t).makeCopy(cut, copyRun{}, spec, &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
+	if err := copyPlan(t).makeCopy(cut, copyInContainer(copyRun{}, spec), &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cut run returned %v, want its context error", err)
 	}
 
@@ -616,8 +616,8 @@ func TestAReviewJoinThatCannotRunStopsBeforeAnyFolder(t *testing.T) {
 			if c.inside {
 				spec.setupWhere = config.SetupInside
 			}
-			_, err := planReviewJoin(t.Context(), reviewJoinSetup{
-				spec: spec, workflow: "review-changes", root: "/checkout", cwd: "/checkout", in: in,
+			_, err := planReviewJoin(t.Context(), spec, reviewJoinSetup{
+				workflow: "review-changes", root: "/checkout", cwd: "/checkout", in: in,
 				number: 2, runtime: c.runtime,
 			})
 			if err == nil || err.Error() != c.want {
@@ -981,7 +981,7 @@ func TestMakeCopyOfAVerifySessionComparesTheHeadOfTheCheckoutWithTheCommit(t *te
 
 	run := func(verify bool, head string) error {
 		p := copyPlan(t)
-		p.verify = verify
+		p.verify, p.atHead = verify, verify
 		var args []string
 		runGitContainer = func(_ context.Context, c gitContainer) (int, error) {
 			args = c.Session.Args
@@ -1003,7 +1003,7 @@ func TestMakeCopyOfAVerifySessionComparesTheHeadOfTheCheckoutWithTheCommit(t *te
 			}
 			return 0, nil
 		}
-		err := p.makeCopy(t.Context(), copyRun{}, spec, &bytes.Buffer{})
+		err := p.makeCopy(t.Context(), copyInContainer(copyRun{}, spec), &bytes.Buffer{})
 		if got := slices.Contains(args, "head"); got != verify {
 			t.Errorf("verify %v: the copy session's arguments are %q", verify, args)
 		}

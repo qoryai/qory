@@ -86,3 +86,25 @@ func LockText(path string) string {
 	b, _ := io.ReadAll(io.LimitReader(f, lockTextMax))
 	return string(b)
 }
+
+// LockOpen is [LockFile] for f, an open file, which the Lock then closes.
+func LockOpen(f *os.File) (*Lock, error) {
+	if err := flock(f, true, true); err != nil {
+		if errors.Is(err, errWouldBlock) {
+			return nil, ErrLocked
+		}
+		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
+	}
+	return &Lock{f: f}, nil
+}
+
+// Locked reports whether a process holds the lock of the file at path. It writes nothing,
+// so it works where the file can only be read, and never reads through a link.
+func Locked(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow|nonBlock, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(flock(f, false, true), errWouldBlock)
+}

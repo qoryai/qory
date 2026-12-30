@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/hostgit"
@@ -365,6 +367,40 @@ func TestKeyNamesACheckoutOnceHoweverItIsReached(t *testing.T) {
 	}
 }
 
+// TestGitStartsOutsideTheCheckout: PlaceOf and Root start git in another folder. The test has a git
+// that is the shim of a version manager, which runs what a file of its working folder names. The
+// checkout has that file.
+func TestGitStartsOutsideTheCheckout(t *testing.T) {
+	hermetic(t)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	root, tools := t.TempDir(), t.TempDir()
+	if err := checkout.Init(root); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(tools, "ran")
+	if err := os.WriteFile(filepath.Join(root, ".tool-versions"), []byte(": >'"+ran+"'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tools, "git"), []byte("#!/bin/sh\n[ ! -f .tool-versions ] || . ./.tool-versions\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	t.Chdir(root)
+	place, err := checkout.PlaceOf(".")
+	if err != nil || filepath.Base(place.Root) != filepath.Base(root) || place.GitDir != filepath.Join(place.Root, ".git") {
+		t.Errorf("got %+v, %v", place, err)
+	}
+	if got, err := checkout.Root("."); err != nil || got != place.Root {
+		t.Errorf("Root got %q, %v, want %q", got, err, place.Root)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the file of the checkout ran")
+	}
+}
+
 // must is v, for a call whose error is a git older than 2.38, which no test here
 // expects: it panics on one.
 func must[T any](v T, err error) T {
@@ -441,5 +477,76 @@ func TestAPathWithALineEndIsReadWhole(t *testing.T) {
 	}
 	if got := must(checkout.Worktrees(root)); len(got) != 2 || got[0] != root || got[1] != wt {
 		t.Errorf("working trees %q, want %q", got, []string{root, wt})
+	}
+}
+
+// TestUncommittedNamesTheFiles has a changed, a renamed and a new file, and drafts of qory.
+func TestUncommittedNamesTheFiles(t *testing.T) {
+	hermetic(t)
+	root := initRepo(t, t.TempDir())
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	want := func(files ...string) {
+		t.Helper()
+		if got, submodules, err := must(checkout.PlaceOf(root)).Uncommitted(); err != nil || !slices.Equal(got, files) || len(submodules) != 0 {
+			t.Errorf("got %q, %v, want %q", got, err, files)
+		}
+	}
+	write("a.txt", "first\n")
+	write("old name.txt", "a text that stays the same\n")
+	git("add", ".")
+	git("commit", "--quiet", "-m", "first")
+	write(".qory/artifacts/a.md", "draft")
+	want()
+	git("mv", "old name.txt", "new name.txt")
+	write("a.txt", "second\n")
+	write("dir/b.txt", "new\n")
+	want("a.txt", "new name.txt", "dir/")
+}
+
+// TestUncommittedKeepsThePersonsFilter has a filter in the person's configuration, which the
+// checkout defines too: git runs the person's, so an unchanged file is no change.
+func TestUncommittedKeepsThePersonsFilter(t *testing.T) {
+	hermetic(t)
+	root := initRepo(t, t.TempDir())
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("config", "--global", "filter.upper.clean", "tr a-z A-Z")
+	git("config", "--global", "filter.upper.required", "true")
+	for name, text := range map[string]string{".gitattributes": "*.txt filter=upper\n", "a.txt": "text\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "--quiet", "-m", "first")
+	git("config", "filter.upper.clean", "false")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "a.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := must(checkout.PlaceOf(root)).Uncommitted(); err != nil || len(got) != 0 {
+		t.Errorf("got %q, %v, want no change", got, err)
 	}
 }

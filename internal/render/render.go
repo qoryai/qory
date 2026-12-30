@@ -1054,10 +1054,16 @@ func Composed(home string) []Runtime {
 // in the home alongside it, which [Composed] reports, so that the links of a checkout
 // composed for several runtimes keep resolving and stay current. Build with no runtime is
 // an error.
-func Build(res *compose.Result, home string, runtimes ...Runtime) (err error) {
+func Build(res *compose.Result, home string, runtimes ...Runtime) error {
 	if len(runtimes) == 0 {
 		return errors.New("build needs at least one runtime")
 	}
+	return replaceHome(home, func(stage string) error { return BuildAt(res, stage, home, runtimes...) })
+}
+
+// replaceHome puts the tree that build writes into stage, a folder beside home, in place of
+// home, see [Build].
+func replaceHome(home string, build func(stage string) error) (err error) {
 	if err := CheckHome(home); err != nil {
 		return err
 	}
@@ -1070,7 +1076,7 @@ func Build(res *compose.Result, home string, runtimes ...Runtime) (err error) {
 			_ = os.RemoveAll(tmp)
 		}
 	}()
-	if err := BuildAt(res, tmp, home, runtimes...); err != nil {
+	if err := build(tmp); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(home); err != nil {
@@ -1154,33 +1160,7 @@ func BuildAt(res *compose.Result, stage, home string, runtimes ...Runtime) error
 	at := *res
 	at.Home = home
 	res = &at
-	if err := os.MkdirAll(stage, 0o755); err != nil {
-		return err
-	}
-	if err := linkModules(res, stage); err != nil {
-		return err
-	}
-	if err := PlaceEntries(nil, res, stage, Bare, "skills", "hooks"); err != nil {
-		return err
-	}
-	if res.Instructions != "" {
-		if err := WriteFile(stage, "AGENTS.md", []byte(res.Substitute(res.Instructions, Bare))); err != nil {
-			return err
-		}
-	}
-	if err := writePushChecks(res, stage, home); err != nil {
-		return err
-	}
-	if err := writeScopeChecks(res, stage, home); err != nil {
-		return err
-	}
-	if err := writeHooks(res, stage); err != nil {
-		return err
-	}
-	if err := writeRoles(res, stage); err != nil {
-		return err
-	}
-	if err := writeRoleNotes(res, stage); err != nil {
+	if err := buildShared(res, stage, home, Bare, "skills", "hooks"); err != nil {
 		return err
 	}
 	for _, p := range runtimes {
@@ -1205,6 +1185,39 @@ func BuildAt(res *compose.Result, stage, home string, runtimes ...Runtime) error
 	}
 	// The paths of a module's copy may contain an access key secret.
 	return exports.HideError(SetModes(stage))
+}
+
+// buildShared writes into stage the parts of a home that belong to no runtime: the modules,
+// the entries of kinds, the instructions and the lists that the harness's scripts and qory
+// read, see [BuildAt]. A reference in them is what addr returns.
+func buildShared(res *compose.Result, stage, home string, addr Address, kinds ...string) error {
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		return err
+	}
+	if err := linkModules(res, stage); err != nil {
+		return err
+	}
+	if err := PlaceEntries(nil, res, stage, addr, kinds...); err != nil {
+		return err
+	}
+	if res.Instructions != "" {
+		if err := WriteFile(stage, "AGENTS.md", []byte(res.Substitute(res.Instructions, addr))); err != nil {
+			return err
+		}
+	}
+	if err := writePushChecks(res, stage, home); err != nil {
+		return err
+	}
+	if err := writeScopeChecks(res, stage, home); err != nil {
+		return err
+	}
+	if err := writeHooks(res, stage); err != nil {
+		return err
+	}
+	if err := writeRoles(res, stage); err != nil {
+		return err
+	}
+	return writeRoleNotes(res, stage)
 }
 
 // SetModes gives every directory under root, root included, mode 0755, and every regular
