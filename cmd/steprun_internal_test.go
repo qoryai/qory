@@ -49,6 +49,8 @@ type fakeClones struct {
 	// appSecond is second of each AppCopy, and appAvoid avoid of the last.
 	appSecond []bool
 	appAvoid  []string
+	// m is the manifest whose steps Pass has.
+	m *stepmanifest.Manifest
 }
 
 func (f *fakeClones) First(_ context.Context, id, dir string) (*stepclone.Clone, error) {
@@ -57,6 +59,36 @@ func (f *fakeClones) First(_ context.Context, id, dir string) (*stepclone.Clone,
 
 func (f *fakeClones) Second(_ context.Context, id, dir string) (*stepclone.Clone, error) {
 	return f.make(passSecond, id, dir)
+}
+
+// Pass makes one clone with the binds of every step of the pass but those of f.stop. A step
+// gets the binds of its read_only places alone.
+func (f *fakeClones) Pass(_ context.Context, dir string, second bool) (*stepclone.PassClone, error) {
+	pass := passFirst
+	if second {
+		pass = passSecond
+	}
+	c, err := f.make(pass, "", dir)
+	if err != nil {
+		return nil, err
+	}
+	out := &stepclone.PassClone{Clone: c, Steps: map[string]stepclone.PassStep{}}
+	for _, s := range f.m.Steps {
+		if line, ok := f.stop[pass+"/"+s.ID]; ok {
+			out.Steps[s.ID] = stepclone.PassStep{Stop: &stepclone.Stop{Line: line}}
+			continue
+		}
+		one := &stepclone.Clone{Dir: dir}
+		for _, b := range c.Binds {
+			if slices.ContainsFunc(s.ReadOnly, func(p stepmanifest.Place) bool {
+				return p.Repository == "" && b.Path == filepath.Join(dir, filepath.FromSlash(p.Path))
+			}) {
+				one.Binds = append(one.Binds, b)
+			}
+		}
+		out.Steps[s.ID] = stepclone.PassStep{Clone: one}
+	}
+	return out, nil
 }
 
 // AppCopy makes the app copy as a clone of pass "app first" or "app second", and records
@@ -190,7 +222,7 @@ func newStepCase(t *testing.T, m *stepmanifest.Manifest) *stepCase {
 	t.Helper()
 	under, clonesDir := t.TempDir(), t.TempDir()
 	t.Cleanup(func() { makeWritable(under) })
-	c := &stepCase{run: &fakeStepRun{}, clones: &fakeClones{files: map[string]string{}}}
+	c := &stepCase{run: &fakeStepRun{}, clones: &fakeClones{files: map[string]string{}, m: m}}
 	said := func(line string) { c.said = append(c.said, line) }
 	c.s = stepsRun{run: c.run, clones: c.clones, manifest: m,
 		repos:  []stepclone.Repository{{Dir: ".", Commit: strings.Repeat("a", 40), Source: "/source"}},
@@ -740,9 +772,9 @@ func TestADiskStopHasItsEndCode(t *testing.T) {
 		"The step was stopped after 9 s; its files stay in /clones/first-a.")
 	kept := wall.ContainerKeptError(errors.New("docker rm failed"))
 	for container, timeLine := range map[string]string{
-		"step first/a":             textStepTimeDuring,
-		"step first/a, install[0]": textStepTimeDuring,
-		"step resolve/first":       textStepTimeBefore, // the step after the resolver never starts
+		"step first/a":           textStepTimeDuring,
+		"step first, install[0]": textStepTimeDuring,
+		"step resolve/first":     textStepTimeBefore, // the step after the resolver never starts
 	} {
 		for _, c := range []struct {
 			name string
@@ -1212,7 +1244,7 @@ func readFile(t *testing.T, folder, rel string) (string, bool) {
 	return string(data), true
 }
 
-func TestTheInstallsRunBeforeTheCommandInEachClone(t *testing.T) {
+func TestTheInstallsRunOnceInEachPass(t *testing.T) {
 	m := putBackManifest()
 	m.Steps[1].ReadOnly = []stepmanifest.Place{{Path: "tests/b.sh"}}
 	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 4},
@@ -1232,15 +1264,17 @@ func TestTheInstallsRunBeforeTheCommandInEachClone(t *testing.T) {
 	for _, s := range sc.run.specs {
 		names = append(names, s.Name)
 	}
-	var want []string
-	for _, p := range []string{"first/a", "first/b", "second/b"} {
-		want = append(want, "step "+p+", install[0]", "step "+p+", install[1]", "step "+p)
-	}
+	want := []string{"step first, install[0]", "step first, install[1]", "step first/a", "step first/b",
+		"step second, install[0]", "step second, install[1]", "step second/b"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps %q, want %q", names, want)
 	}
-	// first/b: each install has the step's folder and binds, and the install's minutes.
-	specs := sc.run.specs[3:6]
+	// Each install has the folder and the binds of first/b, and the install's minutes. first/a
+	// locks nothing.
+	specs := []session.StepSpec{sc.run.specs[0], sc.run.specs[1], sc.run.specs[3]}
+	if n := len(sc.run.specs[2].Mounts); n != 2 {
+		t.Errorf("first/a has %d binds, want its home and its output folder", n)
+	}
 	wantCommands := [][]string{{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "sh install.sh"},
 		{"/bin/sh", "-c", installInFolder, "sh", stepHome, "lib/web", "make deps"},
 		{"/bin/sh", "-c", commandExports + installInFolder, "sh", stepHome, ".", "b"}}
@@ -1266,7 +1300,7 @@ func TestTheInstallsRunBeforeTheCommandInEachClone(t *testing.T) {
 	if len(rec.ReadOnly) != 1 || rec.ReadOnly[0].Before != sha("locked\n") || rec.ReadOnly[0].After != sha("locked\n") {
 		t.Errorf("read_only %+v, want the locked file unchanged", rec.ReadOnly)
 	}
-	if log, _ := readFile(t, folder, "first/b/install.log"); log != "step first/b, install[0]\nstep first/b, install[1]\n" {
+	if log, _ := readFile(t, folder, "first/b/install.log"); log != "step first, install[0]\nstep first, install[1]\n" {
 		t.Errorf("install.log %q, want the output of both installs", log)
 	}
 	if log, _ := readFile(t, folder, "first/b/log"); log != "step first/b\n" {
@@ -1611,7 +1645,7 @@ func TestTheTimeLimitDuringAnInstall(t *testing.T) {
 		sc := newStepCase(t, m)
 		ctx := newLimitCtx()
 		sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
-			if spec.Name == "step first/a, install[0]" {
+			if spec.Name == "step first, install[0]" {
 				return exited(0, "first\n"), nil
 			}
 			ctx.end()
@@ -1759,8 +1793,8 @@ func TestOnlyAStepWithHarnessGetsTheHarnessHome(t *testing.T) {
 	if _, stops, err := runSteps(context.Background(), sc.s); err != nil || len(stops) != 0 {
 		t.Fatalf("runSteps: %v, stops %q", err, stops)
 	}
-	if len(sc.run.specs) != 4 {
-		t.Fatalf("%d step containers, want an install and the command of each step", len(sc.run.specs))
+	if len(sc.run.specs) != 3 {
+		t.Fatalf("%d step containers, want an install and the two commands", len(sc.run.specs))
 	}
 	harness := wall.Mount{Path: sc.s.spec.HarnessHome, Target: "/opt/qory/harness", ReadOnly: true}
 	for _, spec := range sc.run.specs {
@@ -1800,8 +1834,8 @@ func TestOnlyAStepWithVariablesGetsTheListedVariables(t *testing.T) {
 	if _, stops, err := runSteps(context.Background(), sc.s); err != nil || len(stops) != 0 {
 		t.Fatalf("runSteps: %v, stops %q", err, stops)
 	}
-	if len(sc.run.specs) != 4 {
-		t.Fatalf("%d step containers, want an install and the command of each step", len(sc.run.specs))
+	if len(sc.run.specs) != 3 {
+		t.Fatalf("%d step containers, want an install and the two commands", len(sc.run.specs))
 	}
 	want := []string{"AGENT_TOKEN=token-1", "DESIGN_KEY=key-2", "SHARED_KEY=key-3"}
 	for _, spec := range sc.run.specs {

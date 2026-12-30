@@ -676,7 +676,7 @@ func TestAStoppedStage(t *testing.T) {
 	p.answers(pick.with("Close work item", ""), typeYes("Close work item."))
 	p.decided("", "Close work item")
 	s.Reply(http.MethodPost, takePath, refusedTake(t, "work-item-closed"))
-	p.fails("take", take341, "Take another work item: this one is closed.")
+	p.fails("take", take341, "Nothing is left to do: this work item is closed.")
 	wantDecisions(t, s,
 		`{"runtime":"codex","seen":"s1.c03d55ab18","act":"a3","answers":[{"id":"q4","option":"Remove it"}]}`,
 		`{"runtime":"codex","seen":"s1.c03d55ab18","act":"a4"}`,
@@ -720,14 +720,14 @@ func TestTheStateChanged(t *testing.T) {
 	}{
 		"changed":           {[]membertest.Reply{unchanged}, now, meanwhile + shownAnswers, false},
 		"changed and done":  {[]membertest.Reply{unchanged}, done, meanwhile + taken341 + "\nNothing to do now: the stage is done.", false},
-		"closed":            {[]membertest.Reply{closed}, closed, meanwhile + "Take another work item: this one is closed.", true},
+		"closed":            {[]membertest.Reply{closed}, closed, meanwhile + "Nothing is left to do: this work item is closed.", true},
 		"lost, it worked":   {[]membertest.Reply{{Lost: true}, unchanged}, done, seeWhether + taken341 + "\nNothing to do now: the stage is done.", false},
 		"lost, it did not":  {[]membertest.Reply{{Lost: true}, {Status: http.StatusNoContent}}, done, decidedNow + "\nThe user sent: Send answers\n  " + zero + "\nNext: Build, round 2", false},
 		"freed":             {[]membertest.Reply{refusedTake(t, "not-taken")}, done, "Take it again first: the work item was freed meanwhile.", true},
 		"lost, then freed":  {[]membertest.Reply{{Lost: true}, refusedTake(t, "not-taken")}, done, wentThrough, true},
 		"lost, not ready":   {[]membertest.Reply{{Lost: true}, notReady}, old, wentThrough, true},
-		"not ready":         {[]membertest.Reply{notReady}, old, "Try again in a few minutes: Qory Apiary is not ready.", true},
-		"may not start it":  {[]membertest.Reply{{Status: http.StatusForbidden, Body: `{"error":"forbidden"}`}}, old, "Ask an admin: you may not take this work item.", true},
+		"not ready":         {[]membertest.Reply{notReady}, old, "Try again in a few minutes: Qory Apiary is not ready." + stillYours, true},
+		"may not start it":  {[]membertest.Reply{{Status: http.StatusForbidden, Body: `{"error":"forbidden"}`}}, old, "Ask an admin: you may not take this work item." + stillYours, true},
 		"another member":    {[]membertest.Reply{refusedTake(t, "work-item-taken")}, refusedTake(t, "work-item-taken"), meanwhile + "Ask dana to hand it back: they took it on ", true},
 		"another qory runs": {[]membertest.Reply{unchanged}, answer(t, "waits-for-run", `"waits_for": "run"`, `"waits_for": "base"`), meanwhile + taken341 + "\nRepair the base branch first, then take it again: its checks fail.", false},
 	} {

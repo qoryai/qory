@@ -56,8 +56,8 @@ func SetStepClonesDir(folder string, done func() error) (calls *[]StepClonesDirC
 // internal/stepclone cover the clones themselves.
 func SetPlainStepClones() (restore func()) {
 	old := newStepClones
-	newStepClones = func(_ *stepmanifest.Manifest, repos []stepclone.Repository) (stepClones, error) {
-		return plainClones(repos), nil
+	newStepClones = func(m *stepmanifest.Manifest, repos []stepclone.Repository) (stepClones, error) {
+		return plainClones{m, repos}, nil
 	}
 	return func() { newStepClones = old }
 }
@@ -110,6 +110,10 @@ func (s stopClones) Second(context.Context, string, string) (*stepclone.Clone, e
 	return nil, &stepclone.Stop{Line: string(s)}
 }
 
+func (s stopClones) Pass(context.Context, string, bool) (*stepclone.PassClone, error) {
+	return nil, &stepclone.Stop{Line: string(s)}
+}
+
 func (s stopClones) AppCopy(context.Context, string, bool, []string) (*stepclone.Clone, error) {
 	return nil, &stepclone.Stop{Line: string(s)}
 }
@@ -117,7 +121,10 @@ func (s stopClones) AppCopy(context.Context, string, bool, []string) (*stepclone
 func (stopClones) SetCaseCause(string) {}
 
 // plainClones are the clones of [SetPlainStepClones].
-type plainClones []stepclone.Repository
+type plainClones struct {
+	m     *stepmanifest.Manifest
+	repos []stepclone.Repository
+}
 
 func (p plainClones) First(ctx context.Context, _, dir string) (*stepclone.Clone, error) {
 	return p.make(ctx, dir)
@@ -125,6 +132,18 @@ func (p plainClones) First(ctx context.Context, _, dir string) (*stepclone.Clone
 
 func (p plainClones) Second(ctx context.Context, _, dir string) (*stepclone.Clone, error) {
 	return p.make(ctx, dir)
+}
+
+func (p plainClones) Pass(ctx context.Context, dir string, _ bool) (*stepclone.PassClone, error) {
+	c, err := p.make(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	out := &stepclone.PassClone{Clone: c, Steps: map[string]stepclone.PassStep{}}
+	for _, s := range p.m.Steps {
+		out.Steps[s.ID] = stepclone.PassStep{Clone: c}
+	}
+	return out, nil
 }
 
 // AppCopy is a plain checkout too, for the first pass and the second, with no check of
@@ -141,7 +160,7 @@ func (p plainClones) make(ctx context.Context, dir string) (*stepclone.Clone, er
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, err
 	}
-	for i, r := range p {
+	for i, r := range p.repos {
 		work := filepath.Join(dir, filepath.FromSlash(r.Dir))
 		if err := os.MkdirAll(work, 0o755); err != nil {
 			return nil, err

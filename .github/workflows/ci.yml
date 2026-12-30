@@ -38,6 +38,7 @@ env:
     TestARealWriteRunRunsNoFilterPlantedInASubmodule
     TestAStepReachesTheAppOnLocalhostInARealContainer
     TestAnAppThatEndsDuringACheckStopsTheStepsLeftInARealContainer
+    TestEachStepStartsFromTheInstallationInARealContainer
     TestRunBehindARealWall
     TestAWallImageWithoutNodeIsChecked
     TestARealCheckRunsInTheEngine

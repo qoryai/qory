@@ -881,10 +881,14 @@ func TestTakeEndsTheRun(t *testing.T) {
 		run["next_session"] = map[string]any{"next": "end"}
 	}
 	d.takes(1, "build", "report")
+	d.refused["end"] = true
+	if text, failed := d.p.call("take", take341); !failed || !strings.HasSuffix(text, stillYours) {
+		t.Errorf("failed is %v: %s", failed, text)
+	}
 	ended := answer(t, "nothing-due")
 	d.Reply(http.MethodPost, takePath, append([]membertest.Reply{d.taken}, ended)...)
 	d.p.want("take", take341, "Work item 341 is yours: https://control.example.com/work-items/wi_8Kx2mQ4vT9\nStage: Build, round 1 of 3\nNothing to do now: the stage is done.")
-	d.has("artifacts report", "findings bases", "next-session", `end {"state":"succeeded"}`)
+	d.has("artifacts report", "findings bases", "next-session", "end refused", `end {"state":"succeeded"}`)
 	d.p.fails("done", `{}`, workEnded)
 }
 
@@ -1265,7 +1269,7 @@ func TestAnOlderQoryApiaryRefusesTheReport(t *testing.T) {
 	d.takes(1, "check")
 	d.open("claude-code")
 	d.Reply(http.MethodPost, runPath+"/pushed-commits", older)
-	if text, failed := d.take(); !failed || text != refused("take it again") {
+	if text, failed := d.take(); !failed || text != refused("take it again")+stillYours {
 		t.Errorf("failed is %v: %s", failed, text)
 	}
 	d.serve("pushed-commits", updated)

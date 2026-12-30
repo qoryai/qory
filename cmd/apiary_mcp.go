@@ -98,6 +98,7 @@ const (
 	textMoreFiles     = "%s and %d more"
 	textFolderInUse   = "Close the other program first: it works on a work item in this folder."
 	textWorkItemInUse = "Close the other program first: it works on this work item in %s."
+	textStillYours    = "Work item %d is still yours: take it again, or hand it back."
 	textStateFailed   = "Check that qory can write its files, then try again: %w"
 
 	textLogIn        = "Log in first: qory apiary login %s"
@@ -113,7 +114,7 @@ const (
 	textWhichTicket  = "Ask the user which ticket:"
 	textTicketClosed = "Reopen the ticket first: it is closed."
 	textCannotTakeIn = "Check the ticket in Qory Apiary: it cannot be taken in (%s)."
-	textClosed       = "Take another work item: this one is closed."
+	textClosed       = "Nothing is left to do: this work item is closed."
 	textEnforced     = "Leave this work item to a machine: %s allows no work on your computer."
 	textItsWorkspace = "its workspace"
 	textTakenBy      = "Ask %s to hand it back: they took it on %s."
@@ -526,11 +527,18 @@ func (m *memberServer) take(ctx context.Context, program *mcpserver.Client, a ta
 	if stays {
 		return textMachineStays, nil
 	}
+	// refused is the error of each return after the first answer that leaves the member the work item.
+	refused := func(err error) (string, error) {
+		return "", stillYours(err, refusedCall(err, server), taken.Number)
+	}
 	if err != nil {
 		if same >= 0 && lostWorkItem(err) {
 			if err := m.remove(live[same]); err != nil {
 				return "", err
 			}
+		}
+		if taken.Number > 0 {
+			return refused(err)
 		}
 		return "", refusedCall(err, server)
 	}
@@ -538,10 +546,10 @@ func (m *memberServer) take(ctx context.Context, program *mcpserver.Client, a ta
 		if repository := otherRepository(&answer.Run.Documents, remotes); repository != "" {
 			right, err := m.folder.LiveIn(taken)
 			if err != nil {
-				return "", stateFailed(err)
+				return refused(stateFailed(err))
 			}
 			if err := m.end(taken, m.folder.Refuse); err != nil {
-				return "", err
+				return refused(err)
 			}
 			if right != "" {
 				return "", fmt.Errorf(textGoOnThere, shortText(right), taken.Number)
@@ -551,7 +559,7 @@ func (m *memberServer) take(ctx context.Context, program *mcpserver.Client, a ta
 		// A new run starts from a commit: the changes here are not its work.
 		if code && !m.folder.ReadyFor(answer.Run.RunID) {
 			if err := committed(m.place); err != nil {
-				return "", err
+				return refused(err)
 			}
 		}
 		if m.calls != nil && m.calls.id != answer.Run.RunID {
@@ -581,11 +589,11 @@ func (m *memberServer) take(ctx context.Context, program *mcpserver.Client, a ta
 			err = m.serveCalls(client, server, answer.Run)
 		}
 		if err != nil {
-			return "", stateFailed(err)
+			return refused(stateFailed(err))
 		}
 		dir, err := os.Getwd()
 		if err != nil {
-			return "", err
+			return refused(err)
 		}
 		return m.startSession(ctx, &memberStart{
 			answer: answer, runtime: runtime, server: server, folder: m.folder, state: *state, calls: m.calls,
@@ -595,7 +603,7 @@ func (m *memberServer) take(ctx context.Context, program *mcpserver.Client, a ta
 	// A take without a run changes nothing for the folder that has the work item.
 	other, err := m.folder.LiveIn(taken)
 	if err != nil {
-		return "", stateFailed(err)
+		return refused(stateFailed(err))
 	}
 	switch {
 	case answer.Decision == nil && other != "":
@@ -611,7 +619,9 @@ func (m *memberServer) take(ctx context.Context, program *mcpserver.Client, a ta
 // takeUntilReady sends take, and again while its run cannot start yet but soon can, for
 // [takeWait]. It writes each answer without a run to the state of the folder, unless another
 // folder has the work item. When a machine works on the work item, it asks the member in a
-// dialog of the program. stays is true when the member did not agree to stop the machine.
+// dialog of the program. stays is true when the member did not agree to stop the machine. From the
+// first answer on, w has the work item, also with an error, but not with one after the end of a
+// run from another computer.
 func (m *memberServer) takeUntilReady(ctx context.Context, program *mcpserver.Client, client *member.Client, take contracts.MemberTake, server string) (answer *contracts.MemberTakeAnswer, w membersession.WorkItem, stays bool, err error) {
 	waited, ended := time.Duration(0), false
 	for {
@@ -631,6 +641,10 @@ func (m *memberServer) takeUntilReady(ctx context.Context, program *mcpserver.Cl
 		if err != nil {
 			return nil, w, false, err
 		}
+		w = membersession.WorkItem{
+			Server: server, Workspace: answer.Workspace, ID: answer.WorkItem.ID, Number: answer.WorkItem.Number, URL: answer.WorkItem.URL,
+			Ticket: take.Ticket, Named: take.Workspace != "" || take.Ticket != "",
+		}
 		if run := answer.Run; run != nil && run.NextSession != nil && run.NextSession.Next == contracts.NextSessionKindEnd && !ended {
 			// The run ended, and the program closed before the end was sent, here or at another
 			// computer.
@@ -638,15 +652,17 @@ func (m *memberServer) takeUntilReady(ctx context.Context, program *mcpserver.Cl
 			if err != nil {
 				return nil, w, false, stateFailed(err)
 			}
-			if err := endRun(ctx, client, run, state.Step != "" && state.Session == run.Session); err != nil {
+			here := state.Step != "" && state.Session == run.Session
+			err = endRun(ctx, client, run, here)
+			if !here {
+				// The folder may not have the work item, so it cannot be handed back here.
+				w = membersession.WorkItem{}
+			}
+			if err != nil {
 				return nil, w, false, err
 			}
 			ended = true
 			continue
-		}
-		w = membersession.WorkItem{
-			Server: server, Workspace: answer.Workspace, ID: answer.WorkItem.ID, Number: answer.WorkItem.Number, URL: answer.WorkItem.URL,
-			Ticket: take.Ticket, Named: take.Workspace != "" || take.Ticket != "",
 		}
 		if answer.WaitsFor != "" {
 			w.CancelRun = take.CancelRun
@@ -1007,6 +1023,23 @@ func lostWorkItem(err error) bool {
 		return true
 	}
 	return false
+}
+
+// stillYours is refused, the text of err, with the line that the member still has the work item
+// number. It is refused alone where err says that they do not, or that a job still runs, and where
+// refused already says to hand the work item back.
+func stillYours(err, refused error, number int64) error {
+	var ofRun *accesskey.Refusal
+	var api *runapi.Error
+	var running *job.RunningError
+	switch {
+	case lostWorkItem(err), errors.As(err, &running), errors.Is(err, job.ErrOver),
+		errors.As(err, &ofRun) && ofRun.Code == runapi.CodeRunEnded,
+		errors.As(err, &api) && api.Code == runapi.CodeRunEnded,
+		strings.HasPrefix(refused.Error(), "Hand it back"):
+		return refused
+	}
+	return fmt.Errorf("%w\n"+textStillYours, refused, number)
 }
 
 // refusedCall is err, that of a take or a hand back to server, as the member reads it. An

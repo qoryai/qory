@@ -204,3 +204,32 @@ func TestAnAppThatEndsDuringACheckStopsTheStepsLeftInARealContainer(t *testing.T
 		})
 	}
 }
+
+// TestEachStepStartsFromTheInstallationInARealContainer runs one install and two locked
+// checks in Forager's step containers. The install cannot write the file that the second check
+// alone locks. Each check finds what the install left, changes it and fails, and its second run
+// finds it unchanged.
+func TestEachStepStartsFromTheInstallationInARealContainer(t *testing.T) {
+	m := lockedChecks("ac-1-1", "ac-2-1")
+	m.Install = []stepmanifest.Install{{Minutes: 1, Command: `(echo changed >locked.sh) 2>/dev/null; mkdir node_modules && ` +
+		`echo package >node_modules/p && ln node_modules/p node_modules/q && echo browser >"$HOME/b"`}}
+	for i := range m.Steps {
+		m.Steps[i].Command = `cat node_modules/p node_modules/q "$HOME/b" locked.sh; echo changed | tee node_modules/p >"$HOME/b"; exit 1`
+	}
+	m.Steps[1].ReadOnly = []stepmanifest.Place{{Path: "locked.sh"}}
+	ctx, c, app := newDockerAppCase(t, m, "")
+	c.clones.files["locked.sh"], c.clones.readOnly = "locked\n", []string{"locked.sh"}
+	folder, stops, err := runSteps(ctx, c.s)
+	if err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	want := []string{"step first, install[0]", "step first/ac-1-1", "step first/ac-1-1", "step first/ac-2-1", "step first/ac-2-1"}
+	if !slices.Equal(app.ran, want) {
+		t.Errorf("the steps that ran are %q, want %q", app.ran, want)
+	}
+	for _, id := range []string{"ac-1-1", "ac-2-1"} {
+		if log, _ := readFile(t, folder, "first/"+id+"/log"); log != "package\npackage\nbrowser\nlocked\n" {
+			t.Errorf("%s: the log has %q, want what the install left", id, log)
+		}
+	}
+}

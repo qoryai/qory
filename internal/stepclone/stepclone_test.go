@@ -13,6 +13,7 @@ import (
 
 	"github.com/qoryai/forager/wall"
 
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewcopy"
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
@@ -1358,5 +1359,82 @@ func TestAppCopyStopsOnAPlaceThatAContainerUses(t *testing.T) {
 	}
 	if _, err := clones.AppCopy(t.Context(), dir, false, []string{filepath.Join(parent, "beside")}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// passClones are the clones of a manifest with three steps: build locks checks/run.sh, film
+// locks nothing, and linked locks a file behind a link of the commit under review. build and
+// film run in the put-back copy too.
+func passClones(t *testing.T) *Clones {
+	t.Helper()
+	web := newHistory(t, webBase, webHead)
+	m := manifest([]stepmanifest.Place{{Path: "checks/run.sh"}}, []stepmanifest.Base{{Commit: web.base}},
+		[]stepmanifest.Place{{Path: "checks"}}, nil)
+	m.Steps = append(m.Steps, stepmanifest.Step{ID: "film", Command: "film", ResultFile: "r", Minutes: 1},
+		stepmanifest.Step{ID: "linked", Command: "c", ResultFile: "r", Minutes: 1, ReadOnly: []stepmanifest.Place{{Path: "linked/code.txt"}}})
+	m.PutBack.Steps = append(m.PutBack.Steps, "film")
+	clones, err := New(m, []Repository{{Name: runName, Dir: ".", Commit: web.head, Bases: []string{web.base}, Source: web.source}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clones
+}
+
+// TestPassLocksThePlacesOfEveryStep: the clone of the installs binds the places of every step
+// that runs, each step has its places alone, and a step with a link on the way has its stop.
+func TestPassLocksThePlacesOfEveryStep(t *testing.T) {
+	clones := passClones(t)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "clone")
+	got, err := clones.Pass(t.Context(), dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTree(t, dir, webHead)
+	locked := []wall.Mount{{Path: filepath.Join(dir, "checks")}, {Path: filepath.Join(dir, "checks", "run.sh"), ReadOnly: true}}
+	if got.Dir != dir || !slices.Equal(got.Binds, locked) || len(got.Steps) != 3 {
+		t.Errorf("the pass has the binds %+v and %d steps, want %+v and 3", got.Binds, len(got.Steps), locked)
+	}
+	if one := got.Steps["build"].Clone; one == nil || one.Dir != dir || !slices.Equal(one.Binds, locked) {
+		t.Errorf("build has %+v, want %+v", one, locked)
+	}
+	if one := got.Steps["film"].Clone; one == nil || len(one.Binds) != 0 {
+		t.Errorf("film has %+v, want no bind", one)
+	}
+	if stop := got.Steps["linked"].Stop; stop == nil || !strings.HasPrefix(stop.Line, "Replace the link at or above a read_only place for the step.\n") {
+		t.Errorf("linked has the stop %v, want that of the link", stop)
+	}
+}
+
+// TestGitWorksInACopyOfThePassClone: in a copy of the clone of either pass, git finds no file
+// changed without a read of its bytes, as in the clone, and diffs against the base commit.
+func TestGitWorksInACopyOfThePassClone(t *testing.T) {
+	for _, second := range []bool{false, true} {
+		clones := passClones(t)
+		if second {
+			// The put-back stops on the link that the step linked has a place behind.
+			clones.m.Steps = clones.m.Steps[:2]
+		}
+		dir := filepath.Join(t.TempDir(), "clone")
+		if _, err := clones.Pass(t.Context(), dir, second); err != nil {
+			t.Fatal(err)
+		}
+		status := gitIn(t, dir, "status", "--porcelain")
+		to := filepath.Join(t.TempDir(), "copy")
+		if err := preparation.CopyTree(t.Context(), dir, to); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitIn(t, to, "diff-files", "--name-only"); got != "" {
+			t.Errorf("second %v: git finds changes in the copy:\n%s", second, got)
+		}
+		if got := gitIn(t, to, "status", "--porcelain"); got != status {
+			t.Errorf("second %v: git status is %q in the copy and %q in the clone", second, got, status)
+		}
+		if got := gitIn(t, to, "diff", "--name-only", clones.base[0]); !strings.Contains(got, "lib/code.txt") {
+			t.Errorf("second %v: the diff against the base has %q, want lib/code.txt", second, got)
+		}
 	}
 }

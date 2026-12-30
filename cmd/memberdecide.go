@@ -148,10 +148,13 @@ func (m *memberServer) decide(ctx context.Context, program *mcpserver.Client, cl
 			return 1
 		})
 	}
+	refused := func(err error) (string, error) {
+		return "", stillYours(err, refusedCall(err, w.Server), w.Number)
+	}
 	if m.shown != state || len(d.Acts) == 0 {
 		text, err := m.showDecision(ctx, program, client, answer, w)
 		if err != nil {
-			return "", refusedCall(err, w.Server)
+			return refused(err)
 		}
 		m.shown = state
 		return text, nil
@@ -162,7 +165,7 @@ func (m *memberServer) decide(ctx context.Context, program *mcpserver.Client, cl
 		return fmt.Sprintf(textDecideOnPage, url), nil
 	}
 	if err != nil {
-		return "", err
+		return refused(err)
 	}
 	if why != "" {
 		return fmt.Sprintf(textNothingSent, why, m.shownFile, url), nil
@@ -179,7 +182,7 @@ func (m *memberServer) decide(ctx context.Context, program *mcpserver.Client, cl
 	}
 	var refusal *member.Refusal
 	if !errors.As(err, &refusal) {
-		return "", refusedCall(err, w.Server)
+		return refused(err)
 	}
 	switch refusal.Body.Error {
 	case contracts.MemberChanged, contracts.MemberWorkItemClosed, contracts.MemberWorkItemTaken, member.CodeNotFound:
@@ -193,9 +196,9 @@ func (m *memberServer) decide(ctx context.Context, program *mcpserver.Client, cl
 		if repeated {
 			return "", errors.New(textWentThrough)
 		}
-		return "", refusedCall(err, w.Server)
+		return refused(err)
 	default:
-		return "", refusedCall(err, w.Server)
+		return refused(err)
 	}
 	line := textMeanwhile
 	if repeated {

@@ -39,7 +39,7 @@ type Manifest struct {
 	// PutBack is the put-back copy and the steps that run again in it, nil for none.
 	PutBack *PutBack `json:"put_back,omitempty"`
 	// Install are the install commands, at most one for each repository, which run in
-	// this order before each step, in that step's clone; nil for none.
+	// this order once in each pass, before its first step; nil for none.
 	Install []Install `json:"install,omitempty"`
 	// Start is the app that the steps reach, nil for none.
 	Start *Start `json:"start,omitempty"`

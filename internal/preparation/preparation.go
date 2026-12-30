@@ -1365,8 +1365,13 @@ func gitFailedIn(err error) error {
 }
 
 // localIn is [local] for qory run prepare inside the wall.
-func localIn(err error) error {
-	return fmt.Errorf(textPrepareLocal, integration.Printable(exports.HideError(err).Error()))
+func localIn(err error) error { return &localError{err} }
+
+// localError is an error of [localIn], with its cause.
+type localError struct{ cause error }
+
+func (e *localError) Error() string {
+	return fmt.Sprintf(textPrepareLocal, integration.Printable(exports.HideError(e.cause).Error()))
 }
 
 // samePath reports whether a and b name one directory, once their links are resolved.
