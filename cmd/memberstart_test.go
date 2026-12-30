@@ -892,20 +892,8 @@ func (m *memberProject) realHarness() {
 	}
 }
 
-// takeReal is [memberProject.take] with the harness of [memberProject.realHarness]. It skips the test
-// when qory finds no text for a session of a member in that harness.
-func (m *memberProject) takeReal() (text string, failed bool) {
-	m.t.Helper()
-	text, failed = m.take()
-	if failed && text == harnessOld {
-		m.t.Skip("the harness at QORY_TEST_HARNESS has no skill working-in-a-member-session, so qory starts no session of a member with it")
-	}
-	return text, failed
-}
-
 // TestTheRealHarness composes the harness checkout at QORY_TEST_HARNESS, and runs its checks
-// script against the inputs that qory wrote. It is skipped without it, without Node, and with a harness
-// that has no text for a session of a member.
+// script against the inputs that qory wrote. It is skipped without it and without Node.
 func TestTheRealHarness(t *testing.T) {
 	needsRealHarness(t)
 	m := newMemberProject(t)
@@ -917,10 +905,10 @@ func TestTheRealHarness(t *testing.T) {
 	}))
 	m.open("claude-code")
 	start := time.Now()
-	text, failed := m.takeReal()
+	text, failed := m.take()
 	t.Logf("the first take: %v\n%s", time.Since(start), text)
 	if failed {
-		t.Fatal("no session")
+		t.Fatal("no session with the harness at QORY_TEST_HARNESS: it needs the skill working-in-a-member-session")
 	}
 	start = time.Now()
 	m.take()
