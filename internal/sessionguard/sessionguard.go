@@ -19,7 +19,7 @@ import (
 // Rules are the limits of one session.
 type Rules struct {
 	// Commands are the forms of the commands that the session may run, and Denied those that
-	// it may not, over Commands. A * in a form is any text.
+	// it may not, over Commands. A * in a form is any text, and \* the character *.
 	Commands []string `json:"commands"`
 	Denied   []string `json:"denied,omitempty"`
 	// Read are the folders whose files the session may read, and the files that it may read

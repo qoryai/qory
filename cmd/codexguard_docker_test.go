@@ -325,7 +325,7 @@ func TestARealWalledCodexRunsTheGuardHook(t *testing.T) {
 	})
 	t.Run("a limited session", func(t *testing.T) {
 		const checks = codex.HomeInWall + "/skills/running-a-workflow/checks.cjs resume"
-		const find = "find . -maxdepth 2 -path ./.qory/repositories -type d"
+		const find = "find . -mindepth 3 -maxdepth 3 -path './.qory/repositories/*' -type d"
 		steps := []map[string]any{}
 		// The checks script fails: the test's repository gives its file no mode to run it.
 		for _, command := range []string{find, "npm test", checks} {

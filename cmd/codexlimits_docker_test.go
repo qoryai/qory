@@ -394,7 +394,7 @@ func checksMount(t *testing.T, script string) wall.Mount {
 func TestARealCodexKeepsTheLimitsOfASession(t *testing.T) {
 	const script = codex.HomeInWall + "/skills/running-a-workflow/checks.cjs"
 	const blocked = "blocked by PreToolUse hook: "
-	const findRepositories = "find . -maxdepth 2 -path ./.qory/repositories -type d"
+	const findRepositories = "find . -mindepth 3 -maxdepth 3 -path './.qory/repositories/*' -type d"
 	t.Run("a review", func(t *testing.T) {
 		c := newLimitedCodex(t)
 		var r, other limitedRun

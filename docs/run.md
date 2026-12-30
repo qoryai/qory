@@ -9656,9 +9656,10 @@ and can go on.
   checks script and `/qory/qory run verdict`, `work-item show` and `artifact pull`; for the
   locked checks, those of [the session that writes the locked
   checks](#the-session-that-writes-the-locked-checks). Both also run
-  `find . -maxdepth 2 -path ./.qory/repositories -type d`, in this form alone. A command with
-  a redirect, a variable, a substitution or a comment is refused, and so is each command after
-  `;`, `&&`, `|` or a new line that is none of them. Characters in single quotes are text.
+  `find . -mindepth 3 -maxdepth 3 -path './.qory/repositories/*' -type d`, in this form alone.
+  A command with a redirect, a variable, a substitution or a comment is refused, and so is
+  each command after `;`, `&&`, `|` or a new line that is none of them. Characters in single
+  quotes are text.
 - **Reading.** Codex reads files through its shell, so the session gets the server
   `qory_review`, with the tools `read_file`, `list_directory` and `search_in_files`. It reads
   the folders of the session, `/tmp/qory-artifacts` and the harness's skills, by absolute
