@@ -371,6 +371,69 @@ func TestMachineStartShowsAChangedFigure(t *testing.T) {
 	}
 }
 
+func TestMachineStartLimitsDockersMemory(t *testing.T) {
+	const failed = "A command that uses all of this machine's memory can end the run: setting a memory limit for Docker's containers failed.\n"
+	// Root writes to a file of any mode, so there the group counts as writable.
+	readOnly := func(m *machine) {
+		if os.Geteuid() == 0 {
+			m.t.Skip("root can write to every file")
+		}
+		if err := os.Chmod(filepath.Join(m.root, "sys/fs/cgroup/cgroup.subtree_control"), 0o444); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name, max string
+		change    func(*machine)
+		want      string
+		line      bool
+	}{
+		{"8 GiB", "8589934592", nil, "7516192768", false},
+		{"2 GiB", "2147483648", nil, "1610612736", false},
+		{"under 2 GiB", "2147479552", nil, "", false},
+		{"no limit", "max", nil, "", false},
+		{"a read-only group", "8589934592", readOnly, "", false},
+		{"a cgroup-parent", "8589934592", func(m *machine) {
+			m.write("run/qory-machine-start/daemon.json", `{"cgroup-parent": "/mine"}`)
+		}, "", false},
+		{"no group for Docker", "8589934592", func(m *machine) { m.write("sys/fs/cgroup/docker", "") }, "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := newMachine(t)
+			m.write("sys/fs/cgroup/memory.max", test.max+"\n")
+			m.write("sys/fs/cgroup/cgroup.procs", "")
+			m.write("sys/fs/cgroup/cgroup.subtree_control", "")
+			if test.change != nil {
+				test.change(m)
+			}
+			status, log := m.run("")
+			if status != 3 || strings.Contains(log, failed) != test.line {
+				t.Errorf("the exit status is %d, want 3; the log is\n%s\nwant the line about the limit: %v", status, log, test.line)
+			}
+			got := ""
+			if m.has("sys/fs/cgroup/docker/memory.max") {
+				got = strings.TrimSpace(m.read("sys/fs/cgroup/docker/memory.max"))
+			}
+			if got != test.want {
+				t.Errorf("the limit is %q, want %q", got, test.want)
+			}
+			if want := map[bool]string{true: "+memory\n"}[test.want != "" || test.line]; m.read("sys/fs/cgroup/cgroup.subtree_control") != want {
+				t.Errorf("cgroup.subtree_control is %q, want %q", m.read("sys/fs/cgroup/cgroup.subtree_control"), want)
+			}
+		})
+	}
+}
+
+func TestMachineStartCountsMemoryAgainstDockersLimit(t *testing.T) {
+	m := newMachine(t)
+	m.write("sys/fs/cgroup/docker/memory.max", "2147483648\n")
+	m.write("sys/fs/cgroup/docker/memory.current", "1073741824\n")
+	m.write("sys/fs/cgroup/docker/memory.stat", "anon 5\ninactive_file 536870912\n")
+	if _, log := m.run(""); !strings.Contains(log, strings.Replace(machineUsage, "=3584", "=1536", 1)) {
+		t.Errorf("the log is\n%s", log)
+	}
+}
+
 func TestMachineStartFails(t *testing.T) {
 	data := func(old, new string) func(*machine) {
 		return func(m *machine) {
