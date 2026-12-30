@@ -809,10 +809,10 @@ func TestTheRealReview(t *testing.T) {
 	p.ledger.Bases = []contracts.FindingBase{{Target: contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: proxygittest.Host, Path: "acme/app"}}, Base: p.head}}
 	p.takes(1, "review-implementation")
 	p.open("claude-code")
-	text, failed := p.takeReal()
+	text, failed := p.take()
 	t.Log(text)
 	if failed {
-		t.Fatal("no review")
+		t.Fatal("no review with the harness at QORY_TEST_HARNESS: it needs the skill working-in-a-member-session")
 	}
 	p.review, _ = p.inputs()["review_session"].(map[string]any)
 	text, failed = p.done()

@@ -133,7 +133,8 @@ jobs:
 
       - name: Clone the harness
         # The check writer's tests compare its rules with the commands that the skills of
-        # harness main tell the session to type. They read the clone at QORY_TEST_HARNESS,
+        # harness main tell the session to type. TestTheRealHarness and TestTheRealReview
+        # take a work item with harness main. They all read the clone at QORY_TEST_HARNESS,
         # and skip without it.
         run: |
           git clone --depth 1 https://github.com/qoryai/harness "$RUNNER_TEMP/harness"
