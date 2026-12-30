@@ -293,12 +293,26 @@ step "write run code"
 printf '%s' "$steps" >"$steps_file"
 chmod 0644 "$steps_file"
 
-# 4. The run. setpriv replaces itself with qory, so qory_pid is qory's process. A wait that
-# a signal ends returns before qory does, so the script waits again.
+# 4. The run. The agent's container gets the machine's CPU limit, only behind a wall whose
+# forager.yaml has no wall.cpus, since the flag replaces that value. Docker cannot start a
+# container with a CPU limit without CPU quotas in its kernel, with a limit above the
+# host's number of CPUs, or while processes are in the machine's control group itself.
+cpus=
+if [[ $(yq '.wall.adapter != null and .wall.cpus == null' "$input/forager.yaml" 2>/dev/null) == true &&
+	-z $(cat "$cgroup/cgroup.procs" 2>/dev/null) ]]; then
+	host_cpus=$(docker info --format '{{if .CPUCfsQuota}}{{.NCPU}}{{end}}' 2>/dev/null) || host_cpus=
+	cpus=$(jq -Rr --argjson host "${host_cpus:-0}" \
+		'split(" ") | map(tonumber) | .[0] / .[1] * 100 | floor / 100 | select(. < $host)' \
+		"$cgroup/cpu.max" 2>/dev/null) || cpus=
+fi
+
+# setpriv replaces itself with qory, so qory_pid is qory's process. A wait that a signal
+# ends returns before qory does, so the script waits again.
 cd "$work_dir"
 stage "qory run started"
 HOME=$home QORY_STATUS_FD=3 setpriv --reuid=qory --regid=qory --init-groups -- \
 	qory run --run-code-file "$code_file" --machine-steps-file "$steps_file" --gateway "$url" \
+	${cpus:+--cpus "$cpus"} \
 	3>&2 >"$run_log" 2>&1 &
 qory_pid=$!
 while :; do

@@ -51,7 +51,11 @@ load)
 	echo "$@" >"$QORY_MACHINE_ROOT/loading"
 	[ "$FAKE_DOCKER" != load-fails ] || { echo "no space left on device"; exit 1; }
 	[ "$FAKE_DOCKER" != load-hangs ] || while kill -0 $PPID 2>/dev/null; do /bin/sleep 0.05; done ;;
+info) echo "$FAKE_CPUS" ;;
 esac`,
+	// The image's yq gives a YAML file to jq. A test that needs an answer writes
+	// forager.yaml as JSON, which is YAML too.
+	"yq": `exec jq "$@"`,
 	"qory": `folder=$(pwd -P)
 cd "$QORY_MACHINE_ROOT"
 echo "$folder" >qory-folder
@@ -368,6 +372,37 @@ func TestMachineStartShowsAChangedFigure(t *testing.T) {
 	_, log := m.run("")
 	if !strings.Contains(log, machineUsage) || !strings.HasSuffix(log, strings.Replace(machineUsage, "oom_kill=0", "oom_kill=1", 1)) || strings.Count(log, "qory-machine-usage") != 2 {
 		t.Errorf("the log is\n%s", log)
+	}
+}
+
+func TestMachineStartGivesTheCPULimit(t *testing.T) {
+	const walled = `{"wall": {"adapter": "docker"}}`
+	for _, test := range []struct {
+		name, max, forager, host, procs, want string
+	}{
+		{"4 CPUs", "400000 100000", walled, "18", "", "4"},
+		{"3.5 CPUs", "350000 100000", walled, "18", "", "3.5"},
+		{"a third of a CPU", "33333 100000", walled, "18", "", "0.33"},
+		{"no limit", "max 100000", walled, "18", "", ""},
+		{"as many as the host", "400000 100000", walled, "4", "", ""},
+		{"wall.cpus is set", "400000 100000", `{"wall": {"adapter": "docker", "cpus": "2"}}`, "18", "", ""},
+		{"no wall", "400000 100000", `{}`, "18", "", ""},
+		{"Docker has no CPU quotas", "400000 100000", walled, "", "", ""},
+		{"processes in the machine's group", "400000 100000", walled, "18", "1\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := newMachine(t, "FAKE_CPUS="+test.host)
+			m.write("sys/fs/cgroup/cpu.max", test.max+"\n")
+			m.write("sys/fs/cgroup/cgroup.procs", test.procs)
+			m.write("run/qory-machine-start/forager.yaml", test.forager)
+			if status, log := m.run(""); status != 3 {
+				t.Fatalf("the exit status is %d, want qory's, 3:\n%s", status, log)
+			}
+			_, got, _ := strings.Cut(strings.TrimSpace(m.read("qory-args")), " --cpus ")
+			if got != test.want {
+				t.Errorf("qory run got the CPU limit %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
