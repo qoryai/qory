@@ -54,6 +54,19 @@ type diagnosticsServer struct {
 	received int
 	path     string
 	query    string
+	// pages has the response to a verified request by its query, in place of status and
+	// body, and queries keeps the query of each verified request.
+	pages   map[string]diagnosticsPage
+	queries []string
+}
+
+// diagnosticsPage is one response of the diagnostics server: a status and a body, signed
+// unless unsigned is set. With drop, the server closes the connection instead.
+type diagnosticsPage struct {
+	status   int
+	body     string
+	unsigned bool
+	drop     bool
 }
 
 func newDiagnosticsServer(t *testing.T, client *accesskey.Key) *diagnosticsServer {
@@ -88,6 +101,15 @@ func newDiagnosticsServer(t *testing.T, client *accesskey.Key) *diagnosticsServe
 		}
 		s.requests++
 		s.headers = r.Header.Clone()
+		s.queries = append(s.queries, r.URL.RawQuery)
+		if page, ok := s.pages[r.URL.RawQuery]; ok {
+			if page.drop {
+				panic(http.ErrAbortHandler)
+			}
+			s.unsigned = page.unsigned
+			s.respond(w, sig, page.status, []byte(page.body))
+			return
+		}
 		s.respond(w, sig, s.status, s.body)
 	}))
 	t.Cleanup(s.Close)
@@ -195,6 +217,139 @@ func TestApiaryDiagnoseSendsTheRunIDAlone(t *testing.T) {
 	}
 	if out != string(s.body) || s.requests != 1 || s.received != 1 {
 		t.Errorf("%d requests, %d verified, stdout:\n%s", s.received, s.requests, out)
+	}
+}
+
+// diagnoseLongRun is a first document that leaves out the events 1 to 5, with bytes that a
+// decode and encode would change. longRunEvents are its events as sent.
+const (
+	diagnoseLongRun = "{ \"version\":1,\"run\":{\"events\":[{\"sequence\":1}],\"events_omitted\":9},\n\"events\" : [ " +
+		longRunEvents + " ] ,\t\"events_omitted\" : 5, \"log\":{\"text\":\"<\\u003c\\/ \"},\"later\":1.0 }\n"
+	longRunEvents = `{"sequence":6,"data":{"b":1.0,"a":"<\u003c"}}, {"sequence" : 7}`
+)
+
+func TestApiaryDiagnoseJoinsThePagesOfALongRun(t *testing.T) {
+	s, _ := diagnoseKeyed(t)
+	s.set(http.StatusOK, []byte(diagnoseLongRun), false)
+	const (
+		four  = `{ "sequence":4, "data":{"z":1e2,"a":"\u00e9\/&"} }`
+		five  = `{"data":{"sequence":1,"n":12345678901234567890},"sequence":5}`
+		one   = `{"sequence":1,"Sequence":9}`
+		three = `{"sequence":3}`
+	)
+	s.pages = map[string]diagnosticsPage{
+		"events_before=6": {status: http.StatusOK, body: `{"version":1,"events":[` + four + " ,\n" + five + `],"events_omitted":2}`},
+		// The count comes first, and the run has no event 2.
+		"events_before=4": {status: http.StatusOK, body: `{"events_omitted":0,"events":[` + one + `,` + three + `],"version":1}`},
+	}
+	out, errOut, err := runApart(t, "apiary", "run", "diagnose", diagnosticsRunID)
+	if err != nil {
+		t.Fatalf("diagnose: %v\n%s", err, errOut)
+	}
+	want := strings.Replace(diagnoseLongRun, "[ "+longRunEvents, "["+one+","+three+","+four+","+five+", "+longRunEvents, 1)
+	want = strings.Replace(want, `"events_omitted" : 5`, `"events_omitted" : 0`, 1)
+	if out != want {
+		t.Errorf("stdout:\n%s\nwant:\n%s", out, want)
+	}
+	if got := strings.Join(s.queries, " "); got != " events_before=6 events_before=4" {
+		t.Errorf("queries %q", got)
+	}
+	if errOut != "" {
+		t.Errorf("stderr is not empty:\n%s", errOut)
+	}
+}
+
+// TestApiaryDiagnoseJoinsAfterTheCount is a first document with events_omitted before
+// events.
+func TestApiaryDiagnoseJoinsAfterTheCount(t *testing.T) {
+	s, _ := diagnoseKeyed(t)
+	s.set(http.StatusOK, []byte(`{"events_omitted":10,"events":[{"sequence":11}],"version":1}`), false)
+	s.pages = map[string]diagnosticsPage{
+		"events_before=11": {status: http.StatusOK, body: `{"version":1,"events":[{"sequence":10}],"events_omitted":9}`},
+		// The retention removed the other events: the page is empty.
+		"events_before=10": {status: http.StatusOK, body: `{"version":1,"events":[],"events_omitted":0}`},
+	}
+	out, _, err := runApart(t, "apiary", "run", "diagnose", diagnosticsRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"events_omitted":9,"events":[{"sequence":10},{"sequence":11}],"version":1}` + "\n"; out != want {
+		t.Errorf("stdout %q, want %q", out, want)
+	}
+}
+
+// TestApiaryDiagnoseOfAServerWithoutPages is a server that ignores events_before and
+// returns the whole document again: qory prints it once, as it came.
+func TestApiaryDiagnoseOfAServerWithoutPages(t *testing.T) {
+	s, _ := diagnoseKeyed(t)
+	s.set(http.StatusOK, []byte(diagnoseLongRun), false)
+	out, errOut, err := runApart(t, "apiary", "run", "diagnose", diagnosticsRunID)
+	if err != nil {
+		t.Fatalf("diagnose: %v\n%s", err, errOut)
+	}
+	if out != diagnoseLongRun || s.requests != 2 {
+		t.Errorf("%d requests, stdout:\n%s", s.requests, out)
+	}
+	// The second document has one earlier event more: only that one is added.
+	s.pages = map[string]diagnosticsPage{
+		"events_before=6": {status: http.StatusOK, body: `{"events":[{"sequence":5},` + longRunEvents + `],"events_omitted":4}`},
+	}
+	out, _, err = runApart(t, "apiary", "run", "diagnose", diagnosticsRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, `{"sequence":5}`) != 1 || strings.Count(out, longRunEvents) != 1 {
+		t.Errorf("an event is not there once:\n%s", out)
+	}
+	wantIn(t, out, `"events_omitted" : 4`)
+}
+
+// TestApiaryDiagnoseWithoutEventsToStartFrom is a first document without an event whose
+// sequence a page could start before, or with nothing left out: qory sends one request and
+// prints the document as it came.
+func TestApiaryDiagnoseWithoutEventsToStartFrom(t *testing.T) {
+	s, _ := diagnoseKeyed(t)
+	for _, doc := range []string{
+		`{"version":1,"events":[ ],"events_omitted":12}` + "\n",
+		`{"version":1,"events":[{"sequence":1} ],"events_omitted":0}` + "\n",
+		`{"version":1,"events":[{"sequence":3}]}` + "\n",
+	} {
+		s.requests = 0
+		s.set(http.StatusOK, []byte(doc), false)
+		out, _, err := runApart(t, "apiary", "run", "diagnose", diagnosticsRunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != doc || s.requests != 1 {
+			t.Errorf("%d requests, stdout %q, want %q", s.requests, out, doc)
+		}
+	}
+}
+
+// TestApiaryDiagnosePrintsNothingWhenALaterPageFails is an error on the second page, after
+// a page that came: the command fails with the error of that cause and prints no document.
+func TestApiaryDiagnosePrintsNothingWhenALaterPageFails(t *testing.T) {
+	s, _ := diagnoseKeyed(t)
+	s.set(http.StatusOK, []byte(diagnoseLongRun), false)
+	page := `{"version":1,"events":[{"sequence":5}],"events_omitted":4}`
+	for name, c := range map[string]struct {
+		page diagnosticsPage
+		want string
+	}{
+		"network":       {diagnosticsPage{drop: true}, "Check that " + s.URL + " is reachable: "},
+		"refusal":       {diagnosticsPage{status: http.StatusBadRequest, body: `{"error":"invalid_request","parameter":"events_before"}`}, "the request was not accepted: invalid_request (400)."},
+		"unsigned":      {diagnosticsPage{status: http.StatusOK, body: page, unsigned: true}, "is not signed with the pinned server key, so qory printed nothing"},
+		"over the size": {diagnosticsPage{status: http.StatusOK, body: page + strings.Repeat(" ", 8<<20)}, "larger than 8 MiB"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.set(http.StatusOK, []byte(diagnoseLongRun), false)
+			s.pages = map[string]diagnosticsPage{"events_before=6": {status: http.StatusOK, body: page}, "events_before=5": c.page}
+			out, _, err := runApart(t, "apiary", "run", "diagnose", diagnosticsRunID)
+			if err == nil || out != "" || cmd.ExitCode(err) != 1 {
+				t.Fatalf("err %v, exit %d, stdout %q", err, cmd.ExitCode(err), out)
+			}
+			wantIn(t, firstLine(err.Error()), c.want)
+		})
 	}
 }
 

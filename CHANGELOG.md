@@ -135,6 +135,11 @@ release may change what an existing document does, and states it under Upgrading
   output the run stored with its delivery, and `run.target.change_kinds`, the target's
   kinds of change request. See `docs/apiary.md`. The Qory Apiary skill's steps to find
   why a run failed include both.
+- `qory apiary run diagnose` prints every event of a long run. When the first answer of Qory
+  Apiary leaves earlier events out, qory requests them page by page and prints one document.
+  It can have more than 5,000 events and 8 MiB, the limits of one answer. With a Qory
+  Apiary that does not have `events_before` yet, the document is as before. See
+  `docs/apiary.md`.
 - A module's `qory-module.yaml` may list `fetch`: shell lines that fetch a tool's binaries
   for the version the project installed, such as `pnpm exec playwright install chromium`.
   `inputs.json` lists them in `qory.fetch`, and the harness runs them at the start of the

@@ -32,8 +32,8 @@ github.com/muesli/termenv v0.16.0 h1:S5AlUN9dENB57rsbnkPyfdGuWIlkmzJjbFf0Tf5FWUc
 github.com/muesli/termenv v0.16.0/go.mod h1:ZRfOIKPFDYQoDFF4Olj7/QJbW60Ol/kL1pU3VfY/Cnk=
 github.com/qoryai/forager v0.7.1-0.20261230213630-bca296ce6fd3 h1:rkIu1AMcH+ie/t1sO9c4BgIGVrKFuDEBIZgve250Bmk=
 github.com/qoryai/forager v0.7.1-0.20261230213630-bca296ce6fd3/go.mod h1:LQJoODbJS+dQDjDmpqU0oeTmnGU5qlT4jU0e/N9hHKQ=
-github.com/qoryai/integrations v0.3.1-0.20261229164350-73ff7606e5ee h1:+5e7QjMTJZk/jN4jNVhIulRS85AQoszXzTETVDtwN8A=
-github.com/qoryai/integrations v0.3.1-0.20261229164350-73ff7606e5ee/go.mod h1:8QzO5OLH7pskjyGy8VPIMWa2W3aj65mWRMilm/gCwjA=
+github.com/qoryai/integrations v0.3.1-0.20261230185447-21da4e24bf03 h1:RXuGSlzVJbxRdckTGwwZ5R7D3sChII7cQfQ7g6Pcol4=
+github.com/qoryai/integrations v0.3.1-0.20261230185447-21da4e24bf03/go.mod h1:8QzO5OLH7pskjyGy8VPIMWa2W3aj65mWRMilm/gCwjA=
 github.com/rivo/uniseg v0.2.0/go.mod h1:J6wj4VEh+S6ZtnVlnTBMWIodfgj8LQOQFoIToxlJtxc=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
 github.com/rivo/uniseg v0.4.7/go.mod h1:FN3SvrM+Zdj16jyLfmOkMNblXMcoc8DfTHruCPUcx88=
