@@ -72,6 +72,13 @@ release may change what an existing document does, and states it under Upgrading
   that starts containers. It has `qory`, Docker and the `agent-docker` and `prebuild`
   images, trusts the gateway's certificate that it is given, and ends with the exit status
   of `qory run`. See The machine image in `docs/run.md`.
+- The machine image gives the agent the CPU limit of the machine's container, unless
+  `wall.cpus` is set. It also keeps one eighth of the container's memory, and at least
+  512 MiB, for `qory` and Docker, so commands that use too much memory do not end `qory
+  run`. See The machine's CPUs and memory in `docs/run.md`.
+- In a walled run with a CPU limit, Node and Python count that many CPUs, not the
+  machine's. When a walled run reaches its memory limit, the kernel ends a command before
+  the agent in most cases.
 - `wall.ca_trust` in `forager.yaml` adds a file or a variable that a program of the image
   reads its trusted authorities from, such as
   `ca_trust: [{encoding: pem, path: /opt/tool/certs.pem}]`. A walled run adds its

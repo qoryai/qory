@@ -51,7 +51,11 @@ load)
 	echo "$@" >"$QORY_MACHINE_ROOT/loading"
 	[ "$FAKE_DOCKER" != load-fails ] || { echo "no space left on device"; exit 1; }
 	[ "$FAKE_DOCKER" != load-hangs ] || while kill -0 $PPID 2>/dev/null; do /bin/sleep 0.05; done ;;
+info) echo "$FAKE_CPUS" ;;
 esac`,
+	// The image's yq gives a YAML file to jq. A test that needs an answer writes
+	// forager.yaml as JSON, which is YAML too.
+	"yq": `exec jq "$@"`,
 	"qory": `folder=$(pwd -P)
 cd "$QORY_MACHINE_ROOT"
 echo "$folder" >qory-folder
@@ -367,6 +371,112 @@ func TestMachineStartShowsAChangedFigure(t *testing.T) {
 	m := newMachine(t, "FAKE_QORY=oom")
 	_, log := m.run("")
 	if !strings.Contains(log, machineUsage) || !strings.HasSuffix(log, strings.Replace(machineUsage, "oom_kill=0", "oom_kill=1", 1)) || strings.Count(log, "qory-machine-usage") != 2 {
+		t.Errorf("the log is\n%s", log)
+	}
+}
+
+func TestMachineStartGivesTheCPULimit(t *testing.T) {
+	const walled = `{"wall": {"adapter": "docker"}}`
+	for _, test := range []struct {
+		name, max, forager, host, procs, want string
+	}{
+		{"4 CPUs", "400000 100000", walled, "18", "", "4"},
+		{"3.5 CPUs", "350000 100000", walled, "18", "", "3.5"},
+		{"1.15 CPUs", "115000 100000", walled, "18", "", "1.15"},
+		{"a third of a CPU", "33333 100000", walled, "18", "", "0.33"},
+		{"no limit", "max 100000", walled, "18", "", ""},
+		{"as many as the host", "400000 100000", walled, "4", "", ""},
+		{"wall.cpus is set", "400000 100000", `{"wall": {"adapter": "docker", "cpus": "2"}}`, "18", "", ""},
+		{"no wall", "400000 100000", `{}`, "18", "", ""},
+		{"Docker has no CPU quotas", "400000 100000", walled, "", "", ""},
+		{"processes in the machine's group", "400000 100000", walled, "18", "1\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := newMachine(t, "FAKE_CPUS="+test.host)
+			m.write("sys/fs/cgroup/cpu.max", test.max+"\n")
+			m.write("sys/fs/cgroup/cgroup.procs", test.procs)
+			m.write("run/qory-machine-start/forager.yaml", test.forager)
+			if status, log := m.run(""); status != 3 {
+				t.Fatalf("the exit status is %d, want qory's, 3:\n%s", status, log)
+			}
+			_, got, _ := strings.Cut(strings.TrimSpace(m.read("qory-args")), " --cpus ")
+			if got != test.want {
+				t.Errorf("qory run got the CPU limit %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestMachineStartLimitsDockersMemory(t *testing.T) {
+	const failed = "A command that uses all of this machine's memory can end the run: setting a memory limit for Docker's containers failed.\n"
+	// Root writes to a file of any mode, so there the group counts as writable.
+	readOnly := func(m *machine) {
+		if os.Geteuid() == 0 {
+			m.t.Skip("root can write to every file")
+		}
+		if err := os.Chmod(filepath.Join(m.root, "sys/fs/cgroup/cgroup.subtree_control"), 0o444); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name, max string
+		change    func(*machine)
+		want      string
+		line      bool
+	}{
+		{"8 GiB", "8589934592", nil, "7516192768", false},
+		{"2 GiB", "2147483648", nil, "1610612736", false},
+		{"under 2 GiB", "2147479552", nil, "", false},
+		{"no limit", "max", nil, "", false},
+		{"a read-only group", "8589934592", readOnly, "", false},
+		{"a cgroup-parent", "8589934592", func(m *machine) {
+			m.write("run/qory-machine-start/daemon.json", `{"cgroup-parent": "/mine"}`)
+		}, "", false},
+		{"a process in the machine's group", "8589934592", func(m *machine) { m.write("sys/fs/cgroup/cgroup.procs", "4242\n") }, "7516192768", false},
+		{"no list of processes", "8589934592", func(m *machine) {
+			if err := os.Remove(filepath.Join(m.root, "sys/fs/cgroup/cgroup.procs")); err != nil {
+				m.t.Fatal(err)
+			}
+		}, "7516192768", false},
+		{"no group for Docker", "8589934592", func(m *machine) { m.write("sys/fs/cgroup/docker", "") }, "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := newMachine(t)
+			m.write("sys/fs/cgroup/memory.max", test.max+"\n")
+			m.write("sys/fs/cgroup/cgroup.procs", "")
+			m.write("sys/fs/cgroup/cgroup.subtree_control", "")
+			if test.change != nil {
+				test.change(m)
+			}
+			status, log := m.run("")
+			if status != 3 || strings.Contains(log, failed) != test.line {
+				t.Errorf("the exit status is %d, want 3; the log is\n%s\nwant the line about the limit: %v", status, log, test.line)
+			}
+			got := ""
+			if m.has("sys/fs/cgroup/docker/memory.max") {
+				got = strings.TrimSpace(m.read("sys/fs/cgroup/docker/memory.max"))
+			}
+			if got != test.want {
+				t.Errorf("the limit is %q, want %q", got, test.want)
+			}
+			if m.has("sys/fs/cgroup/cgroup.procs") {
+				if pids := m.read("sys/fs/cgroup/cgroup.procs"); pids != "" && (!m.has("sys/fs/cgroup/init.scope/cgroup.procs") || m.read("sys/fs/cgroup/init.scope/cgroup.procs") != pids) {
+					t.Errorf("the process %s did not move to init.scope", strings.TrimSpace(pids))
+				}
+			}
+			if want := map[bool]string{true: "+memory\n"}[test.want != "" || test.line]; m.read("sys/fs/cgroup/cgroup.subtree_control") != want {
+				t.Errorf("cgroup.subtree_control is %q, want %q", m.read("sys/fs/cgroup/cgroup.subtree_control"), want)
+			}
+		})
+	}
+}
+
+func TestMachineStartCountsMemoryAgainstDockersLimit(t *testing.T) {
+	m := newMachine(t)
+	m.write("sys/fs/cgroup/docker/memory.max", "2147483648\n")
+	m.write("sys/fs/cgroup/docker/memory.current", "1073741824\n")
+	m.write("sys/fs/cgroup/docker/memory.stat", "anon 5\ninactive_file 536870912\n")
+	if _, log := m.run(""); !strings.Contains(log, strings.Replace(machineUsage, "=3584", "=1536", 1)) {
 		t.Errorf("the log is\n%s", log)
 	}
 }

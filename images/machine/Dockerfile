@@ -45,7 +45,7 @@ ENV QORY_NO_UPDATE_CHECK=1
 
 # The programs that the start script runs, qory as its user, and the two names in the
 # archive.
-RUN for program in base64 cat chmod chown df docker dockerd git head install iptables jq openssl sed setpriv tail tr; do \
+RUN for program in base64 cat chmod chown df docker dockerd git head install iptables jq openssl sed setpriv tail tr yq; do \
       command -v "$program" > /dev/null || { echo "$program is not on PATH" >&2; exit 1; }; \
     done \
  && HOME=/home/qory setpriv --reuid=qory --regid=qory --init-groups -- qory version \
