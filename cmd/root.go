@@ -92,6 +92,11 @@ More: https://github.com/qoryai/qory`,
 	// An error of pflag's prints the flag or the value as written, and each word of it
 	// that contains a key or a code, such as qrk_, prints as a phrase.
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return input(exports.HideValueError(err, "")) })
+	usage := root.UsageFunc()
+	root.SetUsageFunc(func(c *cobra.Command) error {
+		PlainFlags(c)
+		return usage(c)
+	})
 	maskHelpTopics(root)
 	return root
 }

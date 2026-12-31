@@ -161,18 +161,18 @@ func TestMaskAFlagError(t *testing.T) {
 	}{
 		{
 			func(v string) []string { return []string{"worktree", "add", "--pr", v} },
-			"invalid argument " + keyPhrase + ` for "--pr" flag: strconv.ParseInt: parsing ` + keyPhrase + ": invalid syntax",
-			`invalid argument "bogus" for "--pr" flag: strconv.ParseInt: parsing "bogus": invalid syntax`,
+			"invalid argument " + keyPhrase + ` for "--pr" flag: must be an integer`,
+			`invalid argument "bogus" for "--pr" flag: must be an integer`,
 		},
 		{
 			func(v string) []string { return []string{"version", "--json=" + v} },
-			"invalid argument " + keyPhrase + ` for "--json" flag: strconv.ParseBool: parsing ` + keyPhrase + ": invalid syntax",
-			`invalid argument "bogus" for "--json" flag: strconv.ParseBool: parsing "bogus": invalid syntax`,
+			"invalid argument " + keyPhrase + ` for "--json" flag: must be true or false`,
+			`invalid argument "bogus" for "--json" flag: must be true or false`,
 		},
 		{
 			func(v string) []string { return []string{"run", "--timeout", v} },
-			"invalid argument " + keyPhrase + ` for "--timeout" flag: time: invalid duration ` + keyPhrase,
-			`invalid argument "bogus" for "--timeout" flag: time: invalid duration "bogus"`,
+			"invalid argument " + keyPhrase + ` for "--timeout" flag: must be a duration like "30s" or "5m"`,
+			`invalid argument "bogus" for "--timeout" flag: must be a duration like "30s" or "5m"`,
 		},
 		{
 			func(v string) []string { return []string{"version", "--" + v} },

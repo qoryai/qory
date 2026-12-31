@@ -54,6 +54,37 @@ func TestShortcutsStayOutOfTheHelp(t *testing.T) {
 	}
 }
 
+// TestHelpPrintsAnOnOffFlagByItsName checks the flag lines of a help printed twice, after the
+// help of another command with the same --verbose, and that the flags still parse.
+func TestHelpPrintsAnOnOffFlagByItsName(t *testing.T) {
+	root := cmd.Root()
+	c, _, err := root.Find([]string{"version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c.InitDefaultHelpFlag()
+	_ = root.UsageString()
+	first, usage := c.UsageString(), c.UsageString()
+	if usage != first {
+		t.Errorf("the second help is\n%s\nthe first\n%s", usage, first)
+	}
+	for _, line := range []string{"  -h, --help   help for version\n", "      --json   print", "  -v, --verbose   print"} {
+		if !strings.Contains(usage, line) {
+			t.Errorf("no %q in\n%s", line, usage)
+		}
+	}
+
+	if err := c.ParseFlags([]string{"--verbose", "--json", "--help=false"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"verbose": true, "json": true, "help": false} {
+		if v, err := c.Flags().GetBool(name); err != nil || v != want {
+			t.Errorf("--%s reads as %v, %v, want %v", name, v, err, want)
+		}
+	}
+}
+
 // TestExecuteRunsTheArgumentsTheProcessGot runs the entry point the main package calls: it
 // takes the command line from the process arguments and writes to standard output.
 func TestExecuteRunsTheArgumentsTheProcessGot(t *testing.T) {

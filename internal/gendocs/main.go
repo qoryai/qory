@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/cobra/doc"
 
 	"github.com/qoryai/qory/cmd"
@@ -37,8 +38,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	plainFlags(root)
 	if err := doc.GenMarkdownTree(root, os.Args[1]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+// plainFlags calls [cmd.PlainFlags] on c and on each command under it, once each has the
+// help flag that the generator adds.
+func plainFlags(c *cobra.Command) {
+	c.InitDefaultHelpFlag()
+	cmd.PlainFlags(c)
+	for _, sub := range c.Commands() {
+		plainFlags(sub)
 	}
 }
