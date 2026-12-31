@@ -38,6 +38,7 @@ env:
     TestARealWriteRunRunsNoFilterPlantedInASubmodule
     TestAStepReachesTheAppOnLocalhostInARealContainer
     TestAnAppThatEndsDuringACheckStopsTheStepsLeftInARealContainer
+    TestEachStepStartsFromTheInstallationInARealContainer
     TestRunBehindARealWall
     TestAWallImageWithoutNodeIsChecked
     TestARealCheckRunsInTheEngine
@@ -69,13 +70,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 80
     container:
-      # Docker Hub's official golang:1.27.4, copied by digest to qoryai's public package,
-      # and pulled with the job's token. The container has no docker command and no
-      # engine, so the tests that start containers skip here.
-      image: ghcr.io/qoryai/ci-images:golang-1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
+      # Docker Hub's official golang:1.27.5, by digest. The container has no docker command
+      # and no engine, so the tests that start containers skip here.
+      image: docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
     steps:
       - name: Install node for the JavaScript actions
         # checkout@v7 runs on node 24; the image has none.

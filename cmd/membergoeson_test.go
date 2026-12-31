@@ -210,7 +210,7 @@ func TestATakeRefusesTheMembersCommits(t *testing.T) {
 		if workflow == "build" {
 			f.colleague(memberBranch, "theirs.txt", "1\n")
 		}
-		want := "Push your branch " + memberBranch + " or rename it, then take it again. Only you have:\n  " + mine[:7] + " two"
+		want := "Push your branch " + memberBranch + " or rename it, then take it again. Only you have:\n  " + mine[:7] + " two" + stillYours
 		if text, failed := f.take(); !failed || text != want {
 			t.Errorf("%s: failed is %v: %s", workflow, failed, text)
 		}
@@ -287,7 +287,7 @@ func TestATakeRefusesCommitsSinceItsMerge(t *testing.T) {
 		t.Fatalf("failed is %v: %s", failed, text)
 	}
 	mine := d.commits("fixed\n")
-	refused := "Push your branch " + memberBranch + " or rename it, then take it again. Only you have:\n  " + strings.ReplaceAll(strings.TrimSpace(gitIn(t, d.root, "log", "-2", "--first-parent", "--format=%h %s")), "\n", "\n  ")
+	refused := "Push your branch " + memberBranch + " or rename it, then take it again. Only you have:\n  " + strings.ReplaceAll(strings.TrimSpace(gitIn(t, d.root, "log", "-2", "--first-parent", "--format=%h %s")), "\n", "\n  ") + stillYours
 	for range 2 {
 		if text, failed := d.take(); !failed || text != refused || d.server() != "" {
 			t.Fatalf("failed is %v, and the server has %q: %s", failed, d.server(), text)
@@ -329,7 +329,7 @@ func TestATakeRefusesCommitsSinceItsMergeInASecondRepository(t *testing.T) {
 	f.takes(1, "check")
 	f.open("claude-code")
 	f.onceAt(membersession.StepCheckout, func() { f.commitsInWeb("two\n") })
-	if text, failed := f.take(); !failed || text != inWeb+"Take it again: the branch has another commit since the tests." {
+	if text, failed := f.take(); !failed || text != inWeb+"Take it again: the branch has another commit since the tests."+stillYours {
 		t.Fatalf("failed is %v: %s", failed, text)
 	}
 	mine := f.inWeb("HEAD")
@@ -389,7 +389,7 @@ func TestATakeGoesOnInASecondRepository(t *testing.T) {
 	f.starts()
 	mine = f.commitsInWeb("two\n")
 	f.handBack("check")
-	want := inWeb + "Push your branch fix-web or rename it, then take it again. Only you have:\n  " + mine[:7] + " two"
+	want := inWeb + "Push your branch fix-web or rename it, then take it again. Only you have:\n  " + mine[:7] + " two" + stillYours
 	if text, failed := f.take(); !failed || text != want {
 		t.Errorf("failed is %v: %s", failed, text)
 	}

@@ -291,12 +291,90 @@ func (c *Clones) First(ctx context.Context, id, dir string) (*Clone, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.firstCopy(ctx, dir, func(roots map[string]*os.Root) (*Clone, error) { return c.binds(roots, dir, s) })
+}
+
+// firstCopy makes the clone at dir, as [Clones.First] says, and returns what then returns on
+// it.
+func (c *Clones) firstCopy(ctx context.Context, dir string,
+	then func(roots map[string]*os.Root) (*Clone, error)) (*Clone, error) {
 	return c.clone(ctx, dir, false, func(roots map[string]*os.Root) (*Clone, error) {
 		if err := c.m.CheckPlaces(roots, c.repoFolders()); err != nil {
 			return nil, err
 		}
-		return c.binds(roots, dir, s)
+		return then(roots)
 	})
+}
+
+// PassClone is the clone that the installs of a pass run in: its Binds are those of the
+// read_only places of every step of the pass that does not stop.
+type PassClone struct {
+	*Clone
+	// Steps has, by id, what [Clones.First] or [Clones.Second] would return for each step of
+	// the pass at the same Dir: its clone, or its stop.
+	Steps map[string]PassStep
+}
+
+// PassStep is one step of a [PassClone]: Clone, or Stop when the step does not run.
+type PassStep struct {
+	Clone *Clone
+	Stop  *Stop
+}
+
+// Pass makes the clone of a pass at dir, for the installs that all its steps share: that of
+// [Clones.First] for every step, or with second that of [Clones.Second] for put_back.steps.
+// A copy of the clone that keeps the files' times has a clean index: git does not compare
+// what a copy changes. A stop of every step is the error. Pass does not check dir, as
+// [Clones.AppCopy] does not.
+func (c *Clones) Pass(ctx context.Context, dir string, second bool) (*PassClone, error) {
+	copyOf, steps := c.firstCopy, c.m.Steps
+	if second {
+		if c.m.PutBack == nil {
+			return nil, errors.New("Add put_back to the manifest for a second pass.")
+		}
+		copyOf = c.putBackCopy
+		steps = slices.DeleteFunc(slices.Clone(steps), func(s stepmanifest.Step) bool {
+			return !slices.Contains(c.m.PutBack.Steps, s.ID)
+		})
+	}
+	out := &PassClone{Steps: map[string]PassStep{}}
+	clone, err := copyOf(ctx, dir, func(roots map[string]*os.Root) (*Clone, error) {
+		var all stepmanifest.Step
+		for _, s := range steps {
+			one, err := c.binds(roots, dir, s)
+			var stop *Stop
+			if err != nil && !errors.As(err, &stop) {
+				return nil, err
+			}
+			out.Steps[s.ID] = PassStep{Clone: one, Stop: stop}
+			if stop == nil {
+				all.ReadOnly = append(all.ReadOnly, s.ReadOnly...)
+			}
+		}
+		for _, r := range c.repos {
+			if err := copyableIndex(filepath.Join(dir, filepath.FromSlash(r.Dir), ".git", "config")); err != nil {
+				return nil, local(err)
+			}
+		}
+		return c.binds(roots, dir, all)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out.Clone = clone
+	return out, nil
+}
+
+// copyableIndex adds to the git configuration at file that git compares a file with the
+// index by its size and its time of change in whole seconds, and not by its inode or its
+// times in parts of a second, which a copy can change.
+func copyableIndex(file string) error {
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("[core]\n\ttrustctime = false\n\tcheckStat = minimal\n")
+	return errors.Join(err, f.Close())
 }
 
 // Second makes the put-back copy of the step with id for the second run at dir, as
@@ -370,12 +448,7 @@ func (c *Clones) AppCopy(ctx context.Context, dir string, second bool, avoid []s
 	}
 	done := func(map[string]*os.Root) (*Clone, error) { return &Clone{Dir: dir}, nil }
 	if !second {
-		return c.clone(ctx, dir, false, func(roots map[string]*os.Root) (*Clone, error) {
-			if err := c.m.CheckPlaces(roots, c.repoFolders()); err != nil {
-				return nil, err
-			}
-			return done(roots)
-		})
+		return c.firstCopy(ctx, dir, done)
 	}
 	if c.m.PutBack == nil {
 		return nil, errors.New("Add put_back to the manifest for an app copy of the second pass.")

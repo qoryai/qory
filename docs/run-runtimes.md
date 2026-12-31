@@ -596,8 +596,8 @@ and no end:
 - a shell command that wrote a patch with `apply_patch`;
 - a command that outlived its turn.
 
-The main agent's texts come from the output of `codex exec --json`. A Codex run without a wall
-has only those.
+The main agent's texts come from the output of `codex exec --json`, and each text of a
+subagent from the session file. A Codex run without a wall has only the main agent's texts.
 
 A bind does not hide a link: Docker binds the folder at the link's target, so a link from
 `/etc/codex` to `/var/lib/qory-codex-home` would show the writable home there in place of qory's

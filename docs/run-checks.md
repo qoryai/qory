@@ -710,10 +710,9 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    in a clone, so a submodule there is an empty folder until an install or the step's
    command fills it. The clones are in `step-clones/`, beside the inputs folder in qory's
    temporary folder (see [qory's temporary folder](#qorys-temporary-folder)). On a Mac whose disk ignores letter
-   case, the clones are on a case-sensitive disk image, so the steps run there too (see
-   [Step copies on a Mac](#step-copies-on-a-mac)). Before each step's
-   command, qory runs the manifest's installs in the step's clone (see **Installs** in
-   this section).
+   case, the clones are on a case-sensitive disk image, so the steps run there too (see [Step
+   copies on a Mac](#step-copies-on-a-mac)). With installs, each step starts from what
+   they left (see **Installs** in this section).
 4. qory removes the setup container, once, also in a read run, and empties
    `.qory/artifacts` of the session's checkout, so nothing that the setup wrote there
    reaches the session. With the manifest's `start`, the setup container goes before the
@@ -733,25 +732,25 @@ the time they took. The results and the clones go when the run ends.
 need, such as a project's dependencies from its lockfile, at most one for each repository
 (see [The install commands of the step
 manifest](../contracts/harness/v1/README.md#the-install-commands-of-the-step-manifest)).
-Before each step's command, qory runs each install, in the order of the list, in the
-folder of its repository in the step's clone. Each install runs in a separate step
-container, with the step's read-only places, the run's allow list and the install's
-`minutes`. It gets no credential, except a package source marked `steps: read` (see [A
-package source for checks](run.md#a-package-source-for-checks)). The installs run again for each
-step and in each put-back copy. What an install writes to its home folder, such as a tool
-or a download, reaches the step's command (see **The home folder of a step** in this
-section). What it writes to a system path, or anywhere else outside the clone and the home
-folder, is gone when the step's command starts: put such tools in the run's image. The
-installs' time counts in the run's time limit, and an install's `minutes` do not shorten
-the step's.
+In each pass, qory runs each install once, in the order of the list, in the folder of its
+repository in a new clone. Each step then starts from a fresh copy of that clone and its
+home folder, so no step sees what another step wrote. Each install runs in a separate step
+container, with the read-only places of every step of the pass, the run's allow list and the
+install's `minutes`. It gets no credential, except a package source marked `steps: read`
+(see [A package source for checks](run.md#a-package-source-for-checks)). The installs run
+again for the put-back copy. What an install writes to its home folder, such as a tool or a
+download, reaches the step's command (see **The home folder of a step** in this section).
+What it writes to a system path, or anywhere else outside the clone and the home folder, is
+gone when the step's command starts: put such tools in the run's image. The installs' time
+counts in the run's time limit, and an install's `minutes` do not shorten the step's.
 
 When an install exits with a status other than 0, is stopped by a signal, or runs past its
-`minutes`, the later installs and the step's command do not run. The step's `result.json`
-then has `exit`, `signal`, `timed_out`, `limit` and `ms` set to `null`, `oom_killed` set
-to `false`, and no `result_file`, and its folder has no `log` and no `result`. `install`
-in `result.json` lists each install that ran, the failed one last. In [the review after
-Verify](run-reviews.md#a-review-after-verify), a locked check of the first pass whose install failed
-gets the finding
+`minutes`, the later installs and the step's command do not run, and the next step installs
+again. The step's `result.json` then has `exit`, `signal`, `timed_out`, `limit` and `ms` set
+to `null`, `oom_killed` set to `false`, and no `result_file`, and its folder has no `log`
+and no `result`. `install` in `result.json` lists each install that ran, the failed one
+last. In [the review after Verify](run-reviews.md#a-review-after-verify), a locked check of
+the first pass whose install failed gets the finding
 `An install before a check of <ID> failed, so the check did not run.`
 
 **The app start.** The manifest's optional `start` gives the app that the steps reach: its
@@ -815,21 +814,21 @@ error.
 command exits with a status other than 0 runs once more, on the same app: the first request
 to an app that just started can take longer than the check allows. A locked check is a step
 whose id names a criterion, such as `ac-3-1`. The second run gets a new clone, home folder
-and output folder, runs the installs again, and has the step's `minutes` again. Its result
-is the step's result, green or red. The step's folder in the results has only the second
-run, only its output counts in the 256 MiB of the run, and the run's log has both runs. A
-check that ran past its `minutes`, ran out of memory, ended on a signal or had a failed
-install runs once, and so does one after which the app has ended.
+and output folder, copies of the installs' folders when the manifest has installs, and has
+the step's `minutes` again. Its result is the step's result, green or red. The step's folder
+in the results has only the second run, only its output counts in the 256 MiB of the run,
+and the run's log has both runs. A check that ran past its `minutes`, ran out of memory,
+ended on a signal or had a failed install runs once, and so does one after which the app has
+ended.
 
-**The home folder of a step.** A step's installs and its command share one home folder,
-`/home/qory-step`, which is `HOME` in each of their containers. The folder is empty at the
-step's start and removed at its end, and it has what an install writes to its home folder,
-such as a tool or a download. It is not root's home: every step container runs as the
-wall user. System paths are not covered: what an install writes to a system path, such
-as `/usr/local`, does not reach the step's command. `HOME` is `/home/qory-step` in every
-step, also in a step with no install, so a check does not find what the run's image has in
-the image's home folder, such as a tool's settings file. Put such settings in the clone or
-under a system path of the image.
+**The home folder of a step.** `HOME` is `/home/qory-step` in the container of each install
+and each step. The folder is empty before the installs. Each step gets a copy with what they
+wrote to it, such as a tool or a download, and qory removes the copy after the step. It is
+not root's home: every step container runs as the wall user. System paths are not covered:
+what an install writes to a system path, such as `/usr/local`, does not reach the step's
+command. `HOME` is `/home/qory-step` in every step, also in a step with no install, so a
+check does not find what the run's image has in the image's home folder, such as a tool's
+settings file. Put such settings in the clone or under a system path of the image.
 
 **The output and inputs of a step.** The command of each step gets an empty, writable
 folder at `/run/qory/output`, which `QORY_STEP_OUTPUT` has. After the command, qory copies
@@ -859,7 +858,7 @@ the run, as a value of more than 16384 bytes does, with Forager's line, such as 
 
 **The results.** `step-results-1/source.json` names the version that the manifest came
 from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`, `log`,
-`install.log`, the output of its installs when one ran, `result`, a copy of its
+`install.log`, the output of the installs that it starts from, `result`, a copy of its
 `result_file`, and `output/`, a copy of its output folder; `second/<id>/` has each step
 of `put_back.steps`, run again on its put-back copy. When the installs wrote more than
 1 MiB, `install.log` has the first 1 MiB, then the
@@ -1201,9 +1200,9 @@ On such a Mac, qory keeps the step copies on a case-sensitive disk image,
 `~/Library/Caches/qory/step-volume.sparsebundle`. The first run creates the image and
 mounts it under `/Volumes`, as `qory-steps-<your user id>`. The image stays mounted for the
 next run, and macOS unmounts it at a restart. After each step, qory removes the step's copy
-and home folder, which are both on the image, but the image keeps the disk space that the
-copies and the home folders used: it grows with each run, up to 64 GB. To get the space
-back, delete the image while no run is going; the next run creates it again.
+and home folder, and after each pass those of the installs. All are on the image, and the
+image keeps the disk space that they used: it grows with each run, up to 64 GB. To get the
+space back, delete the image while no run is going; the next run creates it again.
 
 If qory cannot make the image, each step stops with `Run on Linux, or put the run folder on
 a case-sensitive volume, then run again.` on line 1. The last line of the stop is `qory

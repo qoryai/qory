@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/qoryai/qory/internal/checkout"
@@ -230,12 +232,82 @@ func copySeed(dir, seed string, removed map[string]bool, n *copied) error {
 		return localIn(err)
 	}
 	defer src.Close()
-	c := &seedCopy{src: src, dst: dst, seed: seed, n: n, files: make(chan seedEntry, 1024), stop: make(chan struct{})}
+	c := &seedCopy{ctx: context.Background(), src: src, dst: dst, seed: seed, n: n}
+	return c.run(func() error { return c.addTree(".", notCopied, removed) })
+}
+
+// CopyTree copies the folder src, whose files nothing writes meanwhile, to dst, a new
+// folder: its folders, regular files and links with their modes and times of change. Names
+// of one file in src are names of one file in dst, and no file of dst is one of src. A hole
+// in a file is a hole in its copy. It follows no link, leaves out each pipe, socket and
+// device and what is removed meanwhile, and copies what its owner may not read too. When ctx
+// ends, it stops with ctx's cause. On an error, dst can have a part of the copy.
+func CopyTree(ctx context.Context, src, dst string) error {
+	err := copyWhole(ctx, src, dst)
+	var local *localError
+	if errors.As(err, &local) {
+		return exports.HideError(local.cause)
+	}
+	return err
+}
+
+// copyWhole is [CopyTree] with the errors of [localIn].
+func copyWhole(ctx context.Context, src, dst string) (err error) {
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return localIn(err)
+	}
+	if fi.Mode()&0o500 != 0o500 {
+		if err := os.Chmod(src, 0o700); err != nil {
+			return localIn(err)
+		}
+		defer func() {
+			if modeErr := os.Chmod(src, wholeMode(fi)); modeErr != nil && err == nil {
+				err = localIn(modeErr)
+			}
+		}()
+	}
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		return localIn(err)
+	}
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return localIn(err)
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return localIn(err)
+	}
+	defer to.Close()
+	c := &seedCopy{ctx: ctx, src: from, dst: to, n: &copied{}, whole: true, names: map[fileID]string{}}
+	err = c.run(func() error { return c.copyTree(".") })
+	for _, f := range c.opened {
+		if modeErr := from.Chmod(f.name, wholeMode(f.fi)); modeErr != nil && err == nil && !errors.Is(modeErr, fs.ErrNotExist) {
+			err = localIn(modeErr)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(dst, wholeMode(fi)); err != nil {
+		return localIn(err)
+	}
+	if err := os.Chtimes(dst, fi.ModTime(), fi.ModTime()); err != nil {
+		return localIn(err)
+	}
+	return nil
+}
+
+// run runs walk with the workers beside it, then makes the further names of the files, and
+// gives each folder its mode and time.
+func (c *seedCopy) run(walk func() error) error {
+	c.files, c.stop = make(chan seedEntry, 1024), make(chan struct{})
 	var wg sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(c.work)
 	}
-	if err := c.addTree(".", notCopied, removed); err != nil {
+	if err := walk(); err != nil {
 		c.fail(err)
 	}
 	close(c.files)
@@ -243,8 +315,24 @@ func copySeed(dir, seed string, removed map[string]bool, n *copied) error {
 	if c.err != nil {
 		return c.err
 	}
+	for _, l := range c.links {
+		if err := c.ctx.Err(); err != nil {
+			return context.Cause(c.ctx)
+		}
+		err := c.dst.Link(l.first, l.name)
+		if errors.Is(err, fs.ErrNotExist) {
+			// The first name was removed before its copy: this one is copied for it.
+			if err := c.add(l.seedEntry); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return localIn(err)
+		}
+	}
 	for _, f := range c.folders {
-		if err := keepMode(dst, f.name, f.fi); err != nil {
+		if err := c.keep(f); err != nil {
 			return err
 		}
 	}
@@ -254,6 +342,7 @@ func copySeed(dir, seed string, removed map[string]bool, n *copied) error {
 // seedCopy is one copy from the image's copy, seed, into the working folder: the walk
 // makes the folders and links, and the workers copy the regular files it sends on files.
 type seedCopy struct {
+	ctx      context.Context
 	src, dst *os.Root
 	seed     string
 	files    chan seedEntry
@@ -267,12 +356,25 @@ type seedCopy struct {
 	// folders are the folders made, each after the folders below it, for their modes
 	// and times once every file is written.
 	folders []seedEntry
+	// whole is set for [CopyTree]. names is then the first name of each file with several,
+	// links each further name after its first, and opened the folders of src that the copy
+	// made readable, each after the folders below it.
+	whole  bool
+	names  map[fileID]string
+	links  []seedLink
+	opened []seedEntry
 }
 
 // seedEntry is the entry name and the information of its source.
 type seedEntry struct {
 	name string
 	fi   fs.FileInfo
+}
+
+// seedLink is a further name of the file that has the name first.
+type seedLink struct {
+	first string
+	seedEntry
 }
 
 // fail records err if no error came before it and stops the copy.
@@ -292,19 +394,61 @@ func (c *seedCopy) work() {
 			continue
 		default:
 		}
-		size, err := copyFile(c.src, c.dst, f.name)
-		if err != nil {
-			c.fail(err)
-			continue
-		}
-		c.mu.Lock()
-		c.n.files++
-		c.n.bytes += size
-		c.mu.Unlock()
-		if err := keepMode(c.dst, f.name, f.fi); err != nil {
+		if err := c.add(f); err != nil {
 			c.fail(err)
 		}
 	}
+}
+
+// add copies the regular file f with its permission bits and time of change, and counts it.
+// A whole copy leaves out a file that is gone.
+func (c *seedCopy) add(f seedEntry) error {
+	size, err := c.file(f)
+	var local *localError
+	if c.whole && errors.As(err, &local) && errors.Is(local.cause, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.n.files++
+	c.n.bytes += size
+	c.mu.Unlock()
+	return c.keep(f)
+}
+
+// file is [copyFile] of f. For a whole copy, it also copies a file that its owner may not
+// read, and stops when ctx ends.
+func (c *seedCopy) file(f seedEntry) (int64, error) {
+	if !c.whole {
+		return copyFile(c.src, c.dst, f.name)
+	}
+	if f.fi.Mode()&0o400 == 0 {
+		if err := c.src.Chmod(f.name, 0o600); err != nil {
+			return 0, localIn(err)
+		}
+		defer c.src.Chmod(f.name, wholeMode(f.fi))
+	}
+	return copyFileWith(c.src, c.dst, f.name, func(out, in *os.File) (int64, error) { return copyData(c.ctx, out, in) })
+}
+
+// keep is [keepMode] of f, with every bit of its mode for a whole copy.
+func (c *seedCopy) keep(f seedEntry) error {
+	if err := keepMode(c.dst, f.name, f.fi); err != nil {
+		return err
+	}
+	if mode := wholeMode(f.fi); c.whole && mode != f.fi.Mode().Perm() {
+		if err := c.dst.Chmod(f.name, mode); err != nil {
+			return localIn(err)
+		}
+	}
+	return nil
+}
+
+// wholeMode is the mode bits of fi that chmod sets.
+func wholeMode(fi fs.FileInfo) fs.FileMode {
+	return fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 }
 
 // holdsRemoved reports whether a path in removed is below the folder p.
@@ -379,6 +523,9 @@ func (c *seedCopy) addTree(name string, skip []string, removed map[string]bool) 
 // never written over.
 func (c *seedCopy) copyTree(name string) error {
 	f, err := c.src.Open(name)
+	if c.whole && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return localIn(err)
 	}
@@ -388,6 +535,9 @@ func (c *seedCopy) copyTree(name string) error {
 		return localIn(err)
 	}
 	for _, e := range entries {
+		if c.ctx.Err() != nil {
+			return context.Cause(c.ctx)
+		}
 		if err := c.copyEntry(filepath.Join(name, e.Name())); err != nil {
 			return err
 		}
@@ -399,36 +549,61 @@ func (c *seedCopy) copyTree(name string) error {
 // its contents, a regular file with its bytes, each with its permission bits and its
 // time of change, and a link as a link to the same target, never followed. A regular
 // file goes to the workers. It fails on an entry of any other kind, naming it relative
-// to seed, src's folder.
+// to seed, src's folder; a whole copy leaves it out, and an entry that is gone.
 func (c *seedCopy) copyEntry(p string) error {
 	fi, err := c.src.Lstat(p)
+	if c.whole && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return localIn(err)
 	}
 	switch mode := fi.Mode(); {
 	case mode&fs.ModeSymlink != 0:
 		target, err := c.src.Readlink(p)
+		if c.whole && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return localIn(err)
 		}
 		if err := c.dst.Symlink(target, p); err != nil {
 			return localIn(err)
 		}
+		if c.whole {
+			if err := keepLinkTime(c.dst, p, fi); err != nil {
+				return localIn(err)
+			}
+		}
 	case mode.IsDir():
 		if err := c.dst.Mkdir(p, 0o700); err != nil {
 			return localIn(err)
+		}
+		if c.whole && mode&0o500 != 0o500 {
+			if err := c.src.Chmod(p, 0o700); err != nil {
+				return localIn(err)
+			}
+			defer func() { c.opened = append(c.opened, seedEntry{p, fi}) }()
 		}
 		if err := c.copyTree(p); err != nil {
 			return err
 		}
 		c.folders = append(c.folders, seedEntry{p, fi})
 	case mode.IsRegular():
+		if c.whole && linkCount(fi) > 1 {
+			id := idOf(fi)
+			if first, ok := c.names[id]; ok {
+				c.links = append(c.links, seedLink{first, seedEntry{p, fi}})
+				return nil
+			}
+			c.names[id] = p
+		}
 		select {
 		case c.files <- seedEntry{p, fi}:
 		case <-c.stop:
 			return c.err
 		}
-	default:
+	case !c.whole:
 		return fmt.Errorf(textSeedEntry, c.seed, integration.Printable(exports.HidePath(filepath.ToSlash(p))))
 	}
 	return nil
@@ -437,6 +612,11 @@ func (c *seedCopy) copyEntry(p string) error {
 // copyFile copies the regular file name of src to a new file of that name in dst, and
 // returns the bytes it wrote.
 func copyFile(src, dst *os.Root, name string) (int64, error) {
+	return copyFileWith(src, dst, name, func(out, in *os.File) (int64, error) { return io.Copy(out, in) })
+}
+
+// copyFileWith is [copyFile], whose bytes copyTo copies.
+func copyFileWith(src, dst *os.Root, name string, copyTo func(out, in *os.File) (int64, error)) (int64, error) {
 	in, err := src.Open(name)
 	if err != nil {
 		return 0, localIn(err)
@@ -446,7 +626,7 @@ func copyFile(src, dst *os.Root, name string) (int64, error) {
 	if err != nil {
 		return 0, localIn(err)
 	}
-	size, err := io.Copy(out, in)
+	size, err := copyTo(out, in)
 	if err != nil {
 		out.Close()
 		return 0, localIn(err)
@@ -455,6 +635,68 @@ func copyFile(src, dst *os.Root, name string) (int64, error) {
 		return 0, localIn(err)
 	}
 	return size, nil
+}
+
+const (
+	// copyPart is how many bytes [copyRange] copies between two looks at ctx.
+	copyPart = 64 << 20
+	// copyBeyond is how many bytes more than a file uses on its disk [copyData] writes at
+	// most: a file system that compresses files gives fewer than a copy writes.
+	copyBeyond = 1 << 30
+)
+
+// copyData copies in to out, a new file, and leaves each hole of in a hole. It stops with
+// ctx's cause when ctx ends. On a file system that does not say where the holes are, a file
+// whose copy would use much more of the disk than the file does gets the error of a full
+// disk.
+func copyData(ctx context.Context, out, in *os.File) (int64, error) {
+	fi, err := in.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size, used := fi.Size(), usedBytes(fi)
+	if used >= size {
+		return copyRange(ctx, out, in, math.MaxInt64)
+	}
+	var written int64
+	for at := int64(0); ; {
+		start, end := nextData(in, at)
+		if end = min(end, size); start >= end {
+			return written, out.Truncate(size)
+		}
+		if written+end-start > used+copyBeyond {
+			return written, &fs.PathError{Op: "copy", Path: in.Name(), Err: syscall.ENOSPC}
+		}
+		for _, f := range []*os.File{in, out} {
+			if _, err := f.Seek(start, io.SeekStart); err != nil {
+				return written, err
+			}
+		}
+		n, err := copyRange(ctx, out, in, end-start)
+		if written += n; err != nil {
+			return written, err
+		}
+		at = end
+	}
+}
+
+// copyRange copies the next n bytes of in to out, or those up to in's end. It stops with
+// ctx's cause when ctx ends.
+func copyRange(ctx context.Context, out, in *os.File, n int64) (written int64, err error) {
+	for written < n {
+		if ctx.Err() != nil {
+			return written, context.Cause(ctx)
+		}
+		part, err := io.CopyN(out, in, min(n-written, copyPart))
+		written += part
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 // CopyFile is [copyFile] for a caller outside the preparation.

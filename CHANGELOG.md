@@ -42,6 +42,8 @@ release may change what an existing document does, and states it under Upgrading
 - The page of a walled Codex run shows a call that failed as **Failed**, and one that `qory`
   refused in a limited session as **Not run: denied**. `events.jsonl` has the error or the
   reason. See Codex behind a wall in `docs/run-runtimes.md`.
+- The page of a walled Codex run shows every text of a subagent. Before, it showed only the
+  last one.
 - Codex can run a review session and the session that writes the locked checks. qory checks
   each command, read and write of such a session before it runs, as it does on Claude Code,
   and gives the session the file tools of `qory_review`. A short test run before each such
@@ -1790,8 +1792,16 @@ release may change what an existing document does, and states it under Upgrading
 ### Changed
 
 - `qory apiary run list` shows the workflow that a run runs now or ran last, and `--workflow`
-  finds a run by any workflow that it ran, or will start with. Before, both used only the workflow
-  that the run starts. An earlier Qory Apiary still sends the list by that workflow.
+  finds a run by any workflow that it ran, or will start with. Before, both used only the
+  workflow that the run starts. An earlier Qory Apiary still sends the list by that workflow.
+- When `take` gets the work item in Claude Code or Codex and then fails, the agent also
+  tells you: `Work item 12 is still yours: take it again, or hand it back.`
+- `take` on a closed work item says `Nothing is left to do: this work item is closed.` Before,
+  it told you to take another one.
+- When the harness's hooks need Node and your computer has none, qory tells you to install it
+  and put `node` on your `PATH`. Before, it showed only the error of the search.
+- The installs of a step manifest run once in each pass, and each step starts from a fresh
+  copy of what they left. Before, they ran again before each step.
 - `docs/run.md` is split into pages by topic, so that GitHub shows it with working section
   links. It starts with `qory run`, the hello example, the wall and the images, and links
   each section that moved.
@@ -4135,10 +4145,11 @@ release may change what an existing document does, and states it under Upgrading
   contains a key or a code, before it sends anything. Before, it sent the reason, and the
   server stored it.
 
-- qory builds with Go 1.27.4, and go.mod requires Go 1.27.4. Go 1.27.4's `crypto/x509`
-  returns an error for the intermediate certificates that Go no longer trusts
-  (GO-2026-6809, CVE-2026-111943), a fix that came in Go 1.27.3. Go 1.27.4 adds security
-  fixes to cgo, the go command, the compiler, the linker, and `net/http`.
+- qory builds with Go 1.27.5, and go.mod requires Go 1.27.5. Go's `crypto/x509` returns an
+  error for the intermediate certificates that Go no longer trusts (GO-2026-6809,
+  CVE-2026-111943), a fix that came in Go 1.27.3. Go 1.27.4 adds security fixes to cgo, the
+  go command, the compiler, the linker, and `net/http`, and Go 1.27.5 to `encoding/json`,
+  `mime`, `mime/multipart` and `net/http`.
 - `qory run pool` starts each run with `--home <the run's folder>/home`, so the run
   composes its harness in the run's folder, outside `work/`, and the pool removes the
   harness with the folder once the run ends. Before, the harness home of a pool's run

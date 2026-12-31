@@ -243,6 +243,9 @@ func (s stepsRun) startApp(ctx context.Context, pass string, ids []string, out, 
 			avoid = append(avoid, m.Path)
 		}
 	}
+	if len(s.manifest.Install) > 0 {
+		avoid = append(avoid, filepath.Join(clonesDir, pass+passCloneSuffix), filepath.Join(clonesDir, pass+passKeptSuffix))
+	}
 	for _, id := range ids {
 		avoid = append(avoid, filepath.Join(clonesDir, pass+"-"+id))
 	}
