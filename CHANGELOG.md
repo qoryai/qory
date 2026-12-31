@@ -1522,10 +1522,11 @@ release may change what an existing document does, and states it under Upgrading
 - List the runs on Qory Apiary with `qory apiary run list`, the last created first, one
   line per run with its `rn_` id, to pass to `qory apiary run diagnose`. `--workspace`,
   `--work-item`, `--workflow`, `--state` and `--since` select runs, `--limit` and
-  `--before` page through them, and `--json` prints the list as Qory Apiary sent it. The
-  request is signed with the diagnostics key, and qory prints the list only after its
-  signature verifies. Pass `--server <url>` when keys for several servers are on this
-  computer. See List the runs in `docs/apiary.md`.
+  `--before` page through them, and `--json` prints the list as Qory Apiary sent it. A
+  run's line names the workflow that runs now or ran last, and `--workflow` finds the run
+  by any workflow that it ran. The request is signed with the diagnostics key, and qory
+  prints the list only after its signature verifies. Pass `--server <url>` when keys for
+  several servers are on this computer. See List the runs in `docs/apiary.md`.
 - Make and enrol that diagnostics key with `qory apiary enrol <server> <code>`, using a
   `qecd_` code an instance admin issues under Instance settings > Diagnostics keys in
   Qory Apiary. qory writes the key to `~/.config/qory/apiary/<host>/` and never to
@@ -1791,9 +1792,6 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
-- `qory apiary run list` shows the workflow that a run runs now or ran last, and `--workflow`
-  finds a run by any workflow that it ran, or will start with. Before, both used only the
-  workflow that the run starts.
 - When `take` gets the work item in Claude Code or Codex and then fails, the agent also
   tells you: `Work item 12 is still yours: take it again, or hand it back.`
 - `take` on a closed work item says `Nothing is left to do: this work item is closed.` Before,
