@@ -1793,7 +1793,7 @@ release may change what an existing document does, and states it under Upgrading
 
 - `qory apiary run list` shows the workflow that a run runs now or ran last, and `--workflow`
   finds a run by any workflow that it ran, or will start with. Before, both used only the
-  workflow that the run starts. An earlier Qory Apiary still sends the list by that workflow.
+  workflow that the run starts.
 - When `take` gets the work item in Claude Code or Codex and then fails, the agent also
   tells you: `Work item 12 is still yours: take it again, or hand it back.`
 - `take` on a closed work item says `Nothing is left to do: this work item is closed.` Before,
