@@ -83,11 +83,10 @@ env:
   PREBUILD_IMAGE: ghcr.io/qoryai/qory-prebuild${{ !inputs.version && '-prerelease' || '' }}
   AGENT_DOCKER_IMAGE: ghcr.io/qoryai/qory-agent-docker${{ !inputs.version && '-prerelease' || '' }}
   MACHINE_IMAGE: ghcr.io/qoryai/qory-machine${{ !inputs.version && '-prerelease' || '' }}
-  # Docker Hub's official golang:1.27.4 under the same digest as the Dockerfile's default,
-  # copied to qoryai's public package and pulled with the job's token.
-  GO_IMAGE: ghcr.io/qoryai/ci-images:golang-1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
+  # Docker Hub's official golang:1.27.5 under the same digest as the Dockerfile's default.
+  GO_IMAGE: docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
   # The agent image's bases, Docker Hub's official Debian and Node under the same digests
-  # as images/agent/Dockerfile's defaults, copied to the same package, as images.yml
+  # as images/agent/Dockerfile's defaults, copied to qoryai's public package, as images.yml
   # builds it. scripts/image-inputs.sh reads both, and DEBIAN_SNAPSHOT of the job image: add
   # there each new build argument of the agent, agent-docker or prebuild image.
   FETCH_IMAGE: ghcr.io/qoryai/ci-images:debian-trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
