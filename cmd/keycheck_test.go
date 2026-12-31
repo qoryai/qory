@@ -419,3 +419,41 @@ func TestASecretWithAnOrdinaryVariablesValueStopsThePush(t *testing.T) {
 		"qory run: Remove the secret of this run from site.test.js, line 1, in commit "+head[:12]+". qory pushes no commit that contains a key.\n")
 	lacksValue(t, r, siteURL)
 }
+
+// TestALineOfASessionSecretStopsThePush is a session secret of several lines, in the run's
+// masker as Forager adds it, that the session writes into a file: whole, or one line of it,
+// indented or with CRLF. The run ends push_key_found. A line that other files have too passes.
+func TestALineOfASessionSecretStopsThePush(t *testing.T) {
+	const first, second = "ExampleLine1ExampleLine1ExampleLine1", "ExampleLine2ExampleLine2ExampleLine2"
+	const secret = "# The example codes\n" + first + "\n" + second + "\n"
+	for name, c := range map[string]struct {
+		text string
+		line int
+	}{
+		"whole":      {secret, 2},
+		"one line":   {"codes:\n  - " + second + "\n", 2},
+		"with CRLF":  {"codes\r\n" + first + "\r\n", 2},
+		"other text": {"# The example codes\n", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			p.onOpen = func(spec session.OpenSpec) {
+				for _, v := range []string{secret, strings.TrimRight(secret, "\r\n")} {
+					if err := spec.Masker.AddSecret([]byte(v)); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "notes.txt"), c.text) }, nil)
+			if c.line == 0 {
+				if p.branchHead(t) == "" {
+					t.Errorf("the push did not land:\n%s", r.out)
+				}
+				return
+			}
+			p.wantsNoPush(t, r, contracts.EndCodePushKeyFound, fmt.Sprintf("qory run: Remove the secret of this run from notes.txt, line %d, in commit ", c.line))
+			lacksValue(t, r, first)
+			lacksValue(t, r, second)
+		})
+	}
+}
