@@ -306,8 +306,8 @@ func TestMainMasksAKeyInTheCommandLine(t *testing.T) {
 	}{
 		{[]string{key}, "✗ unknown command " + phrase + " for \"qory\"\n", true},
 		{[]string{"bogus"}, "✗ unknown command \"bogus\" for \"qory\"\n", false},
-		{[]string{"version", "--json=" + key}, "✗ invalid argument " + phrase + " for \"--json\" flag: strconv.ParseBool: parsing " + phrase + ": invalid syntax\n", true},
-		{[]string{"version", "--json=bogus"}, "✗ invalid argument \"bogus\" for \"--json\" flag: strconv.ParseBool: parsing \"bogus\": invalid syntax\n", false},
+		{[]string{"version", "--json=" + key}, "✗ invalid argument " + phrase + " for \"--json\" flag: must be true or false\n", true},
+		{[]string{"version", "--json=bogus"}, "✗ invalid argument \"bogus\" for \"--json\" flag: must be true or false\n", false},
 	} {
 		args, _ := json.Marshal(c.args)
 		stdout, stderr, _, status := runChild(t, "args", envArgs+"="+string(args))
