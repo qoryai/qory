@@ -327,6 +327,30 @@ func TestARunOfSeveralSessionsJoinsOncePerSession(t *testing.T) {
 	r.noAddress(t)
 }
 
+// TestARunThatAnApplicationStarted is a run with one session that reads, of a work item that
+// an application started: the documents have no target, and the inputs an application in
+// place of the ticket, an instruction of no person and no destination. The run ends
+// succeeded, and its session reads the inputs as they are.
+func TestARunThatAnApplicationStarted(t *testing.T) {
+	r := runLoop(t, loopSetup{change: func(d map[string]any) { applicationRun(t, d) }})
+	if r.err != nil || len(r.joins) != 1 {
+		t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+	}
+	wants(t, r.out, ", trigger application", "Qory Apiary starts no session after session 1, so the run ends\n")
+	var inputs map[string]any
+	if err := json.Unmarshal([]byte(r.joins[0].inputs), &inputs); err != nil {
+		t.Fatal(err)
+	}
+	has(t, inputs, map[string]any{
+		"application": map[string]any{"name": "Example shop", "reference": "blue-mug-text-1"}, "ticket": nil,
+		"destinations": []any{}, "domain": "qory.marketing",
+	})
+	has(t, inputs["qory"].(map[string]any), map[string]any{"trigger": "application"})
+	if len(r.closes) != 1 || r.closes[0].State != event.StateSucceeded {
+		t.Errorf("the run closed %+v, want succeeded once", r.closes)
+	}
+}
+
 // bothNpm is an npm stub of Claude Code and of Codex at one address, as npm serves both:
 // a request for Codex's package goes to codex, every other request to claude. It
 // publishes claude 2.1.320 and each of codexVersions for x64 and arm64, with their

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/process.schema.json",
   "title": "process.yaml",
-  "description": "process.yaml at the folder root of an exported module, a factory: a process template, with the texts a list of templates shows, the workspace type, the stack its workflows run on, the process document, the artifact types its workspaces use, and the schema of the type settings of a run.",
+  "description": "process.yaml at the folder root of an exported module, a factory: a process template, with the texts a list of templates shows, the workspace type, the stack its workflows run on, the process document, the target of its runs, the artifact types its workspaces use, and the schema of the type settings of a run.",
   "type": "object",
   "required": ["apiVersion", "name", "summary", "description", "type", "stack", "process"],
   "additionalProperties": false,
@@ -11,10 +11,20 @@
     "name": {"description": "The template's name, at most 60 characters.", "type": "string", "maxLength": 60, "pattern": "\\S"},
     "summary": {"description": "One or two sentences on what a workspace made from the template does, at most 200 characters.", "type": "string", "maxLength": 200, "pattern": "\\S"},
     "description": {"description": "How a workspace made from the template works, at most 1200 characters and 80 words.", "type": "string", "maxLength": 1200, "pattern": "^\\s*\\S+(\\s+\\S+){0,79}\\s*$"},
-    "type": {"description": "The workspace type a workspace made from the template has: a workspace type key, such as qory.software.", "type": "string", "pattern": "\\S"},
+    "type": {"description": "The workspace type a workspace made from the template has: a workspace type key, such as qory.software. Groups of lower-case letters, digits and hyphens, each starting with a letter, joined by single dots, at most 64 characters.", "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"},
     "stack": {"description": "The stack the template's workflows run on: a name that exports.stacks of the same repository lists. Each workflow of a stage is declared under workflows in that stack's qory-stack.yaml.", "type": "string", "pattern": "^[^./\\\\@\\p{Cc}][^/\\\\@\\p{Cc}]*$", "allOf": [{"$ref": "#/$defs/line"}]},
+    "target": {
+      "description": "What the runs of a workspace made from the template change outside it. Optional.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"description": "The kind of the target. Only repository.", "const": "repository"},
+        "required": {"description": "Whether a workspace needs a target. Optional: true or false, false when left out.", "type": "boolean", "default": false}
+      }
+    },
     "process": {
-      "description": "The process document of a workspace made from the template: a qory.process/v2 document, or a qory.process/v1 document, which reads as one process that starts at take in. qory checks its schema, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage of the file has, that each stage's outputs are as outputs has them, and that each hands_over is true or false. In a v2 document, qory also checks that each process id is one that no other process has, and that each process and stage that start, start_stage and then name is in the file. This schema checks the same, except whether the stack declares a workflow, whether two stages or two processes have the same id, whether a named process or stage is in the file, and the rules of outputs that outputs says this schema cannot state.",
+      "description": "The process document of a workspace made from the template: a qory.process/v2 document, or a qory.process/v1 document, which reads as one process that starts at take in. qory checks its schema, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage of the file has, that each stage's outputs are as outputs has them, and that each hands_over is true or false. In a v2 document, qory also checks that each process id is one that no other process has, and that each process and stage that start, start_stage and then name is in the file. This schema checks the same, except whether the stack declares a workflow, whether two stages or two processes have the same id, whether a named process or stage is in the file, and the rules of outputs and of start.input that each says this schema cannot state.",
       "type": "object",
       "required": ["schema"],
       "properties": {
@@ -109,7 +119,7 @@
       "pattern": "^pr_[0-9a-hjkmnp-tv-z]{10}$"
     },
     "start": {
-      "description": "What starts the process: each key but when is one way to start it, and any one of them starts it. Optional: a process with no start starts only through another process's then or start_stage.",
+      "description": "What starts the process: each key but input and when is one way to start it, and any one of them starts it. Optional: a process with no start starts only through another process's then or start_stage.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -117,9 +127,12 @@
         "event": {"description": "Starts the process on a work item event of this kind.", "$ref": "#/$defs/start_event"},
         "feedback": {"description": "Starts the process on new feedback from a person: a note, an answer or a comment. A return of a run or a move by then is no feedback. Only the value new.", "const": "new"},
         "member": {"description": "Lets a member start the process from the work item's menu. Only true.", "const": true},
+        "application": {"description": "Lets an application that a member allowed start the process. input is required beside it. Only true.", "const": true},
+        "input": {"description": "The artifact type that the application gives with the start: the name of an entry of artifact_types, a type with a json_schema or a standard type, which qory checks and this schema cannot state. Only beside application.", "$ref": "#/$defs/artifact_type_name"},
         "when": {"$ref": "#/$defs/start_condition"}
       },
-      "anyOf": [{"required": ["take_in"]}, {"required": ["event"]}, {"required": ["feedback"]}, {"required": ["member"]}]
+      "dependentRequired": {"application": ["input"], "input": ["application"]},
+      "anyOf": [{"required": ["take_in"]}, {"required": ["event"]}, {"required": ["feedback"]}, {"required": ["member"]}, {"required": ["application"]}]
     },
     "start_event": {
       "description": "The kind of a work item event, as $defs event_kind of the integration contract has it: groups joined by single dots. A group starts with a lower-case letter, a to z, and has lower-case letters, digits and underscores, such as case.replied. Any kind that an integration of the workspace declares, but change.review_commented and change.base_failed, which start no run.",
@@ -243,7 +256,7 @@
       "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
     },
     "condition": {
-      "description": "One test. `{input: T}` is met when the version of the type T that the stage reads has a file of more than 0 bytes; T is an output of an earlier stage. `{input: T, changed: true}`, only on a workflow entry, is met when T has a version and the entry has no run on the work item that ended `passed`, or that version was stored after the newest such run was queued; saving a process with it on a stage, a loop, an input or an output fails. `{track: ID}` is met when the track ID is the one chosen at an earlier gate; an earlier gate offers it. `{feedback: new}`, only on a workflow entry, is met while a person's feedback on the work item is open, and no run of an entry with this condition that ended `passed` or `changes-requested` started after it (for an answer given while no escalation is open, no run of the stage that ended so): the note of Request changes or of a move, an answer, a review comment or a reply, the comment of Run another round, the note of an escalation resolved by any choice but Accept as it is or Start and the name of the entry the accept starts. A return of a run or a move by then is no feedback. In a stage with such an entry, Run another round while feedback other than such an answer is unhandled, a comment with Run another round, answers to an open escalation, Request changes with a note, and a move into the stage with a note start the stage again at its first entry. Saving a process with it on a stage, a loop, an input or an output fails.",
+      "description": "One test. `{input: T}` is met when the version of the type T that the stage reads has a file of more than 0 bytes; T is an output of an earlier stage, or the type that `start.input` of the process names. `{input: T, changed: true}`, only on a workflow entry, is met when T has a version and the entry has no run on the work item that ended `passed`, or that version was stored after the newest such run was queued; saving a process with it on a stage, a loop, an input or an output fails. `{track: ID}` is met when the track ID is the one chosen at an earlier gate; an earlier gate offers it. `{feedback: new}`, only on a workflow entry, is met while a person's feedback on the work item is open, and no run of an entry with this condition that ended `passed` or `changes-requested` started after it (for an answer given while no escalation is open, no run of the stage that ended so): the note of Request changes or of a move, an answer, a review comment or a reply, the comment of Run another round, the note of an escalation resolved by any choice but Accept as it is or Start and the name of the entry the accept starts. A return of a run or a move by then is no feedback. In a stage with such an entry, Run another round while feedback other than such an answer is unhandled, a comment with Run another round, answers to an open escalation, Request changes with a note, and a move into the stage with a note start the stage again at its first entry. Saving a process with it on a stage, a loop, an input or an output fails.",
       "oneOf": [
         {"$ref": "#/$defs/input_condition"},
         {"$ref": "#/$defs/track_condition"},
@@ -251,7 +264,7 @@
       ]
     },
     "input_condition": {
-      "description": "Met when the version of the type `input` that the stage reads has a file of more than 0 bytes. `input` is an output of an earlier stage.",
+      "description": "Met when the version of the type `input` that the stage reads has a file of more than 0 bytes. `input` is an output of an earlier stage, or the type that `start.input` of the process names.",
       "type": "object",
       "required": ["input"],
       "additionalProperties": false,

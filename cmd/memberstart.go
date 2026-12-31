@@ -592,7 +592,7 @@ func (s *memberStart) notes(goesOn bool) (notes []string) {
 // changesCheckout reports whether the target of the run is the repository of the checkout: the
 // take refused any other checkout.
 func (s *memberStart) changesCheckout() bool {
-	return s.answer.Run.Documents.Domain == softwareDomain && s.code.target.Path != "" && s.place.GitDir != ""
+	return changesRepository(&s.answer.Run.Documents) && s.code.target.Path != "" && s.place.GitDir != ""
 }
 
 // checkOut brings the checkout to the branch of the work item and the read targets beside it,

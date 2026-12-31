@@ -32,6 +32,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A process of a `process.yaml` may set `start: {application: true, input: <type>}`: an
+  application that a member allowed may start it, and gives an artifact of that type with the
+  start. The type is an entry of `artifact_types`. See [The process
+  document](contracts/harness/v1/README.md#the-process-document).
+- A `process.yaml` may set `target: {kind: repository, required: true}`: what the runs of the
+  workspace change outside it. `required` is `false` when left out. `type` must be a workspace
+  type key, such as `qory.software`. See [A factory's
+  process.yaml](contracts/harness/v1/README.md#a-factorys-processyaml).
 - You can work on a work item of Qory Apiary in Claude Code or Codex on your computer. Log in
   with `qory apiary login <address>`, then type `work on 341`. qory prepares each workflow,
   runs the project's tests and hooks with your rights, pushes the work, and stores its

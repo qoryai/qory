@@ -40,10 +40,11 @@ var notStartable = map[string]string{
 var (
 	documentKeys   = []string{"schema", "machine", "chain_limit", "tracks", "processes"}
 	processKeys    = []string{"id", "name", "start", "start_stage", "round_limit", "stages", "then", "access", "machine"}
-	startKeys      = []string{"take_in", "event", "feedback", "member", "when"}
+	startKeys      = []string{"take_in", "event", "feedback", "member", "application", "input", "when"}
 	startStageKeys = []string{"picked_by", "from", "default"}
 	thenKeys       = []string{"passed", "changes-requested"}
 	placeKeys      = []string{"process", "stage"}
+	targetKeys     = []string{"kind", "required"}
 )
 
 // The keys a qory.process/v1 document may not have, because they belong to
@@ -188,7 +189,8 @@ func checkProcessEntry(shown, at string, p *yaml.Node) error {
 }
 
 // checkStart checks start of the process at, which may be left out: an object with one
-// or more of take_in, event, feedback and member, and an optional when.
+// or more of take_in, event, feedback, member and application, input exactly when it has
+// application, and an optional when. [checkStartInput] checks the value of input.
 func checkStart(shown, at string, start *yaml.Node) error {
 	if start == nil {
 		return nil
@@ -218,8 +220,17 @@ func checkStart(shown, at string, start *yaml.Node) error {
 	if v := value(start, "member"); v != nil && !isTrue(v) {
 		return processRefusal(shown, "Set member in "+where+" to true, or remove it.", "member is "+trueText(v)+".")
 	}
-	if value(start, "take_in") == nil && value(start, "event") == nil && value(start, "feedback") == nil && value(start, "member") == nil {
-		return processRefusal(shown, "Add take_in, event, feedback or member to "+where+".", opening(where)+" has none of them, so nothing starts the process.")
+	application, input := value(start, "application"), value(start, "input")
+	switch {
+	case application != nil && !isTrue(application):
+		return processRefusal(shown, "Set application in "+where+" to true, or remove it.", "application is "+trueText(application)+".")
+	case application != nil && input == nil:
+		return processRefusal(shown, "Add input to "+where+", the name of an entry of artifact_types.", opening(where)+" has application and no input.")
+	case application == nil && input != nil:
+		return processRefusal(shown, "Add application: true to "+where+", or remove its input.", "Only a process that an application may start has input.")
+	}
+	if value(start, "take_in") == nil && value(start, "event") == nil && value(start, "feedback") == nil && value(start, "member") == nil && application == nil {
+		return processRefusal(shown, "Add take_in, event, feedback, member or application to "+where+".", opening(where)+" has none of them, so nothing starts the process.")
 	}
 	when := value(start, "when")
 	if when == nil {
@@ -237,6 +248,51 @@ func checkStart(shown, at string, start *yaml.Node) error {
 		return processRefusal(shown, "Add stage_reached to "+whenAt+".", opening(whenAt)+" has no stage_reached.")
 	}
 	return checkPlace(shown, "start.when.stage_reached of "+at, reached)
+}
+
+// checkStartInput checks start.input of the process of l, which may be left out: the name
+// of an entry of types, the artifact_types that [checkArtifactTypes] passed or nothing. The
+// entry has a json_schema, or is a standard type, whose definition qory does not have.
+func checkStartInput(shown string, l stageList, types *yaml.Node) error {
+	start := value(l.process, "start")
+	if start == nil || value(start, "input") == nil {
+		return nil
+	}
+	input, where := value(start, "input"), "start of process "+l.id
+	if err := checkTypeName(shown, "input in "+where, "input", where+" has the input", input, types); err != nil {
+		return err
+	}
+	for _, entry := range types.Content {
+		if value(entry, "name").Value == input.Value && value(entry, "base_view") != nil && value(entry, "json_schema") == nil {
+			return processRefusal(shown, "Set input in "+where+" to a type with a json_schema.", "input is "+input.Value+", and its entry in artifact_types has no json_schema.")
+		}
+	}
+	return nil
+}
+
+// checkTarget checks target of the process.yaml shown, which may be left out: an object
+// with kind, repository, and an optional required, true or false.
+func checkTarget(shown string, target *yaml.Node) error {
+	if target.Kind == 0 {
+		return nil
+	}
+	if target.Kind != yaml.MappingNode {
+		return processRefusal(shown, "Set target to an object, such as {kind: repository}, or remove it.", "target is "+nodeKind(target)+".")
+	}
+	if err := checkKeys(shown, "target", target, targetKeys, "target"); err != nil {
+		return err
+	}
+	kind := value(target, "kind")
+	switch {
+	case kind == nil:
+		return processRefusal(shown, "Add kind: repository to target.", "target has no kind.")
+	case !isText(kind) || kind.Value != "repository":
+		return processRefusal(shown, "Set kind in target to repository.", "kind is "+textOrKind(kind)+".")
+	}
+	if required := value(target, "required"); required != nil && !isBool(required) {
+		return processRefusal(shown, "Set required in target to true or false.", "required is "+nodeKind(required)+".")
+	}
+	return nil
 }
 
 // checkStartStage checks start_stage of p, the process at, which may be left out: only on

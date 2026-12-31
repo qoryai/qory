@@ -272,8 +272,8 @@ func TestCommandsWithoutAServer(t *testing.T) {
 // belong to the one that was taken last. After its hand back they stop, since the folder
 // still has the other one.
 func TestCommandsOfTwoWorkItems(t *testing.T) {
-	s := startMemberSession(t, emptyDir(t), software, marketing)
-	s.Reply(http.MethodPost, takePath, answer(t, "run", software, marketing, "341", "342", "wi_8Kx2mQ4vT9", "wi_other", takenRun, otherRun))
+	s := startMemberSession(t, emptyDir(t), branchKind, campaignKind)
+	s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, campaignKind, "341", "342", "wi_8Kx2mQ4vT9", "wi_other", takenRun, otherRun))
 	s.want("take", `{"work_item":342}`, "Work item 342 is yours: https://control.example.com/work-items/wi_other\nStage: Build, round 1 of 3")
 	s.Reply(http.MethodGet, "/v1/runs/"+otherRun+"/work-item", ok(200, aWorkItem))
 	if _, err := run(t, "work-item", "show"); err != nil {

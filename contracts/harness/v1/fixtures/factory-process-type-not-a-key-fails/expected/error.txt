@@ -1,0 +1,3 @@
+Set type in process.yaml to a workspace type key, such as qory.software.
+  The type is "Customer care"; a key is groups of lower-case letters, digits and hyphens, each starting with a letter, joined by single dots, and has at most 64 characters.
+  The file is modules/support-desk/process.yaml.

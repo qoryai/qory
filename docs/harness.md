@@ -185,9 +185,9 @@ copy of `software-factory` in the home leaves the folder out. A stack that selec
 
 A listed module with a `process.yaml` at its folder root is a factory. The file is a
 process template: a name, a summary, a description, a workspace type, a stack that
-`exports.stacks` lists, a `qory.process/v2` process document, and optionally
-`artifact_types`, the artifact types the workspaces use, and `type_settings`, the JSON
-Schema of a run's type settings. An artifact type may set `audience` to say who it is for: `people`, the default,
+`exports.stacks` lists, a `qory.process/v2` process document, and optionally `target`, what
+the runs change outside the workspace, `artifact_types`, the artifact types the workspaces
+use, and `type_settings`, the JSON Schema of a run's type settings. An artifact type may set `audience` to say who it is for: `people`, the default,
 or `agents`. qory passes the key on unchanged. Every command
 that reads the configuration, `qory config` among them, checks the file, and checks that
 the stack declares under `workflows` each workflow that the process runs. The fields
@@ -195,7 +195,8 @@ and their limits are in [the contract's section on a factory's
 process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml).
 
 A `qory.process/v2` document lists every process of the workspace: each with an id, a name,
-its stages, and what starts it, such as take in, an event of a given kind or new feedback.
+its stages, and what starts it, such as take in, an event of a given kind, new feedback or
+an application that a member allowed.
 A `qory.process/v1` document reads as one process that starts at take in. See [the process
 document](../contracts/harness/v1/README.md#the-process-document).
 
