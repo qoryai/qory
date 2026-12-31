@@ -1800,6 +1800,7 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- The check before a push looks for the lines of a stored secret of several lines.
 - A wrong value for an option now gets a plain error, such as `must be a duration like "30s"
   or "5m"` for `--timeout`.
 - When `take` gets the work item in Claude Code or Codex and then fails, the agent also
