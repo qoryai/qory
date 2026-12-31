@@ -206,14 +206,16 @@ const (
 
 	take341 = `{"work_item":341}`
 
-	// The domain in an answer, and one whose targets are no repositories.
-	software, marketing = `"domain": "software"`, `"domain": "marketing"`
+	// The kind of the write place in an answer, and one of a target that is no repository.
+	branchKind, campaignKind = `"kind": "work_branch"`, `"kind": "campaign"`
 )
 
-// answer is an answer to a take, with a target that is the repository of [newCheckout].
+// answer is an answer to a take, with a target that is the repository of [newCheckout]. Its
+// documents have a write place, which Qory Apiary sends with each target.
 func answer(t *testing.T, name string, oldnew ...string) membertest.Reply {
 	t.Helper()
 	r := membertest.Fixture(t, http.StatusOK, "take-answer/"+name+".json")
+	r.Body = strings.Replace(r.Body, `"target_version":`, `"write_place": {"collection": "R_1001", "kind": "work_branch", "ref": "qory/wi_8Kx2mQ4vT9"}, "target_version":`, 1)
 	for i := 0; i < len(oldnew); i += 2 {
 		if !strings.Contains(r.Body, oldnew[i]) {
 			t.Fatalf("%s has no %s", name, oldnew[i])
@@ -326,11 +328,11 @@ func TestTakeSends(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tt.folder(t)
 			s, _ := memberServer(t)
-			domain := software
+			kind := branchKind
 			if tt.want["address"] == nil {
-				domain = marketing
+				kind = campaignKind
 			}
-			s.Reply(http.MethodPost, takePath, answer(t, "run", software, domain))
+			s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, kind))
 			openProgram(t, s, tt.program, "").want("take", tt.arguments, taken341)
 			if got := takes(t, s); len(got) != 1 || fmt.Sprint(got[0]) != fmt.Sprint(tt.want) {
 				t.Errorf("sent %v, want %v", got, tt.want)
@@ -669,6 +671,12 @@ func TestTheWrongFolder(t *testing.T) {
 			}
 		})
 	}
+	t.Run("another domain", func(t *testing.T) {
+		remote("https://git.example.com/acme/other.git")(t)
+		s, _ := memberServer(t)
+		s.Reply(http.MethodPost, takePath, answer(t, "run", `"domain": "software"`, `"domain": "marketing"`))
+		openProgram(t, s, "claude-code", "").fails("take", take341, wrong)
+	})
 	t.Run("handed back there", func(t *testing.T) {
 		root := remote("https://git.example.com/acme/other.git")(t)
 		s, _ := memberServer(t)
@@ -680,7 +688,7 @@ func TestTheWrongFolder(t *testing.T) {
 
 		// The folder is free: another program can take another work item in it.
 		other := openProgram(t, s, "codex-mcp-client", "")
-		s.Reply(http.MethodPost, takePath, answer(t, "run", software, marketing, "341", "342", "wi_8Kx2mQ4vT9", "wi_other", takenRun, otherRun))
+		s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, campaignKind, "341", "342", "wi_8Kx2mQ4vT9", "wi_other", takenRun, otherRun))
 		other.want("take", `{"work_item":342}`, "Work item 342 is yours: https://control.example.com/work-items/wi_other\nStage: Build, round 1 of 3")
 		other.fails("hand_back", `{}`, "Ask the user which work item:\n  342: https://control.example.com/work-items/wi_other\n  341: https://control.example.com/work-items/wi_8Kx2mQ4vT9")
 		other.want("hand_back", `{"work_item":341}`, "Work item 341 is handed back.")
@@ -759,7 +767,7 @@ func TestTheWrongFolder(t *testing.T) {
 	t.Run("no repository", func(t *testing.T) {
 		remote("https://git.example.com/acme/other.git")(t)
 		s, _ := memberServer(t)
-		s.Reply(http.MethodPost, takePath, answer(t, "run", software, marketing))
+		s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, campaignKind))
 		openProgram(t, s, "claude-code", "").want("take", take341, taken341)
 	})
 }
@@ -768,15 +776,15 @@ func TestTwoWorkItemsOutsideACheckout(t *testing.T) {
 	root := emptyDir(t)
 	s, _ := memberServer(t)
 	p := openProgram(t, s, "claude-code", "")
-	s.Reply(http.MethodPost, takePath, answer(t, "run", software, marketing))
+	s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, campaignKind))
 	p.want("take", take341, taken341)
 	writeFile(t, filepath.Join(root, ".qory", "outbox", "a.json"), "draft")
-	s.Reply(http.MethodPost, takePath, answer(t, "run", software, marketing, "341", "342", "wi_8Kx2mQ4vT9", "wi_other", takenRun, otherRun))
+	s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, campaignKind, "341", "342", "wi_8Kx2mQ4vT9", "wi_other", takenRun, otherRun))
 	p.want("take", `{"work_item":342}`, "Work item 342 is yours: https://control.example.com/work-items/wi_other\nStage: Build, round 1 of 3")
 	if _, err := os.Stat(filepath.Join(root, ".qory", "outbox")); err == nil {
 		t.Error("the draft of the first work item stays")
 	}
-	s.Reply(http.MethodPost, takePath, answer(t, "run", software, marketing))
+	s.Reply(http.MethodPost, takePath, answer(t, "run", branchKind, campaignKind))
 	p.want("take", take341, taken341)
 	if b, _ := os.ReadFile(filepath.Join(root, ".qory", "outbox", "a.json")); string(b) != "draft" {
 		t.Errorf("the draft is %q", b)

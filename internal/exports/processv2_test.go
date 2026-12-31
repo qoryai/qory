@@ -71,6 +71,20 @@ process:
       stages: [{name: Reopen, sequence: [{workflow: draft-an-answer}]}]
 `
 
+// byApplication is processV2 with start as the start of Reply, and types, its
+// artifact_types, at the end.
+func byApplication(t *testing.T, start, types string) string {
+	t.Helper()
+	return v2With(t, "      start: {event: case.replied}\n      access", "      start: "+start+"\n      access") + types
+}
+
+// caseTypes are artifact_types with a structured type, a document type and a standard type.
+const caseTypes = `artifact_types:
+  - {name: case-facts, base_view: structured, size_limit: 65536, max_files: 1, json_schema: {type: object}}
+  - {name: reply-draft, base_view: document, size_limit: 65536, max_files: 1}
+  - {name: screenshot}
+`
+
 // v2With is processV2 with old replaced by new once.
 func v2With(t *testing.T, old, new string) string {
 	t.Helper()
@@ -113,6 +127,12 @@ func TestVerifyPassesAV2Process(t *testing.T) {
 		v2With(t, "      round_limit: 3\n", "      round_limit: 10.0\n"),
 		v2With(t, "      access: read\n", "      access: write-no-push\n"),
 		v2With(t, "        changes-requested: {process: pr_0000000001, stage: st_0000000001}\n", "        passed: {process: pr_0000000003, stage: st_0000000004}\n"),
+		byApplication(t, "{application: true, input: case-facts}", caseTypes),
+		byApplication(t, "{application: true, input: screenshot}", caseTypes),
+		byApplication(t, "{event: case.replied, member: true, application: true, input: case-facts, when: {stage_reached: {process: pr_0000000001, stage: st_0000000002}}}", caseTypes),
+		processV2 + "target: {kind: repository, required: true}\n",
+		processV2 + "target: {kind: repository, required: false}\n",
+		processV2 + "target: {kind: repository}\n",
 	} {
 		if err := factory(t, body).Verify(); err != nil {
 			t.Errorf("reader: %q: %v", body, err)
@@ -161,14 +181,24 @@ func TestVerifyChecksAV2Process(t *testing.T) {
 		{v2With(t, "      stages: [{id: st_0000000004, name: Reply, sequence: []}]\n", "      stages: {}\n"), "Set stages of process pr_0000000003 to a list of stages.\n  stages of process pr_0000000003 is an object."},
 		{v2With(t, "      stages: [{id: st_0000000004, name: Reply, sequence: []}]\n", "      stages: []\n"), "Add a stage to stages of process pr_0000000003.\n  stages of process pr_0000000003 is empty."},
 		{v2With(t, "      start: {event: case.replied}\n      access", "      start: on-reply\n      access"), "Set start of process pr_0000000003 to an object, such as {take_in: true}.\n  start of process pr_0000000003 is a string."},
-		{v2With(t, "      start: {event: case.replied}\n      access", "      start: {event: case.replied, on: x}\n      access"), "Remove the unknown key from start of process pr_0000000003.\n  start of process pr_0000000003 has the key \"on\", and start has only take_in, event, feedback, member and when."},
+		{v2With(t, "      start: {event: case.replied}\n      access", "      start: {event: case.replied, on: x}\n      access"), "Remove the unknown key from start of process pr_0000000003.\n  start of process pr_0000000003 has the key \"on\", and start has only take_in, event, feedback, member, application, input and when."},
 		{v2With(t, "      start: {take_in: true}\n", "      start: {take_in: false}\n"), "Set take_in in start of process pr_0000000001 to true, or remove it.\n  take_in is false."},
 		{v2With(t, "      start: {event: case.replied}\n      access", "      start: {event: Case.Replied}\n      access"), "Set event in start of process pr_0000000003 to an event kind, such as case.replied.\n  The event is \"Case.Replied\"; a kind is groups of lower-case letters, digits and underscores, each starting with a letter, joined by dots."},
 		{v2With(t, "      start: {event: case.replied}\n      access", "      start: {event: change.review_commented}\n      access"), "Set event in start of process pr_0000000003 to a kind that starts a run.\n  An event of kind change.review_commented starts no run."},
 		{v2With(t, "      start: {event: case.replied}\n      access", "      start: {event: change.base_failed}\n      access"), "Set event in start of process pr_0000000003 to a kind that starts a run.\n  An event of kind change.base_failed starts no run."},
 		{v2With(t, "        feedback: new\n", "        feedback: old\n"), "Set feedback in start of process pr_0000000002 to new, or remove it.\n  feedback is \"old\"."},
 		{v2With(t, "        member: true\n", "        member: yes\n"), "Set member in start of process pr_0000000002 to true, or remove it.\n  member is a string."},
-		{v2With(t, "        feedback: new\n        member: true\n", ""), "Add take_in, event, feedback or member to start of process pr_0000000002.\n  start of process pr_0000000002 has none of them, so nothing starts the process."},
+		{v2With(t, "        feedback: new\n        member: true\n", ""), "Add take_in, event, feedback, member or application to start of process pr_0000000002.\n  start of process pr_0000000002 has none of them, so nothing starts the process."},
+		{byApplication(t, "{application: false, input: case-facts}", caseTypes), "Set application in start of process pr_0000000003 to true, or remove it.\n  application is false."},
+		{byApplication(t, "{application: true}", caseTypes), "Add input to start of process pr_0000000003, the name of an entry of artifact_types.\n  start of process pr_0000000003 has application and no input."},
+		{byApplication(t, "{member: true, input: case-facts}", caseTypes), "Add application: true to start of process pr_0000000003, or remove its input.\n  Only a process that an application may start has input."},
+		{byApplication(t, "{application: true, input: 3}", caseTypes), "Set input in start of process pr_0000000003 to a quoted string, a name from artifact_types.\n  input is a number."},
+		{byApplication(t, "{application: true, input: Case facts}", caseTypes), "Set input in start of process pr_0000000003 to a name such as reply-draft, at most 64 bytes.\n  input is \"Case facts\"."},
+		{processV2 + "target: ~\n", "Set target to an object, such as {kind: repository}, or remove it.\n  target is null."},
+		{processV2 + "target: {}\n", "Add kind: repository to target.\n  target has no kind."},
+		{processV2 + "target: {kind: campaign}\n", "Set kind in target to repository.\n  kind is \"campaign\"."},
+		{processV2 + "target: {kind: repository, required: 1}\n", "Set required in target to true or false.\n  required is a number."},
+		{processV2 + "target: {kind: repository, owner: acme}\n", "Remove the unknown key from target.\n  target has the key \"owner\", and target has only kind and required."},
 		{v2With(t, "        when: {stage_reached: {process: pr_0000000001, stage: st_0000000002}}\n", "        when: reached\n"), "Set start.when of process pr_0000000002 to {stage_reached: {process: <id>, stage: <id>}}.\n  start.when of process pr_0000000002 is a string."},
 		{v2With(t, "        when: {stage_reached: {process: pr_0000000001, stage: st_0000000002}}\n", "        when: {}\n"), "Add stage_reached to start.when of process pr_0000000002.\n  start.when of process pr_0000000002 has no stage_reached."},
 		{v2With(t, "        when: {stage_reached: {process: pr_0000000001, stage: st_0000000002}}\n", "        when: {stage_reached: {stage: st_0000000002}}\n"), "Add process to start.when.stage_reached of process pr_0000000002, the id of a process.\n  start.when.stage_reached of process pr_0000000002 has no process."},
@@ -239,7 +269,8 @@ func TestVerifyChecksAV2Process(t *testing.T) {
 // TestVerifyChecksWhatTheSchemaCannotState is each rule of a qory.process/v2 document that
 // process.schema.json cannot state: two processes or two stages with one id, a process or a
 // stage in start, start_stage or then that the file does not have, a default that from
-// does not list, a key written twice, and a workflow the stack does not declare. Each
+// does not list, an input of start with no entry in artifact_types or no json_schema in it,
+// a key written twice, and a workflow the stack does not declare. Each
 // passes the schema, and the reader refuses it fix first.
 func TestVerifyChecksWhatTheSchemaCannotState(t *testing.T) {
 	schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
@@ -257,6 +288,8 @@ func TestVerifyChecksWhatTheSchemaCannotState(t *testing.T) {
 		{v2With(t, "        default: st_0000000002\n", "        default: st_0000000001\n"), "Add the default to start_stage.from of " + p1 + ".\n  default is st_0000000001, and from does not have it."},
 		{v2With(t, "changes-requested: {process: pr_0000000001, stage: st_0000000001}", "changes-requested: {process: pr_0000000001, stage: st_0000000003}"), "Set stage of then.changes-requested of process pr_0000000002 to a stage of that process.\n  stage is st_0000000003, and process pr_0000000001 has no stage with that id."},
 		{v2With(t, "changes-requested: {process: pr_0000000001, stage: st_0000000001}", "changes-requested: {process: pr_000000000z, stage: st_0000000001}"), "Set process of then.changes-requested of process pr_0000000002 to a process of the file.\n  process is pr_000000000z, and no process has that id."},
+		{byApplication(t, "{application: true, input: case-notes}", caseTypes), "Add case-notes to artifact_types.\n  start of process pr_0000000003 has the input case-notes, and no entry of artifact_types is called case-notes."},
+		{byApplication(t, "{application: true, input: reply-draft}", caseTypes), "Set input in start of process pr_0000000003 to a type with a json_schema.\n  input is reply-draft, and its entry in artifact_types has no json_schema."},
 		{v2With(t, "      round_limit: 3\n", "      round_limit: 3\n      round_limit: 4\n"), "Remove the second round_limit from entry 2 of process.processes.\n  Entry 2 of process.processes has the key round_limit twice."},
 	} {
 		e := factory(t, c.body)

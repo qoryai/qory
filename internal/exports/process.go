@@ -10,10 +10,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/qoryai/forager/accesskey"
+	"github.com/qoryai/integrations/contracts"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 
 	"github.com/qoryai/qory/internal/primitives"
@@ -44,15 +47,16 @@ const (
 
 // processFile is a process.yaml as written: the texts a list of templates shows, the
 // workspace type, the stack of the same repository its workflows run on, the process
-// document, and optionally the artifact types the workspaces use and the schema of a run's
-// type settings. In the document, qory checks the schema, the processes as
-// [checkDocumentV2] and [checkPlaces] have them, or the stages of a qory.process/v1
-// document as [checkDocumentV1] has them, that each workflow of a stage is a non-empty
-// string of one line that the stack declares, that each stage name has no line break or
-// other control character, that each stage's outputs are as [checkOutputs] has them, that
-// each hands_over is true or false, and the stage ids and work_stage as [checkStageIDs] has
-// them, and checks nothing else in it. In artifact_types, qory checks each entry as
-// [checkArtifactType] has it, and type_settings as [checkTypeSettings] has it.
+// document, and optionally the target of the runs, the artifact types the workspaces use
+// and the schema of a run's type settings. In the document, qory checks the schema, the
+// processes as [checkDocumentV2], [checkStartInput] and [checkPlaces] have them, or the
+// stages of a qory.process/v1 document as [checkDocumentV1] has them, that each workflow
+// of a stage is a non-empty string of one line that the stack declares, that each stage
+// name has no line break or other control character, that each stage's outputs are as
+// [checkOutputs] has them, that each hands_over is true or false, and the stage ids and
+// work_stage as [checkStageIDs] has them, and checks nothing else in it. In
+// artifact_types, qory checks each entry as [checkArtifactType] has it, target as
+// [checkTarget] has it, and type_settings as [checkTypeSettings] has it.
 //
 //	apiVersion: qory.dev/v1alpha1
 //	name: Support desk
@@ -60,6 +64,7 @@ const (
 //	description: An agent drafts each answer, and a person checks it.
 //	type: customer-care
 //	stack: support
+//	target: {kind: repository, required: true}
 //	process:
 //	  schema: qory.process/v2
 //	  processes:
@@ -81,6 +86,7 @@ type processFile struct {
 	Description   string    `yaml:"description"`
 	Type          string    `yaml:"type"`
 	Stack         string    `yaml:"stack"`
+	Target        yaml.Node `yaml:"target"`
 	Process       yaml.Node `yaml:"process"`
 	ArtifactTypes yaml.Node `yaml:"artifact_types"`
 	TypeSettings  yaml.Node `yaml:"type_settings"`
@@ -104,6 +110,12 @@ type processRead struct {
 type processStage struct {
 	ID string
 }
+
+// typeKey is the form of a workspace type key in the integration contract. The type in
+// process.schema.json has a copy, so that file refers to no other schema.
+var typeKey = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	return contracts.Compile("definitions.schema.json#/$defs/type_key")
+})
 
 // stageID is the form of a stage id, as Qory Apiary makes it: st_ and 10 characters of
 // Crockford's base32 alphabet.
@@ -170,20 +182,21 @@ func (e *Exports) checkProcess(path string, data []byte) error {
 	return err
 }
 
-// parseProcess checks data, the process.yaml at path in an exported module's folder,
-// field by field, and returns the file read, with its processes and work_stage: each field
-// is set, the texts are within their limits, stack is one of [Exports.Stacks], process is
-// an object with schema qory.process/v2, whose processes are as [checkDocumentV2] and
-// [checkPlaces] check, or qory.process/v1, whose stages are as [checkDocumentV1] checks,
-// every workflow of a stage's sequence, a loop's body included, is declared under
-// workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows] checks,
-// artifact_types, when it is set, is as [checkArtifactTypes] checks, type_settings, when it
-// is set, is as [checkTypeSettings] checks, each hands_over is as [checkHandsOver] checks,
-// and the stage ids and work_stage are as [checkStageIDs] checks. No object in the file
-// has a key written twice or a YAML merge key. The JSON
-// Schemas of the artifact types and of type_settings share one [patternBudget]. Each
-// refusal has the file in it; for the workflows and the artifact types the error has one
-// refusal for each entry.
+// parseProcess checks data, the process.yaml at path in an exported module's folder, field
+// by field, and returns the file read, with its processes and work_stage: each field is
+// set, the texts are within their limits, type is a workspace type key, stack is one of
+// [Exports.Stacks], target, when it is set, is as [checkTarget] checks, process is an
+// object with schema qory.process/v2, whose processes are as [checkDocumentV2],
+// [checkStartInput] and [checkPlaces] check, or qory.process/v1, whose stages are as
+// [checkDocumentV1] checks, every workflow of a stage's sequence, a loop's body included,
+// is declared under workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows]
+// checks, artifact_types, when it is set, is as [checkArtifactTypes] checks,
+// type_settings, when it is set, is as [checkTypeSettings] checks, each hands_over is as
+// [checkHandsOver] checks, and the stage ids and work_stage are as [checkStageIDs] checks.
+// No object in the file has a key written twice or a YAML merge key. The JSON Schemas of
+// the artifact types and of type_settings share one [patternBudget]. Each refusal has the
+// file in it; for the workflows and the artifact types the error has one refusal for each
+// entry.
 func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	shown := HidePath(path)
 	// The decode leaves process and artifact_types as written, so a merge key is refused here
@@ -240,6 +253,13 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	if strings.TrimSpace(t.Type) == "" {
 		return nil, processRefusal(shown, "Add type to "+ProcessFileName+", the workspace type the template sets up.", "The file has no type.")
 	}
+	key, err := typeKey()
+	if err != nil {
+		return nil, err
+	}
+	if key.Validate(t.Type) != nil {
+		return nil, processRefusal(shown, "Set type in "+ProcessFileName+" to a workspace type key, such as qory.software.", "The type is "+Value(t.Type, true)+"; a key is groups of lower-case letters, digits and hyphens, each starting with a letter, joined by single dots, and has at most 64 characters.")
+	}
 	if t.Stack == "" {
 		return nil, processRefusal(shown, "Add stack to "+ProcessFileName+", a name that exports.stacks lists.", "The file has no stack.")
 	}
@@ -260,6 +280,9 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	}
 	if t.Process.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("Set process in %s to an object.\n  process is the template's process document, and the value is %s.\n  The file is %s.", ProcessFileName, nodeKind(&t.Process), shown)
+	}
+	if err := checkTarget(shown, &t.Target); err != nil {
+		return nil, err
 	}
 	schema := value(&t.Process, "schema")
 	if schema == nil || isNull(schema) {
@@ -304,6 +327,11 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 		return nil, err
 	}
 	if schema.Value == ProcessSchema {
+		for _, l := range lists {
+			if err := checkStartInput(shown, l, &t.ArtifactTypes); err != nil {
+				return nil, err
+			}
+		}
 		if err := checkPlaces(shown, lists, t.Processes); err != nil {
 			return nil, err
 		}
@@ -425,12 +453,6 @@ var outputKeys = map[string]bool{"type": true, "required": true, "when": true, "
 // not check, and no other key. A stage without outputs passes. Any other key of a stage is
 // left unchecked.
 func checkOutputs(shown string, l stageList, types *yaml.Node) error {
-	listed := map[string]bool{}
-	for _, entry := range types.Content {
-		if n := value(entry, "name"); n != nil {
-			listed[n.Value] = true
-		}
-	}
 	for i, stage := range l.stages.Content {
 		outputs := value(stage, "outputs")
 		if outputs == nil {
@@ -458,19 +480,11 @@ func checkOutputs(shown string, l stageList, types *yaml.Node) error {
 				seen[key.Value] = true
 			}
 			typ := value(entry, "type")
-			switch {
-			case typ == nil:
+			if typ == nil {
 				return processRefusal(shown, "Add type to the entry of outputs, the name of an entry of artifact_types.", capital(at)+" has no type.")
-			case typ.Kind != yaml.ScalarNode || typ.Tag != "!!str":
-				cause := "type of " + at + " is " + nodeKind(typ) + "."
-				if misfit(typ) {
-					cause = readsNoString("type of "+at, typ)
-				}
-				return processRefusal(shown, "Set type of the entry of outputs to a quoted string, a name from artifact_types.", cause)
-			case !runapi.ArtifactName(typ.Value):
-				return processRefusal(shown, fmt.Sprintf("Set type of the entry of outputs to a name such as reply-draft, at most %d bytes.", runapi.MaxArtifactName), "type of "+at+" is "+scalarText(typ)+".")
-			case !listed[typ.Value]:
-				return processRefusal(shown, "Add "+typ.Value+" to artifact_types.", "Stage "+label+" has the output "+typ.Value+", and no entry of artifact_types is called "+typ.Value+".")
+			}
+			if err := checkTypeName(shown, "type of the entry of outputs", "type of "+at, "Stage "+label+" has the output", typ, types); err != nil {
+				return err
 			}
 			if req := value(entry, "required"); req != nil && !isBool(req) {
 				return processRefusal(shown, "Set required of the entry of outputs to true or false.", "required of "+at+" is "+nodeKind(req)+".")
@@ -486,6 +500,28 @@ func checkOutputs(shown string, l stageList, types *yaml.Node) error {
 		}
 	}
 	return nil
+}
+
+// checkTypeName checks typ, a name of an entry of types, the artifact_types that
+// [checkArtifactTypes] passed or nothing. set is the key in a fix, what is the key in a
+// cause, and has is the start of the cause of a name that types does not list.
+func checkTypeName(shown, set, what, has string, typ, types *yaml.Node) error {
+	switch {
+	case typ.Kind != yaml.ScalarNode || typ.Tag != "!!str":
+		cause := what + " is " + nodeKind(typ) + "."
+		if misfit(typ) {
+			cause = readsNoString(what, typ)
+		}
+		return processRefusal(shown, "Set "+set+" to a quoted string, a name from artifact_types.", cause)
+	case !runapi.ArtifactName(typ.Value):
+		return processRefusal(shown, fmt.Sprintf("Set %s to a name such as reply-draft, at most %d bytes.", set, runapi.MaxArtifactName), what+" is "+scalarText(typ)+".")
+	}
+	for _, entry := range types.Content {
+		if n := value(entry, "name"); n != nil && n.Value == typ.Value {
+			return nil
+		}
+	}
+	return processRefusal(shown, "Add "+typ.Value+" to artifact_types.", has+" "+typ.Value+", and no entry of artifact_types is called "+typ.Value+".")
 }
 
 // checkStageIDs checks the stage ids of lists, the stages of each process of process, the

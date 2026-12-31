@@ -376,7 +376,6 @@ func TestAMembersExploreEnds(t *testing.T) {
 	d.change = func(run, documents map[string]any) {
 		change(run, documents)
 		documents["access"] = "read"
-		delete(documents, "write_place")
 	}
 	d.takes(1, "explore")
 	d.open("codex-mcp-client")

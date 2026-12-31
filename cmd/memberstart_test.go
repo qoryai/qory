@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/integrations/contracts"
+
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/member/membertest"
 	"github.com/qoryai/qory/internal/membersession"
@@ -331,7 +333,6 @@ func TestAMembersExplore(t *testing.T) {
 	m := newMemberProject(t)
 	m.change = func(_, documents map[string]any) {
 		documents["access"] = "read"
-		delete(documents, "write_place")
 		documents["inputs"].(map[string]any)["destinations"] = []any{destinationOf(webID, "acme/web")}
 	}
 	m.takes(1, "explore")
@@ -372,7 +373,6 @@ func TestAMembersExploreWithTheProjectsHarness(t *testing.T) {
 	m.projectHarness()
 	m.change = func(_, documents map[string]any) {
 		documents["access"] = "read"
-		delete(documents, "write_place")
 		documents["inputs"].(map[string]any)["destinations"] = []any{destinationOf(webID, "acme/web")}
 	}
 	m.takes(1, "explore")
@@ -402,7 +402,6 @@ func TestAMembersStageWithoutABranch(t *testing.T) {
 			}
 			m.change = func(_, documents map[string]any) {
 				documents["access"] = "read"
-				delete(documents, "write_place")
 			}
 			m.takes(1, "explore")
 			m.open("claude-code")
@@ -417,6 +416,70 @@ func TestAMembersStageWithoutABranch(t *testing.T) {
 			wantFile(t, filepath.Join(m.root, "app.txt"), "mine\n")
 		})
 	}
+}
+
+// TestAMembersBranchInAnotherDomain has a target that is a repository in a workspace of
+// another type: the checkout is on the branch.
+func TestAMembersBranchInAnotherDomain(t *testing.T) {
+	m := newMemberProject(t)
+	m.change = func(_, documents map[string]any) {
+		documents["domain"] = "marketing"
+		documents["inputs"].(map[string]any)["domain"] = "marketing"
+	}
+	m.takes(1, "build", "notes")
+	m.open("claude-code")
+	m.ready("build", "\nOutputs: notes", onBranch)
+	m.at(memberBranch, m.head)
+}
+
+// TestAMembersTargetThatIsNoRepository is taken in a checkout, whose address the target has:
+// the checkout stays where it is.
+func TestAMembersTargetThatIsNoRepository(t *testing.T) {
+	m := newMemberProject(t)
+	m.change = func(_, documents map[string]any) {
+		delete(documents, "target_version")
+		documents["write_place"].(map[string]any)["kind"] = "campaign"
+	}
+	m.takes(1, "build", "notes")
+	m.open("claude-code")
+	inputs := m.ready("build", "\nOutputs: notes", "")
+	m.at("main", m.head)
+	if v, there := inputs["repositories"]; there {
+		t.Errorf("the inputs have the repositories %v", v)
+	}
+}
+
+// applicationRun makes documents those of a run that an application started, in a workspace
+// with no target and no destination: the inputs have the application in place of a ticket,
+// and an instruction of no person.
+func applicationRun(t *testing.T, documents map[string]any) {
+	t.Helper()
+	b, err := fs.ReadFile(contracts.ExploreFS, "fixtures/inputs/application.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inputs map[string]any
+	if err := json.Unmarshal(b, &inputs); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"target", "target_version", "access", "write_place"} {
+		delete(documents, name)
+	}
+	inputs["work_item"] = documents["inputs"].(map[string]any)["work_item"]
+	documents["domain"], inputs["domain"] = "qory.marketing", "qory.marketing"
+	documents["trigger"], documents["inputs"] = contracts.TriggerApplication, inputs
+}
+
+// TestAMembersWorkOfAnApplication is a run that an application started, in a folder outside a
+// checkout.
+func TestAMembersWorkOfAnApplication(t *testing.T) {
+	m := newMemberProject(t)
+	m.root = tempDir(t)
+	t.Chdir(m.root)
+	m.change = func(_, documents map[string]any) { applicationRun(t, documents) }
+	m.takes(1, "build", "notes")
+	m.open("claude-code")
+	has(t, m.ready("build", "\nOutputs: notes", ""), map[string]any{"trigger": "application"})
 }
 
 // TestAMembersWorkWithoutARepository has a workspace whose targets are no repositories.

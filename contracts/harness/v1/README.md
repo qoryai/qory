@@ -646,11 +646,12 @@ refused with a message to select its directories with `path`.
 A module that `exports.modules` lists and that has a `process.yaml` at its folder root is
 a factory. The file is a process template: the texts, the workspace type, the stack and
 the process that a workspace made from it starts with
-([process.schema.json](process.schema.json)). It may also list the artifact types its
-workspaces use and register the schema of a run's type settings. Every command that reads the
-configuration checks the file, once it finds each export. A run from a run code checks it
-for each exported module that it fetched: the compose of a fetched source reads the
-exports only to find a folder. A module without the file is not checked for it.
+([process.schema.json](process.schema.json)). It may also set what its runs change, list
+the artifact types its workspaces use and register the schema of a run's type settings.
+Every command that reads the configuration checks the file, once it finds each export. A
+run from a run code checks it for each exported module that it fetched: the compose of a
+fetched source reads the exports only to find a folder. A module without the file is not
+checked for it.
 
 ```yaml
 # harness/modules/support-desk/process.yaml
@@ -718,13 +719,14 @@ type_settings:                   # optional; the schema of a run's type settings
 | `name` | the template's name, at most 60 characters |
 | `summary` | what a workspace made from the template does, at most 200 characters |
 | `description` | how such a workspace works, at most 1200 characters and at most 80 words |
-| `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software` |
+| `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software`: groups of lower-case letters, digits and hyphens, each starting with a letter, joined by single dots, at most 64 characters |
 | `stack` | the stack the workspace's workflows run on, one that `exports.stacks` of the same repository lists |
+| `target` | optional; what the runs of such a workspace change outside it: an object with `kind`, required and only `repository`, and `required`, whether a workspace needs a target: `true` or `false`, and `false` when left out |
 | `process` | the workspace's process document: a `qory.process/v2` document, as [The process document](#the-process-document) has it, or a `qory.process/v1` document, which qory reads as one process that starts at take in. A `qory.process/v1` document is an object with `schema: qory.process/v1` and a list of `stages`, and has no `processes`, `chain_limit` or `start_stage`; it may have `work_stage`, which qory checks is the `id` of one of its stages. In both, qory checks that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have an `id`, a stage id: `st_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `st_0000000001`; qory checks that no other stage of the file has the same id. A stage may have `shared_run`, whether its workflows run as sessions of one run, `true` or `false`, and `false` when left out. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. On the last stage of a process, a `person` gate with `hands_over: true` also passes without a person: once at least one change request of the work item counts and every one that counts is accepted. Those count that a run of the current take in sent a version to, and the one that the work item was taken in from. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
 | `artifact_types` | optional; the list of the artifact types the workspaces use, as [Artifact types](#artifact-types) has it. A list with no entries is valid |
 | `type_settings` | optional; the JSON Schema of a run's type settings, as [Type settings](#type-settings) has it |
 
-Every key but `artifact_types` and `type_settings` is required, and the file has no other key. A key left out, a text over its
+Every key but `target`, `artifact_types` and `type_settings` is required, and the file has no other key. A key left out, a text over its
 limit, a `stack` that `exports.stacks` does not list, and a `process` that is not such an
 object are refused with the file and the fix in the message: the fix is the first line, and the file is on the
 last line, so a long path never pushes the fix past 98 characters. Each
@@ -772,7 +774,7 @@ A process has these keys and no others:
 | `id` | required, a process id: `pr_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `pr_0000000001`. No other process has the same id |
 | `name` | required, the name people see for the process: one line of text, not empty |
 | `stages` | required, the list of the process's stages, 1 or more |
-| `start` | optional, what starts the process, one or more of: `take_in: true`, when the work item is taken in; `event: <kind>`, on a work item event of that kind; `feedback: new`, on new feedback from a person; `member: true`, from the work item's menu. A kind is groups joined by single dots; a group starts with a lower-case letter and has lower-case letters, digits and underscores, such as `case.replied`. The kinds `change.review_commented` and `change.base_failed` start no run and are refused. Several processes may start on one kind. `when: {stage_reached: {process: <id>, stage: <id>}}` starts the process only once the work item has reached that stage of that process. A process with no `start` starts only through another process's `then` or `start_stage` |
+| `start` | optional, what starts the process, one or more of: `take_in: true`, when the work item is taken in; `event: <kind>`, on a work item event of that kind; `feedback: new`, on new feedback from a person; `member: true`, from the work item's menu; `application: true`, by an application that a member allowed. `input: <type>` is required beside `application` and allowed only there: the artifact type that the application gives with the start. Its name is in `artifact_types` of the same file, and an entry with `base_view` has a `json_schema`; qory has no definition of a standard type, so a name alone passes. In that process, a stage may have the type as an input, as if an earlier stage produced it. A kind is groups joined by single dots; a group starts with a lower-case letter and has lower-case letters, digits and underscores, such as `case.replied`. The kinds `change.review_commented` and `change.base_failed` start no run and are refused. Several processes may start on one kind. `when: {stage_reached: {process: <id>, stage: <id>}}` starts the process only once the work item has reached that stage of that process. A process with no `start` starts only through another process's `then` or `start_stage` |
 | `start_stage` | optional, only on a process with `take_in`: the stages a work item may start at when it is taken in with a draft. `from` is a list of ids of the process's stages, each once; `default`, the stage offered first, is one of `from`; `picked_by`, optional, is the id of the process whose run picks the stage |
 | `round_limit` | optional, a whole number of 1 or more, and 2 when the process has none: the most starts of the process on one work item before a member is asked |
 | `then` | optional, what the verdict of the process's last run does: `passed`, `changes-requested` or both, each `{process: <id>, stage: <id>}`, which moves that process to that stage, or starts it there when the work item is not in it |

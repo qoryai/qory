@@ -965,14 +965,20 @@ func targetAddress(remotes []preparation.MemberRemote) *contracts.TargetAddress 
 	return nil
 }
 
-// softwareDomain is the domain of a workspace whose targets are repositories.
-const softwareDomain = "software"
+// kindWorkBranch is the kind of a write place that is a branch of a repository.
+const kindWorkBranch = "work_branch"
+
+// changesRepository reports whether the run of doc has a repository as its target: Qory
+// Apiary sends the write place of each run with a target, at any access.
+func changesRepository(doc *contracts.Documents) bool {
+	return doc.WritePlace != nil && doc.WritePlace.Kind == kindWorkBranch
+}
 
 // otherRepository is the path of the repository that the run of doc changes when none of
 // remotes, those of the folder, is that repository. It is "" for the right checkout, and for a
 // target that is no repository.
 func otherRepository(doc *contracts.Documents, remotes []preparation.MemberRemote) string {
-	if doc.Domain != softwareDomain || doc.Target == nil || doc.Target.Address == nil {
+	if !changesRepository(doc) || doc.Target == nil || doc.Target.Address == nil {
 		return ""
 	}
 	target := doc.Target.Address
