@@ -51,7 +51,7 @@ qory apiary run list [flags]
       --since <time>                  list the runs created at or after <time>: a duration back from now, such as 1h, or an RFC 3339 time
       --state <state>                 list the runs in <state>: pending, running, completed, failed, cancelled, stopped or lost
       --work-item <number>            list the runs of the work item <number> in the workspace; needs --workspace
-      --workflow <name>               list the runs that start the workflow <name>, such as hello
+      --workflow <name>               list the runs of the workflow <name>, such as hello
       --workspace <org>/<workspace>   list the runs of one workspace, as <org>/<workspace>, such as acme/web
 ```
 
